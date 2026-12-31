@@ -53,7 +53,7 @@ def test_final_high1_require_untainted_cannot_be_bypassed_by_omitting_input_ids_
         source_type=InputSourceType.UNTRUSTED,
         source_label="web_scrape",
         content="payload from external page",
-        actor=keys["scout"],
+        actor=keys["writer"],
     )
 
     with pytest.raises(ValueError, match="already recorded as untrusted"):
@@ -99,7 +99,7 @@ def test_final_high2_memory_overwrite_preserves_taint_and_read_checks_key(tmp_pa
         source_type=InputSourceType.UNTRUSTED,
         source_label="ext",
         content="poisoned text",
-        actor=keys["scout"],
+        actor=keys["writer"],
     )
     m1 = ledger.record_memory_write(
         memory_key="notes",
@@ -337,7 +337,7 @@ def test_final_low3_reconcile_metadata_json_on_v030_tables(tmp_path: Path) -> No
             source_label="web",
             content="x",
             metadata={"orig": 1},
-            actor=keys["scout"],
+            actor=keys["writer"],
         )
         ledger.record_credential_use(
             credential_ref="env:SMTP_KEY",

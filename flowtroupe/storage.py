@@ -32,8 +32,55 @@ HUMAN_ONLY_EVENT_TYPES = frozenset(
         "permission.revoked",
         "action.approved",
         "action.rejected",
+        "checkpoint.created",
+        "principal.taint_cleared",
     }
 )
+
+_ALL_REGISTERED_KINDS = frozenset({"human", "agent", "ci", "automation", "system"})
+
+# Explicit per-event-type signer policy (NO default allow — unknown event types fail closed)
+EVENT_ALLOWED_SIGNER_KINDS: Dict[str, frozenset[str]] = {
+    "principal.registered": frozenset({"human"}),
+    "principal.kind_changed": frozenset({"human"}),
+    "permission.granted": frozenset({"human"}),
+    "permission.revoked": frozenset({"human"}),
+    "action.approved": frozenset({"human"}),
+    "action.rejected": frozenset({"human"}),
+    "checkpoint.created": frozenset({"human"}),
+    "principal.taint_cleared": frozenset({"human"}),
+    "goal.created": _ALL_REGISTERED_KINDS,
+    "goal.budget_set": _ALL_REGISTERED_KINDS,
+    "task.assigned": _ALL_REGISTERED_KINDS,
+    "task.in_progress": _ALL_REGISTERED_KINDS,
+    "task.waiting": _ALL_REGISTERED_KINDS,
+    "task.completed": _ALL_REGISTERED_KINDS,
+    "task.failed": _ALL_REGISTERED_KINDS,
+    "task.cancelled": _ALL_REGISTERED_KINDS,
+    "task.status_changed": _ALL_REGISTERED_KINDS,
+    "handoff.deduplicated": _ALL_REGISTERED_KINDS,
+    "action.draft_registered": _ALL_REGISTERED_KINDS,
+    "action.draft_updated": _ALL_REGISTERED_KINDS,
+    "action.content_updated": _ALL_REGISTERED_KINDS,
+    "action.status_updated": _ALL_REGISTERED_KINDS,
+    "budget.updated": _ALL_REGISTERED_KINDS,
+    "action.approval_requested": _ALL_REGISTERED_KINDS,
+    "action.approval_invalidated_by_taint": _ALL_REGISTERED_KINDS,
+    "action.execution_blocked": _ALL_REGISTERED_KINDS,
+    "action.executed": _ALL_REGISTERED_KINDS,
+    "action.cancelled": _ALL_REGISTERED_KINDS,
+    "action.failed": _ALL_REGISTERED_KINDS,
+    "decision.attached": _ALL_REGISTERED_KINDS,
+    "execution.imported": _ALL_REGISTERED_KINDS,
+    "outcome.recorded": _ALL_REGISTERED_KINDS,
+    "cost.recorded": _ALL_REGISTERED_KINDS,
+    "input.recorded": _ALL_REGISTERED_KINDS,
+    "credential.used": _ALL_REGISTERED_KINDS,
+    "memory.written": _ALL_REGISTERED_KINDS,
+    "memory.read": _ALL_REGISTERED_KINDS,
+    "memory.rolled_back": _ALL_REGISTERED_KINDS,
+    "principal.tainted": _ALL_REGISTERED_KINDS,
+}
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -619,7 +666,7 @@ class SQLiteStorage:
         rows = self.conn.execute("SELECT * FROM events ORDER BY seq ASC").fetchall()
         expected_prev = GENESIS_HASH
 
-        replayed_principals: Dict[str, Dict[str, str]] = {}
+        replayed_principals: Dict[str, Dict[str, Any]] = {}
         replayed_permissions: Dict[str, Dict[str, Any]] = {}
         replayed_actions: Dict[str, Dict[str, Any]] = {}
         replayed_approvals: Dict[str, Dict[str, Any]] = {}
@@ -708,12 +755,19 @@ class SQLiteStorage:
                         f"Event seq={seq} ({row['event_id']}) key_id mismatch for principal {actor_id!r}",
                     )
 
-            if etype in HUMAN_ONLY_EVENT_TYPES and actor_kind != "human":
+            allowed_kinds = EVENT_ALLOWED_SIGNER_KINDS.get(etype)
+            if allowed_kinds is None:
+                return (
+                    False,
+                    len(rows),
+                    f"Undeclared event type at seq={seq} ({row['event_id']}): {etype!r} has no declared signer policy",
+                )
+            if actor_kind not in allowed_kinds:
                 return (
                     False,
                     len(rows),
                     f"Unauthorized signer at seq={seq} ({row['event_id']}): "
-                    f"event {etype!r} requires a human signer, got {actor_kind!r}",
+                    f"event {etype!r} requires signer in {sorted(allowed_kinds)}, got {actor_kind!r}",
                 )
 
             sig_bytes = compute_event_signing_bytes(
@@ -746,10 +800,17 @@ class SQLiteStorage:
                     "kind": str(payload.get("kind", "")),
                     "public_key": str(payload.get("public_key", "")),
                     "key_id": str(payload.get("key_id", "")),
+                    "tainted": 0,
                 }
             elif etype == "principal.kind_changed":
                 if eid in replayed_principals:
                     replayed_principals[eid]["kind"] = str(payload.get("new_kind", ""))
+            elif etype == "principal.tainted":
+                if eid in replayed_principals:
+                    replayed_principals[eid]["tainted"] = 1
+            elif etype == "principal.taint_cleared":
+                if eid in replayed_principals:
+                    replayed_principals[eid]["tainted"] = 0
             elif etype == "permission.granted":
                 replayed_permissions[eid] = {
                     "agent_id": payload.get("agent_id"),
@@ -1049,16 +1110,17 @@ class SQLiteStorage:
         replayed_credentials: Dict[str, Dict[str, Any]],
         replayed_memory: Dict[str, Dict[str, Any]],
     ) -> Optional[str]:
-        # Principals (including name, kind, public_key, key_id)
+        # Principals (including name, kind, public_key, key_id, tainted)
         db_principals = {
             r["principal_id"]: {
                 "name": r["name"],
                 "kind": r["kind"],
                 "public_key": r["public_key"],
                 "key_id": r["key_id"],
+                "tainted": int(r["tainted"]),
             }
             for r in self.conn.execute(
-                "SELECT principal_id, name, kind, public_key, key_id FROM principals"
+                "SELECT principal_id, name, kind, public_key, key_id, tainted FROM principals"
             ).fetchall()
         }
         if db_principals != replayed_principals:

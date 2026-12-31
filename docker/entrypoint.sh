@@ -32,24 +32,30 @@ db = os.environ["FLOWTROUPE_DB"]
 def run(args):
     subprocess.run(["flowtroupe", "--db", db, *args], check=True, stdout=subprocess.DEVNULL)
 
-human_key = data / "inspect-human.pem"
+import tempfile
 agent_key = data / "inspect-agent.pem"
-run(["keygen", "inspect-human", "--out", str(human_key)])
-run(["keygen", "inspect-agent", "--out", str(agent_key)])
-human_pub = SigningKey.from_file("inspect-human", str(human_key)).public_key
-agent_pub = SigningKey.from_file("inspect-agent", str(agent_key)).public_key
-run([
-    "register-principal", "inspect-human",
-    "--name", "Inspection human", "--kind", "human",
-    "--public-key", human_pub,
-    "--actor-id", "inspect-human", "--key-file", str(human_key),
-])
-run([
-    "register-principal", "inspect-agent",
-    "--name", "Inspection agent", "--kind", "agent",
-    "--public-key", agent_pub,
-    "--actor-id", "inspect-human", "--key-file", str(human_key),
-])
+with tempfile.TemporaryDirectory() as tmpdir:
+    human_key = Path(tmpdir) / "inspect-human.pem"
+    try:
+        run(["keygen", "inspect-human", "--out", str(human_key)])
+        run(["keygen", "inspect-agent", "--out", str(agent_key)])
+        human_pub = SigningKey.from_file("inspect-human", str(human_key)).public_key
+        agent_pub = SigningKey.from_file("inspect-agent", str(agent_key)).public_key
+        run([
+            "register-principal", "inspect-human",
+            "--name", "Inspection human", "--kind", "human",
+            "--public-key", human_pub,
+            "--actor-id", "inspect-human", "--key-file", str(human_key),
+        ])
+        run([
+            "register-principal", "inspect-agent",
+            "--name", "Inspection agent", "--kind", "agent",
+            "--public-key", agent_pub,
+            "--actor-id", "inspect-human", "--key-file", str(human_key),
+        ])
+    finally:
+        if human_key.exists():
+            human_key.unlink()
 PY
   fi
   export FLOWTROUPE_PRINCIPAL_ID="inspect-agent"

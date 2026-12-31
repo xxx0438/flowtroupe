@@ -12,6 +12,17 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
   Registry `server.json`, Glama `glama.json` and Dockerfile, changelog, and
   packaging metadata. No runtime behaviour changes.
 
+## [0.4.3] - 2027-01-01
+
+### Security & Architecture
+- **Single taint choke point (`TaintEngine`)**: Every agent write path (`register_action_draft`, `update_action_draft`, `record_memory_write`, `rollback_memory`, `assign_task`, `record_input`) now routes through `TaintEngine`, enforcing agent task assignment and propagating principal, task-scope, and explicit taint uniformly.
+- **Sticky draft taint + dual-principal evaluation**: `record_approval` and `execute_action` evaluate taint across BOTH drafting agent and executing agent, plus sticky draft-time taint so clearing principal taint never launders pre-existing drafts.
+- **Event-derived principal taint & explicit event-type signer policy**: Live principal taint is derived strictly from signed `principal.tainted` / `principal.taint_cleared` events (never trusting the mutable `principals.tainted` column). Added `EVENT_ALLOWED_SIGNER_KINDS` (no default allow), added `principal.taint_cleared` to `HUMAN_ONLY_EVENT_TYPES`, and reconciled `principals.tainted` in `verify_chain()`.
+- **Tainted handoff principal propagation**: Handoffs (`assign_task`) from a tainted agent now taint both the receiving task and the receiving agent principal.
+- **O(1) taint transitions & bounded summaries**: Emit `principal.tainted` only on clean -> tainted transitions, store bounded `taint_source_ids` (max 16) + `taint_summary` (`{count, sample_ids, sha256}`), and add indexed `events` lookups so 3,000 inputs + 3,000 handoffs finish in seconds.
+- **Default-deny counterfactual & OTLP CLI wiring**: Fixed `replay_counterfactual` default-deny target redaction to host-only and wired `--include-raw` through `flowtroupe export-otel` and `RunLedger.export_otel`.
+- **Container & supply-chain hardening**: `docker/entrypoint.sh` deletes the throwaway `inspect-human.pem` key immediately after bootstrap; `.github/workflows/release.yml` pins all GitHub Actions to commit SHAs.
+
 ## [0.4.2] - 2027-01-01
 
 Pull request: [#12](https://github.com/xxx0438/flowtroupe/pull/12)

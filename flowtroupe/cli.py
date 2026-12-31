@@ -303,7 +303,7 @@ def summary(ctx: click.Context, goal_id: Optional[str]) -> None:
 def export_otel_cmd(ctx: click.Context, goal_id: Optional[str], task_id: Optional[str], include_raw: bool) -> None:
     """Export the run ledger as OpenTelemetry OTLP/JSON."""
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
-        doc = ledger.export_otel(goal_id=goal_id, task_id=task_id)
+        doc = ledger.export_otel(goal_id=goal_id, task_id=task_id, include_raw=include_raw)
     click.echo(json.dumps(doc, indent=2))
 
 

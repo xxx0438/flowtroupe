@@ -59,7 +59,7 @@ def test_v041_high1_late_untrusted_input_and_tainted_memory_read_blocked_at_exec
         task_id=t2.task_id, action_type=ActionType.EMAIL, target="b@example.com",
         content="hi2", actor=keys["agent_mail"],
     )
-    assert a2.tainted is False
+    assert a2.tainted is True
     rd = ledger.record_memory_read(memory_key="poison", task_id=t2.task_id, actor=keys["agent_mail"])
     assert rd.tainted is True
     with pytest.raises(ApprovalRequiredError):
@@ -91,7 +91,7 @@ def test_v041_high2_explicit_clean_parent_rejected_for_agent_and_head_taint_stic
     with pytest.raises(AuthorizationError):
         ledger.record_memory_write(
             memory_key="notes", content={"v": 3}, task_id=t1.task_id,
-            parent_memory_event_id=v1.memory_event_id, actor=keys["agent_mail"],
+            parent_memory_event_id=v1.memory_event_id, actor=keys["agent_lead"],
         )
 
     # Non-human (CI) branching off clean v1 still keeps head taint sticky
@@ -158,7 +158,7 @@ def test_v041_property_live_gate_and_counterfactual_always_agree_on_random_seque
                 tasks.append(t)
             elif op == "untrusted":
                 t = rng.choice(tasks)
-                ledger.record_input(task_id=t.task_id, source_type=InputSourceType.UNTRUSTED, source_label="ext", content=f"c{step}", actor=keys["agent_lead"])
+                ledger.record_input(task_id=t.task_id, source_type=InputSourceType.UNTRUSTED, source_label="ext", content=f"c{step}", actor=keys["agent_mail"])
             elif op == "mem_write":
                 t = rng.choice(tasks)
                 ledger.record_memory_write(memory_key="k", content={"s": step}, task_id=t.task_id, actor=keys["agent_mail"])
@@ -214,7 +214,7 @@ def test_v041_medium1_credential_ref_rejects_new_secret_formats(tmp_path: Path, 
     ledger = RunLedger(tmp_path / "m1.db")
     keys = register_keys(ledger)
     with pytest.raises(ValueError):
-        ledger.record_credential_use(credential_ref=bad_ref, actor=keys["agent_lead"])
+        ledger.record_credential_use(credential_ref=bad_ref, actor=keys["agent_mail"])
     ledger.close()
 
 
