@@ -12,18 +12,13 @@ from typing import Any, Dict, List, Optional, Set
 import yaml
 from pydantic import BaseModel, Field
 
-from flowtroupe.models import ActionType, GateMode, TaskStatus
-
-DEFAULT_EXTERNAL_ACTION_TYPES: List[ActionType] = [
-    ActionType.EMAIL,
-    ActionType.POST,
-    ActionType.COMMENT,
-    ActionType.DM,
-    ActionType.TICKET,
-    ActionType.WEBHOOK,
-    ActionType.API_WRITE,
-    ActionType.OTHER,
-]
+from flowtroupe.models import (
+    UNGATED_ACTOR_KINDS,
+    GateMode,
+    PrincipalKind,
+    TaskStatus,
+    normalize_principal_kind,
+)
 
 DEFAULT_DEDUP_ACTIVE_STATUSES: List[TaskStatus] = [
     TaskStatus.ASSIGNED,
@@ -33,20 +28,27 @@ DEFAULT_DEDUP_ACTIVE_STATUSES: List[TaskStatus] = [
 
 
 class Policy(BaseModel):
-    """Controls which actions require human approval, who may approve, and gate enforcement."""
+    """Minimal policy: the gate distinguishes only agent vs. non-agent actors.
+
+    Actions initiated by agents require a human approval in block mode. Actions
+    initiated by humans or by non-agent automation (CI pipelines, schedulers, system
+    jobs) are never blocked, but are still recorded with their actor kind.
+    """
 
     gate_mode: GateMode = GateMode.BLOCK
-    external_action_types: List[ActionType] = Field(
-        default_factory=lambda: list(DEFAULT_EXTERNAL_ACTION_TYPES)
-    )
     allowed_approvers: Optional[List[str]] = None
     approval_ttl_seconds: Optional[int] = Field(default=None, ge=1)
     dedup_active_statuses: List[TaskStatus] = Field(
         default_factory=lambda: list(DEFAULT_DEDUP_ACTIVE_STATUSES)
     )
 
-    def requires_approval(self, action_type: ActionType) -> bool:
-        return action_type in set(self.external_action_types)
+    def requires_approval(self, actor_kind: PrincipalKind | str) -> bool:
+        """Return True only when the initiating actor is an agent (or unknown)."""
+        try:
+            kind = normalize_principal_kind(actor_kind)
+        except ValueError:
+            return True  # unknown actor kinds are treated as agents (fail closed)
+        return kind not in UNGATED_ACTOR_KINDS
 
     def is_approver_allowed(self, approver_id: str) -> bool:
         if self.allowed_approvers is None:

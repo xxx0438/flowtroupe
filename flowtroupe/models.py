@@ -33,6 +33,21 @@ class PrincipalKind(str, Enum):
     AGENT = "agent"
     HUMAN = "human"
     SYSTEM = "system"
+    AUTOMATION = "automation"
+
+
+# Actor kinds the approval gate never blocks: humans and non-agent automation
+# (CI pipelines, schedulers, system jobs). Only agents are gated.
+UNGATED_ACTOR_KINDS = frozenset(
+    {PrincipalKind.HUMAN, PrincipalKind.AUTOMATION, PrincipalKind.SYSTEM}
+)
+
+
+def normalize_principal_kind(kind: "PrincipalKind | str") -> PrincipalKind:
+    """Parse a principal kind; 'ci' is accepted as an alias for 'automation'."""
+    if isinstance(kind, str) and kind.strip().lower() == "ci":
+        return PrincipalKind.AUTOMATION
+    return PrincipalKind(kind)
 
 
 class TaskStatus(str, Enum):
@@ -141,6 +156,8 @@ class Action(BaseModel):
     content_hash: str
     status: ActionStatus = ActionStatus.DRAFT
     created_by: str
+    created_by_kind: str = "agent"
+    action_label: Optional[str] = None
     receipt: Optional[Dict[str, Any]] = None
     unapproved_execution: bool = False
     created_at: datetime = Field(default_factory=utc_now)
@@ -157,6 +174,7 @@ class Approval(BaseModel):
     reason: str = ""
     decided_at: datetime = Field(default_factory=utc_now)
     expires_at: Optional[datetime] = None
+    invalidated: bool = False
 
 
 class DecisionRef(BaseModel):

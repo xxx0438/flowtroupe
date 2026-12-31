@@ -73,7 +73,9 @@ TOOLS: List[Dict[str, Any]] = [
             "Register an external side-effect action (such as an email, social post, comment, DM, ticket, "
             "or webhook) in the local run ledger as a draft or immediately awaiting human approval. Use this "
             "before sending or publishing anything externally; use ledger_request_approval later if you register "
-            "as draft first, and use ledger_execute_action only after approval to record execution. Appends a "
+            "as draft first, and use ledger_execute_action to record execution. The actor kind of created_by is "
+            "recorded on the action: agent actions outside that agent's human-granted permissions need human approval before execution in block mode, while "
+            "actions inside granted permissions, and actions by humans or non-agent automation (CI), are recorded but never blocked. Appends a "
             "SHA-256 content-hashed action record to the local SQLite ledger and never transmits external messages."
         ),
         "inputSchema": {
@@ -86,8 +88,14 @@ TOOLS: List[Dict[str, Any]] = [
                     "description": "Category of external side effect.",
                 },
                 "content": {"description": "Exact draft content (string or JSON object) to be SHA-256 hashed for approval binding."},
-                "created_by": {"type": "string", "description": "Principal ID of the agent that drafted the action."},
+                "created_by": {"type": "string", "description": "Principal ID of the actor that drafted the action (agent, human, or automation)."},
+                "created_by_kind": {
+                    "type": "string",
+                    "enum": ["agent", "human", "automation", "ci", "system"],
+                    "description": "Optional actor kind, used only when created_by is not registered. Unregistered principals cannot claim human/automation/system; they are recorded as unknown and gated like agents.",
+                },
                 "target": {"type": "string", "description": "Recipient, channel, or destination identifier."},
+                "action_label": {"type": "string", "description": "Optional specific action name used for permission matching, e.g. send_email, post_x, or git_push. If omitted, permissions match the action_type."},
                 "submit_for_approval": {
                     "type": "boolean",
                     "description": "When true, immediately transition from draft to awaiting_approval (default: false).",
@@ -178,16 +186,18 @@ TOOLS: List[Dict[str, Any]] = [
         "name": "ledger_execute_action",
         "description": (
             "Check the approval gate and record execution of an external action with its execution receipt. "
-            "In default 'block' gate mode, execution is refused with an error (and an action.execution_blocked "
-            "event is logged) unless a valid, non-expired human approval matches the action's current content hash. "
-            "In 'record_only' mode, execution is recorded with unapproved_execution=true. Use this immediately "
-            "before/after performing an approved external side effect; it updates only the local SQLite ledger."
+            "The gate is permission-based and distinguishes agent vs. non-agent actors: the actor is executed_by when given, otherwise "
+            "the action creator. An agent action inside a permission granted to that agent by a human is allowed and recorded without approval. In default 'block' gate mode, an agent (or unknown) actor acting outside its permissions is refused with an error "
+            "(and an action.execution_blocked event is logged) unless a valid, non-expired human approval matches "
+            "the action's current content and target. Human, automation/CI, and system actors are never blocked. "
+            "In 'record_only' mode, an agent execution outside its permissions is recorded with unapproved_execution=true. "
+            "Use ledger_record_approval for the human decision itself. Updates only the local SQLite ledger."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action_id": {"type": "string", "description": "Action ID to gate-check and mark executed."},
-                "executed_by": {"type": "string", "description": "Principal ID of the agent executing the action."},
+                "executed_by": {"type": "string", "description": "Principal ID of the actor executing the action. Its registered kind decides gating: agents (and unknown actors) are checked against human-granted permissions and need human approval only outside those permissions in block mode; humans, automation/CI, and system actors are never blocked."},
                 "receipt": {"type": "object", "description": "Optional external delivery receipt (message ID, URL, status)."},
             },
             "required": ["action_id"],
@@ -510,6 +520,84 @@ TOOLS: List[Dict[str, Any]] = [
             "openWorldHint": True,
         },
     },
+
+    {
+        "name": "ledger_grant_permission",
+        "description": (
+            "Grant one agent a permission of the form (agent, action, optional target pattern, optional expiry). "
+            "Only a registered human principal may grant: granted_by must be registered as human, and granted_by_kind "
+            "must be human. Agent, automation, system, and unregistered callers are rejected, so an agent cannot grant "
+            "itself or another agent a permission. The grant is appended as a permission.granted ledger event. "
+            "An agent action matching an active grant is allowed without human approval. Updates only the local SQLite ledger."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "agent_id": {"type": "string", "description": "Agent principal that receives the permission."},
+                "action": {"type": "string", "description": "Action name, matched against the action's action_label or action_type, e.g. send_email, email, post_x, git_push."},
+                "granted_by": {"type": "string", "description": "Registered human principal granting the permission."},
+                "granted_by_kind": {"type": "string", "enum": ["human", "agent", "automation", "ci", "system"], "description": "Caller kind. Must be human; non-human callers are rejected."},
+                "target_pattern": {"type": "string", "description": "Optional target pattern: exact target, bare domain (example.com matches user@example.com), or glob (* ? [)."},
+                "expires_in_seconds": {"type": "integer", "minimum": 1, "description": "Optional lifetime in seconds. Omit for no expiry."}
+            },
+            "required": ["agent_id", "action", "granted_by", "granted_by_kind"],
+            "additionalProperties": False
+        },
+        "annotations": {
+            "title": "Grant Agent Permission (Human Only)",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False
+        }
+    },
+    {
+        "name": "ledger_revoke_permission",
+        "description": (
+            "Revoke a previously granted agent permission. Only a registered human principal may revoke: revoked_by must "
+            "be registered as human and revoked_by_kind must be human. Agent and other non-human callers are rejected. "
+            "The revocation is appended as a permission.revoked ledger event. Updates only the local SQLite ledger."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "permission_id": {"type": "string", "description": "Permission ID to revoke."},
+                "revoked_by": {"type": "string", "description": "Registered human principal revoking the permission."},
+                "revoked_by_kind": {"type": "string", "enum": ["human", "agent", "automation", "ci", "system"], "description": "Caller kind. Must be human; non-human callers are rejected."}
+            },
+            "required": ["permission_id", "revoked_by", "revoked_by_kind"],
+            "additionalProperties": False
+        },
+        "annotations": {
+            "title": "Revoke Agent Permission (Human Only)",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False
+        }
+    },
+    {
+        "name": "ledger_list_permissions",
+        "description": (
+            "List human-granted agent permissions, optionally filtered by agent_id. By default includes revoked and "
+            "expired permissions; set include_inactive=false to return only currently active grants. Read-only."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "agent_id": {"type": "string", "description": "Optional agent principal to filter permissions."},
+                "include_inactive": {"type": "boolean", "description": "Include revoked and expired permissions (default: true)."}
+            },
+            "additionalProperties": False
+        },
+        "annotations": {
+            "title": "List Agent Permissions",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False
+        }
+    },
 ]
 
 
@@ -586,7 +674,7 @@ class LedgerMCPServer:
                     "isError": False,
                 },
             }
-        except (LedgerError, ValueError, KeyError) as exc:
+        except (LedgerError, ValueError, KeyError, TypeError, AttributeError) as exc:
             err_payload = {"error": type(exc).__name__, "message": str(exc)}
             return {
                 "jsonrpc": "2.0",
@@ -631,6 +719,8 @@ class LedgerMCPServer:
                 created_by=args["created_by"],
                 target=args.get("target", ""),
                 submit_for_approval=bool(args.get("submit_for_approval", False)),
+                created_by_kind=args.get("created_by_kind"),
+                action_label=args.get("action_label"),
             )
             return {"action": act.model_dump(mode="json")}
 
@@ -755,6 +845,32 @@ class LedgerMCPServer:
 
         if tool_name == "ledger_get_cost_rollup":
             return self.ledger.get_cost_rollup(goal_id=args.get("goal_id"))
+
+        if tool_name == "ledger_grant_permission":
+            perm = self.ledger.grant_permission(
+                agent_id=args["agent_id"],
+                action=args["action"],
+                granted_by=args["granted_by"],
+                granted_by_kind=args["granted_by_kind"],
+                target_pattern=args.get("target_pattern"),
+                expires_in_seconds=args.get("expires_in_seconds"),
+            )
+            return {"permission": perm.model_dump(mode="json")}
+
+        if tool_name == "ledger_revoke_permission":
+            perm = self.ledger.revoke_permission(
+                args["permission_id"],
+                revoked_by=args["revoked_by"],
+                revoked_by_kind=args["revoked_by_kind"],
+            )
+            return {"permission": perm.model_dump(mode="json")}
+
+        if tool_name == "ledger_list_permissions":
+            perms = self.ledger.list_permissions(
+                agent_id=args.get("agent_id"),
+                include_inactive=bool(args.get("include_inactive", True)),
+            )
+            return {"permissions": [p.model_dump(mode="json") for p in perms]}
 
         if tool_name == "ledger_push_otel":
             return self.ledger.push_otel(

@@ -78,7 +78,7 @@ class A2AHttpAdapter:
             "name": self.agent_name,
             "description": (
                 "FlowTroupe multi-agent orchestration control layer exposing idempotent A2A handoffs, "
-                "human-only approval gating, and W3C traceparent causal chains."
+                "permission-based approval gating, and W3C traceparent causal chains."
             ),
             "url": self.agent_url,
             "protocolVersion": A2A_PROTOCOL_VERSION,
