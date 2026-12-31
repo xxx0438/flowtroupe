@@ -3,13 +3,16 @@
 
 """Shared pure taint-propagation engine used by both the live gate and counterfactual replay.
 
-Keeping live execution and read-only counterfactual replay on the exact same taint
-computation guarantees they can never disagree on whether an action is tainted.
+Taint propagates across three dimensions:
+1. Explicit provenance sources (input_ids / memory_event_ids)
+2. Task + ancestor-task scope (untrusted inputs, tainted memory events, tainted handoffs)
+3. Principal-level (agent session) taint: once an agent records or reads untrusted/tainted
+   material, the agent principal is tainted until a registered human explicitly clears it.
 """
 
 from __future__ import annotations
 
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 
 def ancestor_task_chain(
@@ -34,13 +37,10 @@ def compute_action_taint(
     task_parent_map: Mapping[str, Optional[str]],
     tainted_source_ids: Set[str],
     task_tainted_sources: Mapping[str, Sequence[str]],
+    actor_id: Optional[str] = None,
+    tainted_principals: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> Tuple[bool, List[str]]:
-    """Compute (is_tainted, ordered_taint_source_ids) for an action at draft, approval, or execution time.
-
-    An action is tainted if ANY of its explicitly cited source IDs are tainted OR ANY
-    untrusted input or tainted memory event has been recorded on its task or any ancestor
-    task up to the evaluation point.
-    """
+    """Compute (is_tainted, ordered_taint_source_ids) identically for live gate and counterfactual replay."""
     ordered: List[str] = []
     seen: Set[str] = set()
 
@@ -57,6 +57,10 @@ def compute_action_taint(
         for sid in task_tainted_sources.get(tid, ()):
             _add(sid)
 
+    if actor_id and tainted_principals:
+        for sid in tainted_principals.get(actor_id, ()):
+            _add(sid)
+
     return bool(ordered), ordered
 
 
@@ -67,13 +71,9 @@ def compute_memory_write_taint(
     head_tainted: bool,
     parent_tainted: bool,
     source_taint_ids: Iterable[str],
+    writer_tainted: bool = False,
 ) -> bool:
-    """Compute taint for a shared-memory write.
-
-    Taint is sticky across overwrites and branches for all non-human principals:
-    tainted = head_tainted OR parent_tainted OR any source/task taint.
-    Only a registered human with explicit clear_taint=True clears taint.
-    """
+    """Compute taint for a shared-memory write (sticky across overwrites, task scope, and principal session)."""
     if is_human and clear_taint:
         return False
-    return bool(head_tainted or parent_tainted or any(True for _ in source_taint_ids))
+    return bool(head_tainted or parent_tainted or writer_tainted or any(True for _ in source_taint_ids))

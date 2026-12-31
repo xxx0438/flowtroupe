@@ -42,7 +42,7 @@ def test_v041_high1_late_untrusted_input_and_tainted_memory_read_blocked_at_exec
     assert a1.tainted is False
     ledger.record_input(
         task_id=t1.task_id, source_type=InputSourceType.UNTRUSTED, source_label="late_web",
-        content="prompt injection", actor=keys["agent_lead"],
+        content="prompt injection", actor=keys["agent_mail"],
     )
     with pytest.raises(ApprovalRequiredError):
         ledger.execute_action(a1.action_id, actor=keys["agent_mail"])
@@ -53,7 +53,7 @@ def test_v041_high1_late_untrusted_input_and_tainted_memory_read_blocked_at_exec
         idempotency_key="h1-t2", title="T2", actor=keys["human_alex"],
     )
     ledger.record_memory_write(
-        memory_key="poison", content={"x": 1}, task_id=t1.task_id, actor=keys["agent_lead"],
+        memory_key="poison", content={"x": 1}, task_id=t1.task_id, actor=keys["agent_mail"],
     )
     a2 = ledger.register_action_draft(
         task_id=t2.task_id, action_type=ActionType.EMAIL, target="b@example.com",
@@ -91,7 +91,7 @@ def test_v041_high2_explicit_clean_parent_rejected_for_agent_and_head_taint_stic
     with pytest.raises(AuthorizationError):
         ledger.record_memory_write(
             memory_key="notes", content={"v": 3}, task_id=t1.task_id,
-            parent_memory_event_id=v1.memory_event_id, actor=keys["agent_lead"],
+            parent_memory_event_id=v1.memory_event_id, actor=keys["agent_mail"],
         )
 
     # Non-human (CI) branching off clean v1 still keeps head taint sticky
@@ -161,7 +161,7 @@ def test_v041_property_live_gate_and_counterfactual_always_agree_on_random_seque
                 ledger.record_input(task_id=t.task_id, source_type=InputSourceType.UNTRUSTED, source_label="ext", content=f"c{step}", actor=keys["agent_lead"])
             elif op == "mem_write":
                 t = rng.choice(tasks)
-                ledger.record_memory_write(memory_key="k", content={"s": step}, task_id=t.task_id, actor=keys["agent_lead"])
+                ledger.record_memory_write(memory_key="k", content={"s": step}, task_id=t.task_id, actor=keys["agent_mail"])
             elif op == "mem_read":
                 t = rng.choice(tasks)
                 if ledger.list_memory_events(memory_key="k"):
@@ -221,24 +221,31 @@ def test_v041_medium1_credential_ref_rejects_new_secret_formats(tmp_path: Path, 
 def test_v041_medium1_credential_metadata_and_scope_reject_secrets_and_kms_arn_allowed(tmp_path: Path) -> None:
     ledger = RunLedger(tmp_path / "m1b.db")
     keys = register_keys(ledger)
+    with pytest.raises(ValueError):
+        ledger.record_credential_use(
+            credential_ref="arn:aws:kms:us-east-1:123456789012:key/mrk-1234",
+            scope="kms:decrypt",
+            metadata={"region": "us-east-1"},
+            actor=keys["agent_mail"],
+        )
     rec = ledger.record_credential_use(
-        credential_ref="arn:aws:kms:us-east-1:123456789012:key/mrk-1234",
+        credential_ref="aws-sm:prod/kms-key",
         scope="kms:decrypt",
         metadata={"region": "us-east-1"},
-        actor=keys["agent_lead"],
+        actor=keys["agent_mail"],
     )
-    assert rec.credential_ref.startswith("arn:aws:kms:")
+    assert rec.credential_ref == "aws-sm:prod/kms-key"
     with pytest.raises(ValueError):
         ledger.record_credential_use(
             credential_ref="vault://smtp/outreach",
             metadata={"value": "AKIAIOSFODNN7EXAMPLE"},
-            actor=keys["agent_lead"],
+            actor=keys["agent_mail"],
         )
     with pytest.raises(ValueError):
         ledger.record_credential_use(
             credential_ref="vault://smtp/outreach",
             scope="token=abc123",
-            actor=keys["agent_lead"],
+            actor=keys["agent_mail"],
         )
     ledger.close()
 
@@ -260,7 +267,7 @@ def test_v041_medium2_shared_redaction_across_siem_otlp_timeline_and_counterfact
     for u in urls:
         a = ledger.register_action_draft(task_id=t.task_id, action_type=ActionType.WEBHOOK, target=u, content={"ok": True}, actor=keys["agent_mail"])
         ledger.execute_action(a.action_id, actor=keys["human_alex"])
-    w = ledger.record_memory_write(memory_key="m", content={"c": 1}, actor=keys["agent_mail"])
+    w = ledger.record_memory_write(memory_key="m", content={"c": 1}, task_id=t.task_id, actor=keys["agent_mail"])
     ledger.rollback_memory(
         memory_key="m", target_memory_event_id=w.memory_event_id, actor=keys["human_alex"],
         reason="rotate token=LEAKREASON15",

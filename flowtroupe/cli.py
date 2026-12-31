@@ -298,8 +298,9 @@ def summary(ctx: click.Context, goal_id: Optional[str]) -> None:
 @main.command("export-otel")
 @click.option("--goal-id", default=None)
 @click.option("--task-id", default=None)
+@click.option("--include-raw", is_flag=True, default=False, help="UNSAFE: include redacted raw free-text/paths instead of default-deny structural hashes.")
 @click.pass_context
-def export_otel_cmd(ctx: click.Context, goal_id: Optional[str], task_id: Optional[str]) -> None:
+def export_otel_cmd(ctx: click.Context, goal_id: Optional[str], task_id: Optional[str], include_raw: bool) -> None:
     """Export the run ledger as OpenTelemetry OTLP/JSON."""
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
         doc = ledger.export_otel(goal_id=goal_id, task_id=task_id)
@@ -372,7 +373,7 @@ def mcp(
     key_file: str,
     otlp_endpoint: Optional[str],
 ) -> None:
-    """Start the FlowTroupe agent-facing MCP stdio server (16 tools)."""
+    """Start the FlowTroupe agent-facing MCP stdio server (23 tools)."""
     key = _load_signing_key(principal_id, key_file)
     otlp_headers = None
     raw_headers = os.environ.get("FLOWTROUPE_OTLP_HEADERS")
@@ -393,7 +394,7 @@ def mcp(
 @click.option("--key-file", envvar="FLOWTROUPE_KEY_FILE", required=True)
 @click.pass_context
 def admin_mcp(ctx: click.Context, principal_id: str, key_file: str) -> None:
-    """Start the FlowTroupe human/admin-only MCP stdio server (9 tools)."""
+    """Start the FlowTroupe human/admin-only MCP stdio server (11 tools)."""
     key = _load_signing_key(principal_id, key_file)
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
         server = AdminMCPServer(ledger, key)
@@ -614,6 +615,7 @@ def permissions_cmd(ctx: click.Context, agent_id: Optional[str], active_only: bo
 @click.option("--until", default=None, help="ISO-8601 end timestamp filter.")
 @click.option("--out", "out_path", default=None, help="Optional output JSONL file path.")
 @click.pass_context
+@click.option("--include-raw", is_flag=True, default=False, help="UNSAFE: include redacted raw free-text/receipts/metadata instead of default-deny structural hashes.")
 def export_siem_cmd(
     ctx: click.Context,
     goal_id: Optional[str],
@@ -622,8 +624,9 @@ def export_siem_cmd(
     since: Optional[str],
     until: Optional[str],
     out_path: Optional[str],
+    include_raw: bool = False,
 ) -> None:
-    """Export ledger events as OCSF v1.1-style JSON Lines for SIEM ingestion."""
+    """Export ledger events as default-deny OCSF v1.1-style JSON Lines for SIEM ingestion."""
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
         jsonl = ledger.export_siem_ocsf(
             goal_id=goal_id,
@@ -631,6 +634,7 @@ def export_siem_cmd(
             actor_id=actor_id,
             since=since,
             until=until,
+            include_raw=include_raw,
         )
     if out_path:
         Path(out_path).write_text(jsonl + ("\n" if jsonl else ""), encoding="utf-8")
@@ -647,6 +651,7 @@ def export_siem_cmd(
 @click.option("--until", default=None, help="ISO-8601 end timestamp filter.")
 @click.option("--checkpoint-file", default=None, help="Optional exported human-signed checkpoint JSON.")
 @click.pass_context
+@click.option("--include-raw", is_flag=True, default=False, help="UNSAFE: include redacted raw free-text/receipts/metadata instead of default-deny structural hashes.")
 def timeline_cmd(
     ctx: click.Context,
     goal_id: Optional[str],
@@ -655,8 +660,9 @@ def timeline_cmd(
     since: Optional[str],
     until: Optional[str],
     checkpoint_file: Optional[str],
+    include_raw: bool = False,
 ) -> None:
-    """Reconstruct an ordered incident timeline with causal links and chain verification status."""
+    """Reconstruct a default-deny ordered incident timeline with causal links and chain verification status."""
     anchor = None
     if checkpoint_file:
         anchor = Checkpoint.model_validate_json(Path(checkpoint_file).read_text(encoding="utf-8"))
@@ -669,6 +675,7 @@ def timeline_cmd(
             until=until,
             verify=True,
             anchor_checkpoint=anchor,
+            include_raw=include_raw,
         )
     click.echo(json.dumps(report, indent=2))
 
@@ -718,6 +725,7 @@ def memory_rollback_cmd(
 @click.option("--mark-untrusted", "mark_untrusted", multiple=True, help="Input ID to hypothetically mark untrusted (repeatable).")
 @click.option("--mark-memory-tainted", "mark_memory_tainted", multiple=True, help="Memory event ID to hypothetically mark tainted (repeatable).")
 @click.pass_context
+@click.option("--include-raw", is_flag=True, default=False, help="UNSAFE: include redacted raw targets instead of host-only targets.")
 def counterfactual_cmd(
     ctx: click.Context,
     goal_id: Optional[str],
@@ -727,6 +735,7 @@ def counterfactual_cmd(
     revoke_permissions: tuple[str, ...],
     mark_untrusted: tuple[str, ...],
     mark_memory_tainted: tuple[str, ...],
+    include_raw: bool = False,
 ) -> None:
     """Read-only counterfactual replay of recorded gate decisions under hypothetical changes."""
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
@@ -738,5 +747,26 @@ def counterfactual_cmd(
             revoke_permission_ids=list(revoke_permissions) or None,
             mark_inputs_untrusted=list(mark_untrusted) or None,
             mark_memory_tainted=list(mark_memory_tainted) or None,
+            include_raw=include_raw,
         )
     click.echo(json.dumps(report, indent=2))
+
+
+@main.command("clear-principal-taint")
+@click.argument("principal_id")
+@click.option("--reason", required=True, help="Required human audit reason for clearing principal taint.")
+@click.option("--actor-id", required=True, help="Registered HUMAN principal ID authorizing the clear.")
+@click.option("--key-file", "key_path", required=True, type=click.Path(exists=True), help="Path to registered HUMAN Ed25519 signing key.")
+@click.pass_context
+def clear_principal_taint_cmd(
+    ctx: click.Context,
+    principal_id: str,
+    reason: str,
+    actor_id: str,
+    key_path: str,
+) -> None:
+    """Clear principal-level (agent session) taint (HUMAN-ONLY; signed event)."""
+    signer = SigningKey.from_file(actor_id, key_path)
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        pr = ledger.clear_principal_taint(principal_id, reason=reason, actor=signer)
+        click.echo(json.dumps(pr.model_dump(mode="json"), indent=2))

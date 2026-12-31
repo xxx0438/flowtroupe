@@ -26,7 +26,7 @@ from flowtroupe.ledger import RunLedger
 from flowtroupe.models import GateMode, PrincipalKind
 from flowtroupe.policy import Policy
 
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 SERVER_NAME = "flowtroupe"
 ADMIN_SERVER_NAME = "flowtroupe-admin"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -846,6 +846,24 @@ ADMIN_TOOLS: List[Dict[str, Any]] = [
             "openWorldHint": False,
         },
     },
+    {
+        "name": "admin_clear_principal_taint",
+        "description": "Clear principal-level (agent session) taint on a registered principal (HUMAN-ONLY; signed event; reason required).",
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "principal_id": {"type": "string", "description": "Principal ID whose session taint should be cleared"},
+                "reason": {"type": "string", "description": "Required human audit reason for clearing taint"},
+            },
+            "required": ["principal_id", "reason"],
+        },
+    },
 ]
 
 
@@ -978,7 +996,7 @@ class _BaseMCPServer:
 
 
 class LedgerMCPServer(_BaseMCPServer):
-    """Agent-facing JSON-RPC 2.0 MCP server (16 tools; zero human-admin tools)."""
+    """Agent-facing JSON-RPC 2.0 MCP server (23 tools; zero human-admin tools)."""
 
     server_name = SERVER_NAME
     tools = AGENT_TOOLS
@@ -1276,7 +1294,7 @@ class LedgerMCPServer(_BaseMCPServer):
 
 
 class AdminMCPServer(_BaseMCPServer):
-    """Human/Admin-only JSON-RPC 2.0 MCP server (10 tools).
+    """Human/Admin-only JSON-RPC 2.0 MCP server (11 tools).
 
     Refuses to initialize unless actor_key belongs to a registered HUMAN principal.
     """
@@ -1366,6 +1384,13 @@ class AdminMCPServer(_BaseMCPServer):
             cp = self.ledger.create_checkpoint(actor=self.actor_key)
             return {"checkpoint": cp.model_dump(mode="json")}
 
+        if tool_name == "admin_clear_principal_taint":
+            pr = self.ledger.clear_principal_taint(
+                args["principal_id"],
+                reason=args["reason"],
+                actor=self.actor_key,
+            )
+            return {"principal": pr.model_dump(mode="json")}
         if tool_name == "admin_rollback_memory":
             ev = self.ledger.rollback_memory(
                 memory_key=args["memory_key"],

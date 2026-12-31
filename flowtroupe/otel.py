@@ -9,7 +9,7 @@ import secrets
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from flowtroupe.redaction import redact_string, redact_url
+from flowtroupe.redaction import hash_text_summary, redact_string, redact_target_host_only, redact_url
 
 if TYPE_CHECKING:
     from flowtroupe.ledger import RunLedger
@@ -73,6 +73,7 @@ def export_otlp_json(
     task_id: Optional[str] = None,
     service_name: str = "flowtroupe",
     include_faults: bool = True,
+    include_raw: bool = False,
 ) -> Dict[str, Any]:
     """Export tasks, handoffs, actions, approvals, executions, and outcomes as OTLP/JSON."""
     tasks = ledger.list_tasks(goal_id=goal_id)
@@ -149,7 +150,7 @@ def export_otlp_json(
                         _attr("fault.id", f.fault_id),
                         _attr("fault.kind", f.kind.value),
                         _attr("fault.severity", f.severity.value),
-                        _attr("fault.summary", f.summary),
+                        _attr("fault.summary", redact_string(f.summary) if include_raw else hash_text_summary(f.summary)["sha256"]),
                     ],
                 }
             )
@@ -159,7 +160,7 @@ def export_otlp_json(
                 "traceId": task.trace_id,
                 "spanId": task.span_id,
                 "parentSpanId": parent_span_id,
-                "name": f"task:{task.title}",
+                "name": f"task:{redact_string(task.title)}" if include_raw else f"task:{task.task_id}",
                 "kind": 1,  # SPAN_KIND_INTERNAL
                 "startTimeUnixNano": _dt_to_unix_nano(task.created_at),
                 "endTimeUnixNano": _dt_to_unix_nano(task.updated_at),
