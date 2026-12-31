@@ -79,6 +79,8 @@ class A2AHttpAdapter:
         bearer_signing_key: Optional[SigningKey] = None,
         max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
         max_clock_skew_seconds: int = DEFAULT_MAX_CLOCK_SKEW_SECONDS,
+        max_nonce_cache_size: int = 10_000,
+        max_nonces_per_principal: int = 1_000,
     ) -> None:
         effective_key = server_signing_key or bearer_signing_key
         if effective_key is None:
@@ -95,6 +97,8 @@ class A2AHttpAdapter:
         self.bearer_signing_key = bearer_signing_key or effective_key
         self.max_body_bytes = max(1024, int(max_body_bytes))
         self.max_clock_skew_seconds = max(1, int(max_clock_skew_seconds))
+        self.max_nonce_cache_size = max(1, int(max_nonce_cache_size))
+        self.max_nonces_per_principal = max(1, int(max_nonces_per_principal))
         self._nonce_lock = threading.Lock()
         self._seen_nonces: Dict[Tuple[str, str], float] = {}
 
@@ -150,6 +154,15 @@ class A2AHttpAdapter:
                 del self._seen_nonces[k]
             if cache_key in self._seen_nonces:
                 raise AuthenticationError("A2A request replay detected (duplicate nonce)")
+            principal_count = sum(1 for (p_id, _) in self._seen_nonces if p_id == principal_id)
+            if principal_count >= self.max_nonces_per_principal:
+                raise AuthenticationError(
+                    "A2A per-principal nonce cache capacity exceeded; retry after window expires"
+                )
+            if len(self._seen_nonces) >= self.max_nonce_cache_size:
+                raise AuthenticationError(
+                    "A2A global nonce cache capacity exceeded; retry after window expires"
+                )
             self._seen_nonces[cache_key] = now_mono
 
     def authenticate(
@@ -186,13 +199,22 @@ class A2AHttpAdapter:
             self._check_timestamp_and_nonce(pid, ts, nonce)
             return pid, self.server_signing_key
 
-        # 2. Bearer token (UTF-8 bytes comparison so non-ASCII tokens never raise TypeError)
+        # 2. Bearer token: http.server decodes HTTP headers as ISO-8859-1, so recover raw wire
+        # bytes via latin-1 when possible and also support direct UTF-8 str calls without raising.
         auth_header = norm.get("authorization", "").strip()
         if self.auth_token and auth_header.lower().startswith("bearer "):
             presented = auth_header[7:].strip()
-            if hmac.compare_digest(
-                presented.encode("utf-8"), self.auth_token.encode("utf-8")
-            ):
+            expected_bytes = self.auth_token.encode("utf-8")
+            matched = False
+            try:
+                raw_wire = presented.encode("latin-1")
+                if hmac.compare_digest(raw_wire, expected_bytes):
+                    matched = True
+            except UnicodeEncodeError:
+                pass
+            if not matched and hmac.compare_digest(presented.encode("utf-8"), expected_bytes):
+                matched = True
+            if matched:
                 return self.bearer_signing_key.principal_id, self.bearer_signing_key
             raise AuthenticationError("Invalid bearer token")
 

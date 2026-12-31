@@ -48,7 +48,7 @@ from flowtroupe.otel import push_otlp_http, redact_headers, validate_otlp_endpoi
 from flowtroupe.permissions import Permission
 from flowtroupe.policy import Policy
 
-__version__ = "0.3.0.dev1"
+__version__ = "0.3.0.dev2"
 
 __all__ = [
     "__version__",

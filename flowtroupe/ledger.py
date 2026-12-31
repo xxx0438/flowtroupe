@@ -192,7 +192,13 @@ class RunLedger:
         row = self.storage.conn.execute(
             "SELECT 1 FROM principals WHERE kind = 'human' LIMIT 1"
         ).fetchone()
-        return row is not None
+        if row is not None:
+            return True
+        hist = self.storage.conn.execute(
+            "SELECT 1 FROM events WHERE event_type = 'principal.registered' "
+            "AND json_extract(payload_json, '$.kind') = 'human' LIMIT 1"
+        ).fetchone()
+        return hist is not None
 
     # ------------------------------------------------------------------
     # Principals & Goals
@@ -328,6 +334,14 @@ class RunLedger:
         target_kind = normalize_principal_kind(new_kind)
         if existing.kind == target_kind:
             return existing
+        if existing.kind == PrincipalKind.HUMAN and target_kind != PrincipalKind.HUMAN:
+            human_count = self.storage.conn.execute(
+                "SELECT COUNT(*) FROM principals WHERE kind = 'human'"
+            ).fetchone()[0]
+            if int(human_count) <= 1:
+                raise InvalidStateTransitionError(
+                    "Cannot demote the last remaining human principal"
+                )
         self.storage.conn.execute(
             "UPDATE principals SET kind = ? WHERE principal_id = ?",
             (target_kind.value, principal_id),
@@ -499,6 +513,7 @@ class RunLedger:
                     "to": to_principal_id,
                     "idempotency_key": idempotency_key,
                     "duplicate_of_task_id": task.task_id,
+                    "channel": ch.value,
                 },
                 signing_key=signer,
             )
@@ -814,10 +829,15 @@ class RunLedger:
         target: Optional[str] = None,
     ) -> Action:
         """Update an action's content/target. Any change invalidates prior approvals and resets to DRAFT."""
-        _, signer = self._authenticate_actor(actor, verb="update an action draft")
+        principal, signer = self._authenticate_actor(actor, verb="update an action draft")
         action = self.get_action(action_id)
         if action is None:
             raise NotFoundError(f"Action not found: {action_id}")
+        if principal.kind != PrincipalKind.HUMAN and principal.principal_id != action.created_by:
+            raise AuthorizationError(
+                f"Principal {principal.principal_id!r} cannot edit action {action_id!r} "
+                f"created by {action.created_by!r}"
+            )
         if action.status in {
             ActionStatus.EXECUTED,
             ActionStatus.CANCELLED,
@@ -915,6 +935,11 @@ class RunLedger:
         action = self.get_action(action_id)
         if action is None:
             raise NotFoundError(f"Action not found: {action_id}")
+        if principal.kind != PrincipalKind.HUMAN and principal.principal_id != action.created_by:
+            raise AuthorizationError(
+                f"Principal {principal.principal_id!r} cannot cancel action {action_id!r} "
+                f"created by {action.created_by!r}"
+            )
         if action.status == ActionStatus.EXECUTED:
             raise InvalidStateTransitionError("Cannot cancel an already executed action")
         now = utc_now()
@@ -946,6 +971,11 @@ class RunLedger:
         action = self.get_action(action_id)
         if action is None:
             raise NotFoundError(f"Action not found: {action_id}")
+        if principal.kind != PrincipalKind.HUMAN and principal.principal_id != action.created_by:
+            raise AuthorizationError(
+                f"Principal {principal.principal_id!r} cannot mark action {action_id!r} failed "
+                f"(created by {action.created_by!r})"
+            )
         if action.status == ActionStatus.EXECUTED:
             raise InvalidStateTransitionError("Cannot mark an already executed action as failed")
         now = utc_now()
@@ -1360,6 +1390,7 @@ class RunLedger:
             )
 
         receipt_payload = {**(receipt or {}), "executed_by": actor_id}
+        receipt_json_str = json.dumps(receipt_payload, sort_keys=True, ensure_ascii=False)
         self.storage.conn.execute(
             """
             UPDATE actions
@@ -1368,7 +1399,7 @@ class RunLedger:
             """,
             (
                 ActionStatus.EXECUTED.value,
-                json.dumps(receipt_payload, sort_keys=True, ensure_ascii=False),
+                receipt_json_str,
                 1 if unapproved else 0,
                 now.isoformat(),
                 action.action_id,
@@ -1391,6 +1422,7 @@ class RunLedger:
                 "created_by_kind": action.created_by_kind,
                 "permission_id": permission.permission_id if permission else None,
                 "gate_decision": gate_decision,
+                "receipt_json_sha256": sha256_text(receipt_json_str) if receipt_json_str is not None else None,
                 "gate_mode": self.policy.gate_mode.value,
                 "receipt": receipt_payload,
             },

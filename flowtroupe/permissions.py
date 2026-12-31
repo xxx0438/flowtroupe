@@ -139,8 +139,9 @@ def target_matches(pattern: Optional[str], target: str) -> bool:
             if host is None:
                 return False
             return _match_host_glob(p, host)
-        # Non-host glob (e.g. 'repo-*'): do not match URLs/emails with path/query tricks
-        if "://" in t:
+        # Non-host glob (e.g. 'repo-*'): never match URLs or email addresses;
+        # email patterns must explicitly specify local@domain.
+        if "://" in t or "@" in t or _parse_email(t) is not None:
             return False
         return fnmatch.fnmatchcase(t, p)
 

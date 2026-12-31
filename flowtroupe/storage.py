@@ -350,6 +350,8 @@ class SQLiteStorage:
         self.db_path = str(db_path)
         if self.db_path != ":memory:":
             p = Path(self.db_path)
+            if os.path.islink(self.db_path) or p.is_symlink():
+                raise ValueError(f"Refusing to open symlinked ledger database path: {self.db_path}")
             p.parent.mkdir(parents=True, exist_ok=True)
             if not p.exists():
                 flags = os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
@@ -558,6 +560,13 @@ class SQLiteStorage:
         replayed_permissions: Dict[str, Dict[str, Any]] = {}
         replayed_actions: Dict[str, Dict[str, Any]] = {}
         replayed_approvals: Dict[str, Dict[str, Any]] = {}
+        replayed_tasks: Dict[str, Dict[str, Any]] = {}
+        replayed_handoffs: Dict[str, Dict[str, Any]] = {}
+        replayed_decisions: Dict[str, Dict[str, Any]] = {}
+        replayed_outcomes: Dict[str, Dict[str, Any]] = {}
+        replayed_costs: Dict[str, Dict[str, Any]] = {}
+        replayed_budgets: Dict[str, Dict[str, Any]] = {}
+        ever_had_human = False
         seq_to_hash: Dict[int, str] = {}
 
         for idx, row in enumerate(rows, start=1):
@@ -605,12 +614,9 @@ class SQLiteStorage:
                     f"Unsigned event at seq={seq} ({row['event_id']}): every event must carry a valid Ed25519 signature",
                 )
 
-            has_human_already = any(
-                p.get("kind") == "human" for p in replayed_principals.values()
-            )
             is_bootstrap_human = (
                 etype == "principal.registered"
-                and not has_human_already
+                and not ever_had_human
                 and payload.get("kind") == "human"
                 and actor_id == eid
                 and bool(payload.get("public_key"))
@@ -665,9 +671,12 @@ class SQLiteStorage:
                     f"Invalid Ed25519 signature at seq={seq} ({row['event_id']}) for actor {actor_id!r}",
                 )
 
-            # Replay security-critical state tables (HIGH-2: include revocation, expiry, content_json hash).
+            # Replay all materialized state tables & audit columns.
             if etype == "principal.registered":
+                if str(payload.get("kind", "")) == "human":
+                    ever_had_human = True
                 replayed_principals[eid] = {
+                    "name": str(payload.get("name", "")),
                     "kind": str(payload.get("kind", "")),
                     "public_key": str(payload.get("public_key", "")),
                     "key_id": str(payload.get("key_id", "")),
@@ -701,6 +710,7 @@ class SQLiteStorage:
                     "created_by_kind": payload.get("created_by_kind"),
                     "action_label": payload.get("action_label"),
                     "unapproved_execution": 0,
+                    "receipt_json_sha256": None,
                 }
             elif etype == "action.content_updated":
                 if eid in replayed_actions:
@@ -717,6 +727,8 @@ class SQLiteStorage:
             elif etype == "action.approval_requested":
                 if eid in replayed_actions:
                     replayed_actions[eid]["status"] = "awaiting_approval"
+                if row["task_id"] and row["task_id"] in replayed_tasks:
+                    replayed_tasks[row["task_id"]]["status"] = "awaiting_approval"
             elif etype in {"action.approved", "action.rejected"}:
                 if eid in replayed_actions:
                     replayed_actions[eid]["status"] = payload.get(
@@ -732,6 +744,7 @@ class SQLiteStorage:
                         "decision": payload.get(
                             "decision", "approved" if etype == "action.approved" else "rejected"
                         ),
+                        "reason": payload.get("reason", ""),
                         "expires_at": payload.get("expires_at"),
                         "invalidated": 0,
                     }
@@ -741,9 +754,75 @@ class SQLiteStorage:
                     replayed_actions[eid]["unapproved_execution"] = (
                         1 if payload.get("unapproved_execution") else 0
                     )
+                    replayed_actions[eid]["receipt_json_sha256"] = payload.get(
+                        "receipt_json_sha256"
+                    )
             elif etype == "action.status_updated":
                 if eid in replayed_actions:
                     replayed_actions[eid]["status"] = payload.get("status")
+            elif etype == "task.assigned":
+                replayed_tasks[eid] = {
+                    "goal_id": row["goal_id"],
+                    "parent_task_id": payload.get("parent_task_id"),
+                    "from_principal_id": payload.get("from"),
+                    "to_principal_id": payload.get("to"),
+                    "idempotency_key": payload.get("idempotency_key"),
+                    "title": payload.get("title"),
+                    "status": "assigned",
+                }
+                hid = payload.get("handoff_id")
+                if hid:
+                    replayed_handoffs[hid] = {
+                        "task_id": eid,
+                        "from_principal_id": payload.get("from"),
+                        "to_principal_id": payload.get("to"),
+                        "channel": payload.get("channel"),
+                        "is_duplicate": 0,
+                    }
+            elif etype == "handoff.deduplicated":
+                replayed_handoffs[eid] = {
+                    "task_id": payload.get("duplicate_of_task_id") or row["task_id"],
+                    "from_principal_id": payload.get("from"),
+                    "to_principal_id": payload.get("to"),
+                    "channel": payload.get("channel"),
+                    "is_duplicate": 1,
+                }
+            elif row["entity_type"] == "task" and etype != "task.assigned" and etype.startswith("task."):
+                if eid in replayed_tasks:
+                    replayed_tasks[eid]["status"] = payload.get("status") or payload.get("new_status")
+            elif etype == "decision.attached":
+                replayed_decisions[eid] = {
+                    "task_id": row["task_id"],
+                    "source": payload.get("source"),
+                    "choice": payload.get("choice"),
+                    "confidence": float(payload.get("confidence", 0.0)),
+                    "model_version": payload.get("model_version", ""),
+                }
+            elif etype == "outcome.recorded":
+                replayed_outcomes[eid] = {
+                    "action_id": payload.get("action_id"),
+                    "task_id": row["task_id"],
+                    "outcome_type": payload.get("outcome_type"),
+                    "source": payload.get("source"),
+                    "consented": 1 if payload.get("consented") else 0,
+                }
+            elif etype == "cost.recorded":
+                replayed_costs[eid] = {
+                    "task_id": row["task_id"],
+                    "goal_id": row["goal_id"],
+                    "principal_id": payload.get("principal_id"),
+                    "category": payload.get("category"),
+                    "input_tokens": int(payload.get("input_tokens", 0)),
+                    "output_tokens": int(payload.get("output_tokens", 0)),
+                    "cost_usd": float(payload.get("cost_usd", 0.0)),
+                    "source": payload.get("source"),
+                }
+            elif etype == "budget.updated":
+                replayed_budgets[eid] = {
+                    "max_cost_usd": float(payload.get("max_cost_usd", 0.0)),
+                    "warn_ratio": float(payload.get("warn_ratio", 0.8)),
+                    "max_tokens": payload.get("max_tokens"),
+                }
 
             seq_to_hash[seq] = row["event_hash"]
             expected_prev = row["event_hash"]
@@ -760,17 +839,8 @@ class SQLiteStorage:
                 f"Tail truncation detected: sqlite_sequence={seq_row['seq']} > max(events.seq)={max_seq}",
             )
 
-        # Reconcile materialized tables against replayed event log.
-        err = self._reconcile_tables(
-            replayed_principals=replayed_principals,
-            replayed_permissions=replayed_permissions,
-            replayed_actions=replayed_actions,
-            replayed_approvals=replayed_approvals,
-        )
-        if err is not None:
-            return False, len(rows), err
-
-        # Verify stored checkpoints and any external anchor checkpoint (human signers only).
+        # Verify stored checkpoints and any external anchor checkpoint (human signers only)
+        # before table reconciliation so tail truncation is reported specifically.
         checkpoints_to_check = self.list_checkpoints()
         if anchor_checkpoint is not None:
             checkpoints_to_check.append(anchor_checkpoint)
@@ -784,6 +854,22 @@ class SQLiteStorage:
             )
             if cp_err is not None:
                 return False, len(rows), cp_err
+
+        # Reconcile materialized tables against replayed event log.
+        err = self._reconcile_tables(
+            replayed_principals=replayed_principals,
+            replayed_permissions=replayed_permissions,
+            replayed_actions=replayed_actions,
+            replayed_approvals=replayed_approvals,
+            replayed_tasks=replayed_tasks,
+            replayed_handoffs=replayed_handoffs,
+            replayed_decisions=replayed_decisions,
+            replayed_outcomes=replayed_outcomes,
+            replayed_costs=replayed_costs,
+            replayed_budgets=replayed_budgets,
+        )
+        if err is not None:
+            return False, len(rows), err
 
         return True, len(rows), None
 
@@ -834,16 +920,23 @@ class SQLiteStorage:
         replayed_permissions: Dict[str, Dict[str, Any]],
         replayed_actions: Dict[str, Dict[str, Any]],
         replayed_approvals: Dict[str, Dict[str, Any]],
+        replayed_tasks: Dict[str, Dict[str, Any]],
+        replayed_handoffs: Dict[str, Dict[str, Any]],
+        replayed_decisions: Dict[str, Dict[str, Any]],
+        replayed_outcomes: Dict[str, Dict[str, Any]],
+        replayed_costs: Dict[str, Dict[str, Any]],
+        replayed_budgets: Dict[str, Dict[str, Any]],
     ) -> Optional[str]:
-        # Principals
+        # Principals (including name, kind, public_key, key_id)
         db_principals = {
             r["principal_id"]: {
+                "name": r["name"],
                 "kind": r["kind"],
                 "public_key": r["public_key"],
                 "key_id": r["key_id"],
             }
             for r in self.conn.execute(
-                "SELECT principal_id, kind, public_key, key_id FROM principals"
+                "SELECT principal_id, name, kind, public_key, key_id FROM principals"
             ).fetchall()
         }
         if db_principals != replayed_principals:
@@ -877,7 +970,7 @@ class SQLiteStorage:
         for r in self.conn.execute(
             """
             SELECT action_id, action_type, target, content_json, content_hash, status,
-                   created_by, created_by_kind, action_label, unapproved_execution
+                   created_by, created_by_kind, action_label, unapproved_execution, receipt_json
             FROM actions
             """
         ).fetchall():
@@ -901,6 +994,9 @@ class SQLiteStorage:
                 "created_by_kind": r["created_by_kind"],
                 "action_label": r["action_label"],
                 "unapproved_execution": int(r["unapproved_execution"]),
+                "receipt_json_sha256": (
+                    sha256_text(r["receipt_json"]) if r["receipt_json"] is not None else None
+                ),
             }
         if db_actions != replayed_actions:
             return "State tamper detected: actions table diverges from hash-chained event log"
@@ -913,18 +1009,126 @@ class SQLiteStorage:
                 "approver_id": r["approver_id"],
                 "approver_kind": r["approver_kind"],
                 "decision": r["decision"],
+                "reason": r["reason"] or "",
                 "expires_at": r["expires_at"],
                 "invalidated": int(r["invalidated"]),
             }
             for r in self.conn.execute(
                 """
                 SELECT approval_id, action_id, content_hash, approver_id,
-                       approver_kind, decision, expires_at, invalidated
+                       approver_kind, decision, reason, expires_at, invalidated
                 FROM approvals
                 """
             ).fetchall()
         }
         if db_approvals != replayed_approvals:
             return "State tamper detected: approvals table diverges from hash-chained event log"
+
+        # Tasks
+        db_tasks = {
+            r["task_id"]: {
+                "goal_id": r["goal_id"],
+                "parent_task_id": r["parent_task_id"],
+                "from_principal_id": r["from_principal_id"],
+                "to_principal_id": r["to_principal_id"],
+                "idempotency_key": r["idempotency_key"],
+                "title": r["title"],
+                "status": r["status"],
+            }
+            for r in self.conn.execute(
+                """
+                SELECT task_id, goal_id, parent_task_id, from_principal_id,
+                       to_principal_id, idempotency_key, title, status
+                FROM tasks
+                """
+            ).fetchall()
+        }
+        if db_tasks != replayed_tasks:
+            return "State tamper detected: tasks table diverges from hash-chained event log"
+
+        # Handoffs
+        db_handoffs = {
+            r["handoff_id"]: {
+                "task_id": r["task_id"],
+                "from_principal_id": r["from_principal_id"],
+                "to_principal_id": r["to_principal_id"],
+                "channel": r["channel"],
+                "is_duplicate": int(r["is_duplicate"]),
+            }
+            for r in self.conn.execute(
+                "SELECT handoff_id, task_id, from_principal_id, to_principal_id, channel, is_duplicate FROM handoffs"
+            ).fetchall()
+        }
+        if db_handoffs != replayed_handoffs:
+            return "State tamper detected: handoffs table diverges from hash-chained event log"
+
+        # Decisions
+        db_decisions = {
+            r["decision_id"]: {
+                "task_id": r["task_id"],
+                "source": r["source"],
+                "choice": r["choice"],
+                "confidence": float(r["confidence"]),
+                "model_version": r["model_version"] or "",
+            }
+            for r in self.conn.execute(
+                "SELECT decision_id, task_id, source, choice, confidence, model_version FROM decisions"
+            ).fetchall()
+        }
+        if db_decisions != replayed_decisions:
+            return "State tamper detected: decisions table diverges from hash-chained event log"
+
+        # Outcomes
+        db_outcomes = {
+            r["outcome_id"]: {
+                "action_id": r["action_id"],
+                "task_id": r["task_id"],
+                "outcome_type": r["outcome_type"],
+                "source": r["source"],
+                "consented": int(r["consented"]),
+            }
+            for r in self.conn.execute(
+                "SELECT outcome_id, action_id, task_id, outcome_type, source, consented FROM outcomes"
+            ).fetchall()
+        }
+        if db_outcomes != replayed_outcomes:
+            return "State tamper detected: outcomes table diverges from hash-chained event log"
+
+        # Usage costs
+        db_costs = {
+            r["cost_id"]: {
+                "task_id": r["task_id"],
+                "goal_id": r["goal_id"],
+                "principal_id": r["principal_id"],
+                "category": r["category"],
+                "input_tokens": int(r["input_tokens"]),
+                "output_tokens": int(r["output_tokens"]),
+                "cost_usd": float(r["cost_usd"]),
+                "source": r["source"],
+            }
+            for r in self.conn.execute(
+                """
+                SELECT cost_id, task_id, goal_id, principal_id, category,
+                       input_tokens, output_tokens, cost_usd, source
+                FROM usage_costs
+                """
+            ).fetchall()
+        }
+        if db_costs != replayed_costs:
+            return "State tamper detected: usage_costs table diverges from hash-chained event log"
+
+        # Goal budgets
+        db_budgets = {
+            r["goal_id"]: {
+                "max_cost_usd": float(r["max_cost_usd"]),
+                "warn_ratio": float(r["warn_ratio"]),
+                "max_tokens": r["max_tokens"],
+            }
+            for r in self.conn.execute(
+                "SELECT goal_id, max_cost_usd, warn_ratio, max_tokens FROM goal_budgets"
+            ).fetchall()
+        }
+        if db_budgets != replayed_budgets:
+            return "State tamper detected: goal_budgets table diverges from hash-chained event log"
 
         return None
