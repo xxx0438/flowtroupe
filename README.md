@@ -8,7 +8,7 @@ FlowTroupe sits above existing agent frameworks (LangGraph, CrewAI, OpenAI Agent
 
 - **Cross-agent causal chain & idempotent handoffs**: Every task carries 'goal_id', 'parent_task_id', and W3C 'traceparent'. Duplicate assignments on '(goal_id, to_principal_id, idempotency_key)' are deduplicated while still logged as handoff events.
 - **Ed25519 principal authentication**: Every registered principal has an Ed25519 keypair. **Every** ledger write (principal registration/kind changes, goals, task assignments/status updates, A2A handoffs, action drafts/updates/approvals/executions, permission grants/revocations, decisions, BoxRouter executions, outcomes, costs, budgets, and checkpoints) is Ed25519-signed by and attributed to the authenticated principal — never caller-asserted free strings.
-- **Separated agent vs. human/admin surfaces**: Human-only operations (registering principals, changing principal kinds, granting/revoking permissions, recording approvals, creating signed checkpoints) are **not** exposed on the agent-facing MCP server ('flowtroupe-mcp', 16 tools). They live on the CLI ('flowtroupe') and a dedicated human/admin MCP server ('flowtroupe-admin-mcp', 9 tools) that requires a registered human principal's Ed25519 key.
+- **Separated agent vs. human/admin surfaces**: Human-only operations (registering principals, changing principal kinds, granting/revoking permissions, recording approvals, creating signed checkpoints) are **not** exposed on the agent-facing MCP server ('flowtroupe-mcp', 21 tools). They live on the CLI ('flowtroupe') and a dedicated human/admin MCP server ('flowtroupe-admin-mcp', 9 tools) that requires a registered human principal's Ed25519 key.
 - **Simple permission-based approval gate**: The gate distinguishes only **human/automation** vs. **agent** actors.
   - A registered human grants each agent simple permissions: '(agent, action, optional target_pattern, optional expiry)'.
   - Permissions match the action's real 'action_type'; an optional 'action_label' may only narrow a permission (e.g. 'email:newsletter' or a custom label on 'action_type="other"') and can never substitute for a different 'action_type'.
@@ -17,13 +17,14 @@ FlowTroupe sits above existing agent frameworks (LangGraph, CrewAI, OpenAI Agent
   - Approvals bind a canonical SHA-256 hash covering 'action_type', 'target', and 'content'. Editing content or target invalidates prior approvals and resets the action to 'draft'. Rejected, cancelled, and failed actions never execute.
 - **Tamper-evident ledger & signed checkpoints**: SQLite 'BEFORE UPDATE'/'BEFORE DELETE' triggers enforce append-only 'events' and 'checkpoints' tables. 'flowtroupe verify' requires a valid Ed25519 signature on **every** event, enforces role rules (e.g. human-only principal, permission, approval, and checkpoint signatures), reconciles all materialized state tables and audit columns ('principals', 'permissions', 'actions' including 'content_json'/'receipt_json', 'approvals' including 'reason'/'expires_at', 'tasks', 'handoffs', 'decisions', 'outcomes', 'usage_costs', 'goal_budgets'), checks 'sqlite_sequence' as a local sanity check, and validates signed human checkpoints exportable for external anchoring.
 - **Coordination-fault detectors & per-goal cost rollups**: Detects 7 coordination faults (duplicate side effects, duplicate assignments, handoff loops, deadlocks, stalled approvals, conflicting instructions, stale tasks) and rolls up LLM + BoxRouter sandbox costs per goal with budget alerts.
-- **Ecosystem compatibility**: Import BoxRouter execution records, attach Jev decision references and outcome labels, export OpenTelemetry OTLP/JSON, push via OTLP/HTTP (http/https only, operator-configured endpoint on MCP, secret-header redaction), and accept authenticated A2A 1.0 HTTP handoffs (Ed25519 with timestamp-window + nonce replay protection, or Bearer auth; bounded request size; all ledger writes Ed25519-signed).
+- **Untrusted-input taint tracking, credential-use references & shared-memory provenance**: Record trusted vs. untrusted inputs (`record_input`), propagate taint into derived drafts and shared-memory entries, optionally require untainted input on human permission grants (`require_untainted=True` so tainted agent actions fall back to human approval), log signed credential reference usage (never raw secret values), and track shared-memory writes/reads with content hashes and parent lineage.
+- **Ecosystem compatibility, SIEM OCSF export & incident timeline replay**: Import BoxRouter execution records, attach Jev decision references and outcome labels, export OpenTelemetry OTLP/JSON, push via OTLP/HTTP (http/https only, operator-configured endpoint on MCP, secret-header redaction), export SIEM OCSF v1.1-style JSONL (`flowtroupe export-siem`), replay ordered incident timelines with causal links and chain verification (`flowtroupe timeline`), and accept authenticated A2A 1.0 HTTP handoffs (Ed25519 with timestamp-window + nonce replay protection, or Bearer auth; bounded request size; all ledger writes Ed25519-signed).
 
 ### Scope & Security Boundaries
 
 - **Key & database handling**: Generate Ed25519 private keys with 'flowtroupe keygen <principal_id> --out <path>' (written in PKCS#8 PEM format with mode '0o600', refusing symlinks via 'O_NOFOLLOW'). New SQLite ledger files are created with mode '0o600' and symlinked database paths are refused. Keep human private keys off agent machines and out of agent environments; FlowTroupe never logs private key material or secret HTTP headers.
 - **External anchoring**: Local SQLite hash chains, triggers, and 'sqlite_sequence' are local sanity checks only and cannot by themselves stop an attacker with host filesystem access from replacing the database file or resetting 'sqlite_sequence'. Export human-signed checkpoints ('flowtroupe checkpoint --out ...') to an external immutable store and pass '--checkpoint-file' to 'flowtroupe verify'.
-- **Roadmap (v0.3 in progress)**: Universal Ed25519 per-principal signing, strict target parsing/glob matching, A2A replay protection, full state-table reconciliation, and exportable human-signed checkpoints are included in '0.3.0.dev2'. Untrusted-input / prompt-injection provenance tracking, credential/secret usage telemetry, and SIEM export + incident timeline replay are planned next in v0.3 and are **not** yet implemented.
+- **v0.3.0 release**: Includes universal Ed25519 per-principal signing, strict target parsing/glob matching, bounded A2A replay protection, full state-table reconciliation across all tables, exportable human-signed checkpoints, untrusted-input / prompt-injection taint tracking, credential-reference usage logging, shared-memory provenance, SIEM OCSF JSONL export, and incident timeline replay.
 
 ## Quick Start
 
@@ -58,15 +59,17 @@ Run the test suite:
 - 'flowtroupe faults [--goal-id ...]' — Detect coordination faults
 - 'flowtroupe cost-rollup [--goal-id ...]' / 'flowtroupe set-budget <goal_id> --max-usd ... --actor-id ... --key-file ...' — Cost rollup & budgets
 - 'flowtroupe export-otel' / 'flowtroupe push-otel --endpoint https://...' — OpenTelemetry export & HTTP push
+- 'flowtroupe export-siem [--goal-id ...] [--out events.jsonl]' — SIEM OCSF v1.1 JSONL export
+- 'flowtroupe timeline [--goal-id ...] [--task-id ...] [--actor-id ...] [--checkpoint-file ...]' — Ordered incident timeline replay with causal links & chain verification
 - 'flowtroupe a2a-serve --principal-id <id> --key-file <key.pem> [--host 127.0.0.1] [--port 8787] [--auth-token ...]' — Authenticated A2A 1.0 HTTP server
-- 'flowtroupe mcp --principal-id <agent_id> --key-file <agent.pem> [--otlp-endpoint ...]' — Agent-facing MCP stdio server (**16 tools**)
+- 'flowtroupe mcp --principal-id <agent_id> --key-file <agent.pem> [--otlp-endpoint ...]' — Agent-facing MCP stdio server (**21 tools**)
 - 'flowtroupe admin-mcp --principal-id <human_id> --key-file <human.pem>' — Human/admin-only MCP stdio server (**9 tools**)
 
 ## MCP Tool Surfaces
 
-### Agent-Facing MCP Server ('flowtroupe-mcp', 16 tools)
+### Agent-Facing MCP Server ('flowtroupe-mcp', 21 tools)
 Bound to an authenticated principal's Ed25519 key; contains **no** human-only grant/revoke/approval/registration tools:
-'ledger_assign_task', 'ledger_register_action', 'ledger_request_approval', 'ledger_execute_action', 'ledger_list_pending_approvals', 'ledger_get_causal_chain', 'ledger_attach_decision', 'ledger_import_boxrouter_execution', 'ledger_record_outcome', 'ledger_export_otel', 'ledger_get_summary', 'ledger_detect_faults', 'ledger_record_cost', 'ledger_get_cost_rollup', 'ledger_push_otel' (operator-configured endpoint only), 'ledger_list_permissions' (read-only).
+'ledger_assign_task', 'ledger_register_action', 'ledger_request_approval', 'ledger_execute_action', 'ledger_list_pending_approvals', 'ledger_get_causal_chain', 'ledger_attach_decision', 'ledger_import_boxrouter_execution', 'ledger_record_outcome', 'ledger_export_otel', 'ledger_get_summary', 'ledger_detect_faults', 'ledger_record_cost', 'ledger_get_cost_rollup', 'ledger_push_otel' (operator-configured endpoint only), 'ledger_list_permissions' (read-only), 'ledger_record_input', 'ledger_record_credential_use', 'ledger_record_memory_event', 'ledger_export_siem' (read-only), 'ledger_replay_timeline' (read-only).
 
 ### Human/Admin MCP Server ('flowtroupe-admin-mcp', 9 tools)
 Bound to a registered **human** principal's Ed25519 key:
@@ -76,11 +79,11 @@ Bound to a registered **human** principal's Ed25519 key:
 
 **FlowTroupe** 是面向多 agent 协作的跨框架编排控制层，以追加写入、支持 Ed25519 签名的 **运行账本（Run Ledger）** 为核心：
 
-- **Ed25519 身份认证与入口隔离**：每个已登记的主体（人类、agent、CI/自动化）拥有独立的 Ed25519 密钥对，所有写操作均由已认证主体签名并归属到该主体，不再信任调用方自报的身份字段。人类专属管理操作（登记主体、变更主体类型、授权/撤权、审批、签发校验点）已从 agent 使用的 MCP 服务（'flowtroupe-mcp'，**16 个工具**）彻底移除，仅通过 CLI 或独立的人类管理 MCP 服务（'flowtroupe-admin-mcp'，**9 个工具**，启动时校验已登记人类私钥）提供。
+- **Ed25519 身份认证与入口隔离**：每个已登记的主体（人类、agent、CI/自动化）拥有独立的 Ed25519 密钥对，所有写操作均由已认证主体签名并归属到该主体，不再信任调用方自报的身份字段。人类专属管理操作（登记主体、变更主体类型、授权/撤权、审批、签发校验点）已从 agent 使用的 MCP 服务（'flowtroupe-mcp'，**21 个工具**）彻底移除，仅通过 CLI 或独立的人类管理 MCP 服务（'flowtroupe-admin-mcp'，**9 个工具**，启动时校验已登记人类私钥）提供。
 - **跨 agent 因果链与交接去重**：携带业务目标、父任务与 W3C 'traceparent'，对相同 '(goal_id, to_principal_id, idempotency_key)' 的活跃任务自动去重并记录交接事件。
 - **基于权限的审批门禁**：门禁只区分人类/非 agent 自动化（如 CI）与 agent。人类为 agent 授予 '(agent, action, 可选目标模式, 可选过期时间)' 权限；权限严格匹配真实 'action_type'，'action_label' 只能收窄而不能替代其他动作类型。权限内放行并记账，权限外在默认 'block' 模式下等待已登记人类对处于 'awaiting_approval' 状态的动作进行审批（审批绑定覆盖 'action_type'、'target' 和 'content' 的规范 SHA-256 哈希；修改内容或目标后原批准失效；已驳回/已取消/已失败动作永不执行）。
 - **防篡改账本与外部锚定校验点**：SQLite 'BEFORE UPDATE/DELETE' 触发器保护 'events' 与 'checkpoints' 表；'flowtroupe verify' 强制要求**每一条**事件携带合法 Ed25519 签名并校验角色权限（人类专属操作与校验点仅接受已登记人类签名），对全部状态表与审计列（'principals'/'permissions'/'actions' 含 'content_json'/'receipt_json'、'approvals' 含 'reason'/'expires_at'、'tasks'/'handoffs'/'decisions'/'outcomes'/'usage_costs'/'goal_budgets'）做全字段回放一致性校验，配合外部锚定的人类签名校验点防回滚/截断。
-- **安全边界与路线图说明**：私钥由 'flowtroupe keygen' 以 '0o600' 权限保存（拒绝符号链接）且永不写入日志，新建 SQLite 账本文件默认权限为 '0o600' 且拒绝符号链接数据库路径；单机 SQLite 触发器与 'sqlite_sequence' 仅作为本地自检，无法单独阻止拥有宿主机写权限的攻击者整库替换或重置序列，需将人类签名校验点导出到外部不可变存储并配合 'flowtroupe verify --checkpoint-file' 验证。不可信输入/提示注入来源追踪、凭证使用记录与 SIEM 导出/时间线重放为 v0.3 后续计划，当前 '0.3.0.dev2' 尚未实现。
+- **安全边界与路线图说明**：私钥由 'flowtroupe keygen' 以 '0o600' 权限保存（拒绝符号链接）且永不写入日志，新建 SQLite 账本文件默认权限为 '0o600' 且拒绝符号链接数据库路径；单机 SQLite 触发器与 'sqlite_sequence' 仅作为本地自检，无法单独阻止拥有宿主机写权限的攻击者整库替换或重置序列，需将人类签名校验点导出到外部不可变存储并配合 'flowtroupe verify --checkpoint-file' 验证。'0.3.0' 已包含不可信输入/提示注入污点追踪（可配置权限要求未受污染输入，受污染动作回退至人类审批）、凭证引用使用日志（绝不记录明文密钥）、共享内存写入/读取溯源（内容哈希与父级血缘）、SIEM OCSF JSONL 导出（'flowtroupe export-siem'）与带因果链及验链状态的事件时间线重放（'flowtroupe timeline'）。
 
 ## License
 

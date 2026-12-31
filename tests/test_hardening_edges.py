@@ -357,4 +357,4 @@ def test_mcp_remaining_tools_in_process() -> None:
         call("ledger_record_cost", {"task_id": task_id, "principal_id": "agent_mail", "cost_usd": 0.01})
         call("ledger_get_cost_rollup", {"goal_id": "goal_test"})
         listed = server.handle_request({"jsonrpc": "2.0", "id": 10, "method": "tools/list"})
-        assert len(listed["result"]["tools"]) == 16
+        assert len(listed["result"]["tools"]) == 21

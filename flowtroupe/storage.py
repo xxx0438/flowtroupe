@@ -263,9 +263,57 @@ CREATE TABLE IF NOT EXISTS permissions (
     granted_at TEXT NOT NULL,
     expires_at TEXT,
     revoked_at TEXT,
-    revoked_by TEXT
+    revoked_by TEXT,
+    require_untainted INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_permissions_agent ON permissions (agent_id);
+
+CREATE TABLE IF NOT EXISTS input_provenance (
+    input_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    goal_id TEXT NOT NULL,
+    source_type TEXT NOT NULL,
+    source_label TEXT NOT NULL DEFAULT '',
+    content_hash TEXT NOT NULL,
+    tainted INTEGER NOT NULL DEFAULT 0,
+    recorded_by TEXT NOT NULL,
+    metadata_json TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_inputs_task ON input_provenance (task_id);
+CREATE INDEX IF NOT EXISTS idx_inputs_goal ON input_provenance (goal_id);
+
+CREATE TABLE IF NOT EXISTS credential_uses (
+    use_id TEXT PRIMARY KEY,
+    action_id TEXT,
+    task_id TEXT,
+    goal_id TEXT,
+    principal_id TEXT NOT NULL,
+    credential_ref TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT '',
+    permission_id TEXT,
+    metadata_json TEXT NOT NULL,
+    used_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_creds_action ON credential_uses (action_id);
+CREATE INDEX IF NOT EXISTS idx_creds_task ON credential_uses (task_id);
+CREATE INDEX IF NOT EXISTS idx_creds_principal ON credential_uses (principal_id);
+
+CREATE TABLE IF NOT EXISTS memory_events (
+    memory_event_id TEXT PRIMARY KEY,
+    memory_key TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    task_id TEXT,
+    goal_id TEXT,
+    principal_id TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    parent_memory_event_id TEXT,
+    tainted INTEGER NOT NULL DEFAULT 0,
+    metadata_json TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memory_key ON memory_events (memory_key);
+CREATE INDEX IF NOT EXISTS idx_memory_task ON memory_events (task_id);
 """
 
 
@@ -385,6 +433,19 @@ class SQLiteStorage:
             )
         if "action_label" not in action_cols:
             self.conn.execute("ALTER TABLE actions ADD COLUMN action_label TEXT")
+        if "tainted" not in action_cols:
+            self.conn.execute(
+                "ALTER TABLE actions ADD COLUMN tainted INTEGER NOT NULL DEFAULT 0"
+            )
+        if "taint_source_ids_json" not in action_cols:
+            self.conn.execute(
+                "ALTER TABLE actions ADD COLUMN taint_source_ids_json TEXT NOT NULL DEFAULT '[]'"
+            )
+        perm_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(permissions)").fetchall()}
+        if "require_untainted" not in perm_cols:
+            self.conn.execute(
+                "ALTER TABLE permissions ADD COLUMN require_untainted INTEGER NOT NULL DEFAULT 0"
+            )
 
         principal_cols = {
             r["name"] for r in self.conn.execute("PRAGMA table_info(principals)").fetchall()
@@ -566,6 +627,9 @@ class SQLiteStorage:
         replayed_outcomes: Dict[str, Dict[str, Any]] = {}
         replayed_costs: Dict[str, Dict[str, Any]] = {}
         replayed_budgets: Dict[str, Dict[str, Any]] = {}
+        replayed_inputs: Dict[str, Dict[str, Any]] = {}
+        replayed_credentials: Dict[str, Dict[str, Any]] = {}
+        replayed_memory: Dict[str, Dict[str, Any]] = {}
         ever_had_human = False
         seq_to_hash: Dict[int, str] = {}
 
@@ -694,6 +758,7 @@ class SQLiteStorage:
                     "expires_at": payload.get("expires_at"),
                     "revoked_at": None,
                     "revoked_by": None,
+                    "require_untainted": 1 if payload.get("require_untainted") else 0,
                 }
             elif etype == "permission.revoked":
                 if eid in replayed_permissions:
@@ -711,6 +776,8 @@ class SQLiteStorage:
                     "action_label": payload.get("action_label"),
                     "unapproved_execution": 0,
                     "receipt_json_sha256": None,
+                    "tainted": 1 if payload.get("tainted") else 0,
+                    "taint_source_ids": list(payload.get("taint_source_ids") or []),
                 }
             elif etype == "action.content_updated":
                 if eid in replayed_actions:
@@ -823,6 +890,37 @@ class SQLiteStorage:
                     "warn_ratio": float(payload.get("warn_ratio", 0.8)),
                     "max_tokens": payload.get("max_tokens"),
                 }
+            elif etype == "input.recorded":
+                replayed_inputs[eid] = {
+                    "task_id": row["task_id"],
+                    "goal_id": row["goal_id"],
+                    "source_type": payload.get("source_type"),
+                    "source_label": payload.get("source_label", ""),
+                    "content_hash": payload.get("content_hash"),
+                    "tainted": 1 if payload.get("tainted") else 0,
+                    "recorded_by": payload.get("recorded_by"),
+                }
+            elif etype == "credential.used":
+                replayed_credentials[eid] = {
+                    "action_id": payload.get("action_id"),
+                    "task_id": row["task_id"],
+                    "goal_id": row["goal_id"],
+                    "principal_id": payload.get("principal_id"),
+                    "credential_ref": payload.get("credential_ref"),
+                    "scope": payload.get("scope", ""),
+                    "permission_id": payload.get("permission_id"),
+                }
+            elif etype in {"memory.written", "memory.read"}:
+                replayed_memory[eid] = {
+                    "memory_key": payload.get("memory_key"),
+                    "operation": payload.get("operation"),
+                    "task_id": row["task_id"],
+                    "goal_id": row["goal_id"],
+                    "principal_id": payload.get("principal_id"),
+                    "content_hash": payload.get("content_hash"),
+                    "parent_memory_event_id": payload.get("parent_memory_event_id"),
+                    "tainted": 1 if payload.get("tainted") else 0,
+                }
 
             seq_to_hash[seq] = row["event_hash"]
             expected_prev = row["event_hash"]
@@ -867,6 +965,9 @@ class SQLiteStorage:
             replayed_outcomes=replayed_outcomes,
             replayed_costs=replayed_costs,
             replayed_budgets=replayed_budgets,
+            replayed_inputs=replayed_inputs,
+            replayed_credentials=replayed_credentials,
+            replayed_memory=replayed_memory,
         )
         if err is not None:
             return False, len(rows), err
@@ -926,6 +1027,9 @@ class SQLiteStorage:
         replayed_outcomes: Dict[str, Dict[str, Any]],
         replayed_costs: Dict[str, Dict[str, Any]],
         replayed_budgets: Dict[str, Dict[str, Any]],
+        replayed_inputs: Dict[str, Dict[str, Any]],
+        replayed_credentials: Dict[str, Dict[str, Any]],
+        replayed_memory: Dict[str, Dict[str, Any]],
     ) -> Optional[str]:
         # Principals (including name, kind, public_key, key_id)
         db_principals = {
@@ -953,11 +1057,13 @@ class SQLiteStorage:
                 "expires_at": r["expires_at"],
                 "revoked_at": r["revoked_at"],
                 "revoked_by": r["revoked_by"],
+                "require_untainted": int(r["require_untainted"]),
             }
             for r in self.conn.execute(
                 """
                 SELECT permission_id, agent_id, action, target_pattern,
-                       granted_by, granted_at, expires_at, revoked_at, revoked_by
+                       granted_by, granted_at, expires_at, revoked_at, revoked_by,
+                       require_untainted
                 FROM permissions
                 """
             ).fetchall()
@@ -970,7 +1076,8 @@ class SQLiteStorage:
         for r in self.conn.execute(
             """
             SELECT action_id, action_type, target, content_json, content_hash, status,
-                   created_by, created_by_kind, action_label, unapproved_execution, receipt_json
+                   created_by, created_by_kind, action_label, unapproved_execution, receipt_json,
+                   tainted, taint_source_ids_json
             FROM actions
             """
         ).fetchall():
@@ -997,6 +1104,8 @@ class SQLiteStorage:
                 "receipt_json_sha256": (
                     sha256_text(r["receipt_json"]) if r["receipt_json"] is not None else None
                 ),
+                "tainted": int(r["tainted"]),
+                "taint_source_ids": json.loads(r["taint_source_ids_json"] or "[]"),
             }
         if db_actions != replayed_actions:
             return "State tamper detected: actions table diverges from hash-chained event log"
@@ -1130,5 +1239,72 @@ class SQLiteStorage:
         }
         if db_budgets != replayed_budgets:
             return "State tamper detected: goal_budgets table diverges from hash-chained event log"
+
+        # Input provenance
+        db_inputs = {
+            r["input_id"]: {
+                "task_id": r["task_id"],
+                "goal_id": r["goal_id"],
+                "source_type": r["source_type"],
+                "source_label": r["source_label"] or "",
+                "content_hash": r["content_hash"],
+                "tainted": int(r["tainted"]),
+                "recorded_by": r["recorded_by"],
+            }
+            for r in self.conn.execute(
+                """
+                SELECT input_id, task_id, goal_id, source_type, source_label,
+                       content_hash, tainted, recorded_by
+                FROM input_provenance
+                """
+            ).fetchall()
+        }
+        if db_inputs != replayed_inputs:
+            return "State tamper detected: input_provenance table diverges from hash-chained event log"
+
+        # Credential uses
+        db_creds = {
+            r["use_id"]: {
+                "action_id": r["action_id"],
+                "task_id": r["task_id"],
+                "goal_id": r["goal_id"],
+                "principal_id": r["principal_id"],
+                "credential_ref": r["credential_ref"],
+                "scope": r["scope"] or "",
+                "permission_id": r["permission_id"],
+            }
+            for r in self.conn.execute(
+                """
+                SELECT use_id, action_id, task_id, goal_id, principal_id,
+                       credential_ref, scope, permission_id
+                FROM credential_uses
+                """
+            ).fetchall()
+        }
+        if db_creds != replayed_credentials:
+            return "State tamper detected: credential_uses table diverges from hash-chained event log"
+
+        # Shared memory provenance
+        db_memory = {
+            r["memory_event_id"]: {
+                "memory_key": r["memory_key"],
+                "operation": r["operation"],
+                "task_id": r["task_id"],
+                "goal_id": r["goal_id"],
+                "principal_id": r["principal_id"],
+                "content_hash": r["content_hash"],
+                "parent_memory_event_id": r["parent_memory_event_id"],
+                "tainted": int(r["tainted"]),
+            }
+            for r in self.conn.execute(
+                """
+                SELECT memory_event_id, memory_key, operation, task_id, goal_id,
+                       principal_id, content_hash, parent_memory_event_id, tainted
+                FROM memory_events
+                """
+            ).fetchall()
+        }
+        if db_memory != replayed_memory:
+            return "State tamper detected: memory_events table diverges from hash-chained event log"
 
         return None

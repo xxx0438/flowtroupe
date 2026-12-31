@@ -491,7 +491,7 @@ def test_medium_4_mcp_idempotent_hints_accurate() -> None:
     by_name = {t["name"]: t for t in AGENT_TOOLS}
     assert by_name["ledger_assign_task"]["annotations"]["idempotentHint"] is False
     assert by_name["ledger_push_otel"]["annotations"]["idempotentHint"] is False
-    assert len(AGENT_TOOLS) == 16
+    assert len(AGENT_TOOLS) == 21
     assert len(ADMIN_TOOLS) == 9
 
 

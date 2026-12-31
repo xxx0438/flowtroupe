@@ -212,6 +212,8 @@ class Action(BaseModel):
     action_label: Optional[str] = None
     receipt: Optional[Dict[str, Any]] = None
     unapproved_execution: bool = False
+    tainted: bool = False
+    taint_source_ids: List[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
 
@@ -288,3 +290,53 @@ class LedgerEvent(BaseModel):
     actor_id: Optional[str] = None
     key_id: Optional[str] = None
     signature: Optional[str] = None
+
+
+class InputSourceType(str, Enum):
+    TRUSTED = "trusted"
+    UNTRUSTED = "untrusted"
+
+
+class InputProvenance(BaseModel):
+    input_id: str
+    task_id: str
+    goal_id: str
+    source_type: InputSourceType
+    source_label: str = ""
+    content_hash: str
+    tainted: bool = False
+    recorded_by: str
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    recorded_at: datetime = Field(default_factory=utc_now)
+
+
+class CredentialUse(BaseModel):
+    use_id: str
+    action_id: Optional[str] = None
+    task_id: Optional[str] = None
+    goal_id: Optional[str] = None
+    principal_id: str
+    credential_ref: str
+    scope: str = ""
+    permission_id: Optional[str] = None
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    used_at: datetime = Field(default_factory=utc_now)
+
+
+class MemoryOperation(str, Enum):
+    WRITE = "write"
+    READ = "read"
+
+
+class MemoryEvent(BaseModel):
+    memory_event_id: str
+    memory_key: str
+    operation: MemoryOperation
+    task_id: Optional[str] = None
+    goal_id: Optional[str] = None
+    principal_id: str
+    content_hash: str
+    parent_memory_event_id: Optional[str] = None
+    tainted: bool = False
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    recorded_at: datetime = Field(default_factory=utc_now)

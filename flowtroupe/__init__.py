@@ -28,7 +28,12 @@ from flowtroupe.models import (
     ActionType,
     Approval,
     ApprovalDecision,
+    CredentialUse,
     DecisionRef,
+    InputProvenance,
+    InputSourceType,
+    MemoryEvent,
+    MemoryOperation,
     ExecutionRecord,
     GateMode,
     Goal,
@@ -48,7 +53,7 @@ from flowtroupe.otel import push_otlp_http, redact_headers, validate_otlp_endpoi
 from flowtroupe.permissions import Permission
 from flowtroupe.policy import Policy
 
-__version__ = "0.3.0.dev2"
+__version__ = "0.3.0"
 
 __all__ = [
     "__version__",
@@ -69,7 +74,14 @@ __all__ = [
     "ContentHashMismatchError",
     "CostCategory",
     "CostEntry",
+    "CredentialUse",
     "DecisionRef",
+    "InputProvenance",
+    "InputSourceType",
+    "MemoryEvent",
+    "MemoryOperation",
+    "export_ocsf_jsonl",
+    "replay_incident_timeline",
     "ExecutionRecord",
     "FaultFinding",
     "FaultKind",

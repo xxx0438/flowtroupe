@@ -39,7 +39,12 @@ from flowtroupe.models import (
     ActionType,
     Approval,
     ApprovalDecision,
+    CredentialUse,
     DecisionRef,
+    InputProvenance,
+    InputSourceType,
+    MemoryEvent,
+    MemoryOperation,
     ExecutionRecord,
     GateMode,
     Goal,
@@ -56,6 +61,7 @@ from flowtroupe.models import (
     normalize_principal_kind,
     utc_now,
 )
+from flowtroupe.siem import export_ocsf_jsonl, replay_incident_timeline
 from flowtroupe.otel import (
     export_otlp_json,
     format_traceparent,
@@ -724,6 +730,7 @@ class RunLedger:
         target: str = "",
         submit_for_approval: bool = False,
         action_label: Optional[str] = None,
+        input_ids: Optional[List[str]] = None,
     ) -> Action:
         """Register an external side-effect action as a draft (or immediately awaiting_approval).
 
@@ -737,6 +744,8 @@ class RunLedger:
 
         atype = ActionType(action_type)
         content_hash = compute_action_hash(atype, target, content)
+        taint_sources = self._resolve_taint_sources(input_ids or [])
+        is_tainted = bool(taint_sources)
         now = utc_now()
         status = (
             ActionStatus.AWAITING_APPROVAL
@@ -755,6 +764,8 @@ class RunLedger:
             created_by=principal.principal_id,
             created_by_kind=principal.kind.value,
             action_label=action_label.strip() if action_label and action_label.strip() else None,
+            tainted=is_tainted,
+            taint_source_ids=taint_sources,
             created_at=now,
             updated_at=now,
         )
@@ -763,8 +774,8 @@ class RunLedger:
             INSERT INTO actions (
                 action_id, task_id, goal_id, action_type, target,
                 content_json, content_hash, status, created_by, created_by_kind, action_label,
-                receipt_json, unapproved_execution, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
+                receipt_json, unapproved_execution, tainted, taint_source_ids_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?, ?, ?)
             """,
             (
                 action.action_id,
@@ -778,6 +789,8 @@ class RunLedger:
                 action.created_by,
                 action.created_by_kind,
                 action.action_label,
+                1 if action.tainted else 0,
+                json.dumps(action.taint_source_ids, ensure_ascii=False),
                 action.created_at.isoformat(),
                 action.updated_at.isoformat(),
             ),
@@ -798,6 +811,8 @@ class RunLedger:
                 "created_by_kind": action.created_by_kind,
                 "action_label": action.action_label,
                 "status": action.status.value,
+                "tainted": action.tainted,
+                "taint_source_ids": action.taint_source_ids,
             },
             signing_key=signer,
         )
@@ -1121,7 +1136,12 @@ class RunLedger:
         self, agent_id: str, action: Action, now: datetime
     ) -> Optional[Permission]:
         for perm in self.list_permissions(agent_id=agent_id, include_inactive=False, now=now):
-            if perm.matches(action.action_type.value, action.action_label, action.target):
+            if perm.matches(
+                action.action_type.value,
+                action.action_label,
+                action.target,
+                tainted=action.tainted,
+            ):
                 return perm
         return None
 
@@ -1134,6 +1154,7 @@ class RunLedger:
         actor: SigningKey,
         target_pattern: Optional[str] = None,
         expires_in_seconds: Optional[int] = None,
+        require_untainted: bool = False,
     ) -> Permission:
         """Grant an agent a permission. Only an authenticated registered human may grant."""
         human, signer = self._authenticate_actor(
@@ -1172,13 +1193,14 @@ class RunLedger:
             granted_by=human.principal_id,
             granted_at=now,
             expires_at=expires_at,
+            require_untainted=bool(require_untainted),
         )
         self.storage.conn.execute(
             """
             INSERT INTO permissions (
                 permission_id, agent_id, action, target_pattern,
-                granted_by, granted_at, expires_at, revoked_at, revoked_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+                granted_by, granted_at, expires_at, revoked_at, revoked_by, require_untainted
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
             """,
             (
                 perm.permission_id,
@@ -1188,6 +1210,7 @@ class RunLedger:
                 perm.granted_by,
                 perm.granted_at.isoformat(),
                 perm.expires_at.isoformat() if perm.expires_at else None,
+                1 if perm.require_untainted else 0,
             ),
         )
         self.storage.append_event(
@@ -1204,6 +1227,7 @@ class RunLedger:
                 "granted_by": perm.granted_by,
                 "granted_at": perm.granted_at.isoformat(),
                 "expires_at": perm.expires_at.isoformat() if perm.expires_at else None,
+                "require_untainted": perm.require_untainted,
             },
             signing_key=signer,
         )
@@ -1289,6 +1313,7 @@ class RunLedger:
             expires_at=_parse_dt(r["expires_at"]),
             revoked_at=_parse_dt(r["revoked_at"]),
             revoked_by=r["revoked_by"],
+            require_untainted=bool(r["require_untainted"]) if "require_untainted" in r.keys() else False,
         )
 
     def _find_valid_approval(self, action: Action, now: datetime) -> Optional[Approval]:
@@ -1315,6 +1340,7 @@ class RunLedger:
         *,
         actor: SigningKey,
         receipt: Optional[Dict[str, Any]] = None,
+        credential_refs: Optional[List[str]] = None,
     ) -> Action:
         """Gate-check and record execution of an action by an authenticated principal.
 
@@ -1425,9 +1451,24 @@ class RunLedger:
                 "receipt_json_sha256": sha256_text(receipt_json_str) if receipt_json_str is not None else None,
                 "gate_mode": self.policy.gate_mode.value,
                 "receipt": receipt_payload,
+                "tainted": action.tainted,
+                "taint_source_ids": action.taint_source_ids,
             },
             signing_key=signer,
         )
+        if credential_refs:
+            for ref in credential_refs:
+                self._insert_credential_use(
+                    credential_ref=ref,
+                    principal_id=principal.principal_id,
+                    signer=signer,
+                    action_id=action.action_id,
+                    task_id=action.task_id,
+                    goal_id=action.goal_id,
+                    scope=action.action_type.value,
+                    permission_id=permission.permission_id if permission else None,
+                    metadata={},
+                )
         self.storage.conn.commit()
         return self.get_action(action.action_id)  # type: ignore[return-value]
 
@@ -2481,6 +2522,571 @@ class RunLedger:
         }
 
 
+
+    # ------------------------------------------------------------------
+    # v0.3 Security & Provenance: Input Taint, Credentials, Shared Memory,
+    # SIEM OCSF Export, and Incident Timeline Replay
+    # ------------------------------------------------------------------
+
+    _FORBIDDEN_SECRET_PREFIXES = (
+        "-----begin",
+        "sk-",
+        "ghp_",
+        "gho_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "akia",
+        "bearer ",
+    )
+
+    @classmethod
+    def _validate_credential_ref(cls, credential_ref: str) -> str:
+        ref = (credential_ref or "").strip()
+        if not ref:
+            raise ValueError("credential_ref must be a non-empty reference name")
+        low = ref.lower()
+        if any(low.startswith(p) for p in cls._FORBIDDEN_SECRET_PREFIXES) or "\n" in ref:
+            raise ValueError(
+                "credential_ref must be a reference identifier (e.g. 'vault://smtp/outreach' or 'env:SMTP_KEY'), never a raw secret value"
+            )
+        return ref
+
+    def _resolve_taint_sources(self, source_ids: List[str]) -> List[str]:
+        """Resolve which input_ids or memory_event_ids are tainted."""
+        tainted_ids: List[str] = []
+        seen: set[str] = set()
+        for sid in source_ids:
+            if not sid or sid in seen:
+                continue
+            seen.add(sid)
+            row_in = self.storage.conn.execute(
+                "SELECT tainted FROM input_provenance WHERE input_id = ?", (sid,)
+            ).fetchone()
+            if row_in is not None:
+                if int(row_in["tainted"]):
+                    tainted_ids.append(sid)
+                continue
+            row_mem = self.storage.conn.execute(
+                "SELECT tainted FROM memory_events WHERE memory_event_id = ?", (sid,)
+            ).fetchone()
+            if row_mem is not None and int(row_mem["tainted"]):
+                tainted_ids.append(sid)
+        return tainted_ids
+
+    @_serialized_write
+    def record_input(
+        self,
+        *,
+        task_id: str,
+        source_type: InputSourceType | str,
+        content: Any,
+        actor: SigningKey,
+        source_label: str = "",
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> InputProvenance:
+        """Record input provenance (trusted vs untrusted) for prompt-injection taint tracking."""
+        principal, signer = self._authenticate_actor(actor, verb="record input provenance")
+        task = self.get_task(task_id)
+        if task is None:
+            raise NotFoundError(f"Task not found: {task_id}")
+        stype = InputSourceType(source_type)
+        is_tainted = stype == InputSourceType.UNTRUSTED
+        content_hash = compute_content_hash(content)
+        rec = InputProvenance(
+            input_id=_new_id("inp"),
+            task_id=task.task_id,
+            goal_id=task.goal_id,
+            source_type=stype,
+            source_label=source_label,
+            content_hash=content_hash,
+            tainted=is_tainted,
+            recorded_by=principal.principal_id,
+            metadata=metadata or {},
+        )
+        self.storage.conn.execute(
+            """
+            INSERT INTO input_provenance (
+                input_id, task_id, goal_id, source_type, source_label,
+                content_hash, tainted, recorded_by, metadata_json, recorded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                rec.input_id,
+                rec.task_id,
+                rec.goal_id,
+                rec.source_type.value,
+                rec.source_label,
+                rec.content_hash,
+                1 if rec.tainted else 0,
+                rec.recorded_by,
+                json.dumps(rec.metadata, sort_keys=True, ensure_ascii=False),
+                rec.recorded_at.isoformat(),
+            ),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="input",
+            entity_id=rec.input_id,
+            event_type="input.recorded",
+            task_id=rec.task_id,
+            goal_id=rec.goal_id,
+            payload={
+                "source_type": rec.source_type.value,
+                "source_label": rec.source_label,
+                "content_hash": rec.content_hash,
+                "tainted": rec.tainted,
+                "recorded_by": rec.recorded_by,
+            },
+            signing_key=signer,
+        )
+        self.storage.conn.commit()
+        return rec
+
+    def list_inputs(
+        self, *, task_id: Optional[str] = None, goal_id: Optional[str] = None
+    ) -> List[InputProvenance]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if task_id is not None:
+            clauses.append("task_id = ?")
+            params.append(task_id)
+        if goal_id is not None:
+            clauses.append("goal_id = ?")
+            params.append(goal_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self.storage.conn.execute(
+            f"SELECT * FROM input_provenance {where} ORDER BY recorded_at ASC", params
+        ).fetchall()
+        return [
+            InputProvenance(
+                input_id=r["input_id"],
+                task_id=r["task_id"],
+                goal_id=r["goal_id"],
+                source_type=InputSourceType(r["source_type"]),
+                source_label=r["source_label"] or "",
+                content_hash=r["content_hash"],
+                tainted=bool(r["tainted"]),
+                recorded_by=r["recorded_by"],
+                metadata=json.loads(r["metadata_json"] or "{}"),
+                recorded_at=_parse_dt(r["recorded_at"]) or utc_now(),
+            )
+            for r in rows
+        ]
+
+    def _insert_credential_use(
+        self,
+        *,
+        credential_ref: str,
+        principal_id: str,
+        signer: SigningKey,
+        action_id: Optional[str],
+        task_id: Optional[str],
+        goal_id: Optional[str],
+        scope: str,
+        permission_id: Optional[str],
+        metadata: Dict[str, Any],
+    ) -> CredentialUse:
+        clean_ref = self._validate_credential_ref(credential_ref)
+        rec = CredentialUse(
+            use_id=_new_id("crd"),
+            action_id=action_id,
+            task_id=task_id,
+            goal_id=goal_id,
+            principal_id=principal_id,
+            credential_ref=clean_ref,
+            scope=scope,
+            permission_id=permission_id,
+            metadata=metadata,
+        )
+        self.storage.conn.execute(
+            """
+            INSERT INTO credential_uses (
+                use_id, action_id, task_id, goal_id, principal_id,
+                credential_ref, scope, permission_id, metadata_json, used_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                rec.use_id,
+                rec.action_id,
+                rec.task_id,
+                rec.goal_id,
+                rec.principal_id,
+                rec.credential_ref,
+                rec.scope,
+                rec.permission_id,
+                json.dumps(rec.metadata, sort_keys=True, ensure_ascii=False),
+                rec.used_at.isoformat(),
+            ),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="credential",
+            entity_id=rec.use_id,
+            event_type="credential.used",
+            task_id=rec.task_id,
+            goal_id=rec.goal_id,
+            payload={
+                "action_id": rec.action_id,
+                "principal_id": rec.principal_id,
+                "credential_ref": rec.credential_ref,
+                "scope": rec.scope,
+                "permission_id": rec.permission_id,
+            },
+            signing_key=signer,
+        )
+        return rec
+
+    @_serialized_write
+    def record_credential_use(
+        self,
+        *,
+        credential_ref: str,
+        actor: SigningKey,
+        action_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+        scope: str = "",
+        permission_id: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> CredentialUse:
+        """Record a signed event logging which credential reference (never the secret value) was used."""
+        principal, signer = self._authenticate_actor(actor, verb="record credential use")
+        resolved_task_id = task_id
+        resolved_goal_id: Optional[str] = None
+        if action_id is not None:
+            act = self.get_action(action_id)
+            if act is None:
+                raise NotFoundError(f"Action not found: {action_id}")
+            resolved_task_id = resolved_task_id or act.task_id
+            resolved_goal_id = act.goal_id
+        elif resolved_task_id is not None:
+            t = self.get_task(resolved_task_id)
+            if t is None:
+                raise NotFoundError(f"Task not found: {resolved_task_id}")
+            resolved_goal_id = t.goal_id
+
+        rec = self._insert_credential_use(
+            credential_ref=credential_ref,
+            principal_id=principal.principal_id,
+            signer=signer,
+            action_id=action_id,
+            task_id=resolved_task_id,
+            goal_id=resolved_goal_id,
+            scope=scope,
+            permission_id=permission_id,
+            metadata=metadata or {},
+        )
+        self.storage.conn.commit()
+        return rec
+
+    def list_credential_uses(
+        self,
+        *,
+        action_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+        principal_id: Optional[str] = None,
+    ) -> List[CredentialUse]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if action_id is not None:
+            clauses.append("action_id = ?")
+            params.append(action_id)
+        if task_id is not None:
+            clauses.append("task_id = ?")
+            params.append(task_id)
+        if principal_id is not None:
+            clauses.append("principal_id = ?")
+            params.append(principal_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self.storage.conn.execute(
+            f"SELECT * FROM credential_uses {where} ORDER BY used_at ASC", params
+        ).fetchall()
+        return [
+            CredentialUse(
+                use_id=r["use_id"],
+                action_id=r["action_id"],
+                task_id=r["task_id"],
+                goal_id=r["goal_id"],
+                principal_id=r["principal_id"],
+                credential_ref=r["credential_ref"],
+                scope=r["scope"] or "",
+                permission_id=r["permission_id"],
+                metadata=json.loads(r["metadata_json"] or "{}"),
+                used_at=_parse_dt(r["used_at"]) or utc_now(),
+            )
+            for r in rows
+        ]
+
+    @_serialized_write
+    def record_memory_write(
+        self,
+        *,
+        memory_key: str,
+        content: Any,
+        actor: SigningKey,
+        task_id: Optional[str] = None,
+        goal_id: Optional[str] = None,
+        parent_memory_event_id: Optional[str] = None,
+        input_ids: Optional[List[str]] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> MemoryEvent:
+        """Record a signed shared-memory write with content hash, lineage, and taint propagation."""
+        principal, signer = self._authenticate_actor(actor, verb="record a shared-memory write")
+        clean_key = (memory_key or "").strip()
+        if not clean_key:
+            raise ValueError("memory_key must be a non-empty string")
+        resolved_goal_id = goal_id
+        if task_id is not None:
+            t = self.get_task(task_id)
+            if t is None:
+                raise NotFoundError(f"Task not found: {task_id}")
+            resolved_goal_id = resolved_goal_id or t.goal_id
+
+        parent_id = parent_memory_event_id
+        parent_tainted = False
+        if parent_id is None:
+            prev = self.storage.conn.execute(
+                "SELECT memory_event_id, tainted FROM memory_events WHERE memory_key = ? AND operation = 'write' ORDER BY recorded_at DESC LIMIT 1",
+                (clean_key,),
+            ).fetchone()
+            if prev is not None:
+                parent_id = prev["memory_event_id"]
+        else:
+            prev = self.storage.conn.execute(
+                "SELECT tainted FROM memory_events WHERE memory_event_id = ?", (parent_id,)
+            ).fetchone()
+            if prev is None:
+                raise NotFoundError(f"Parent memory event not found: {parent_id}")
+            parent_tainted = bool(prev["tainted"])
+
+        taint_sources = self._resolve_taint_sources(input_ids or [])
+        is_tainted = parent_tainted or bool(taint_sources)
+        content_hash = compute_content_hash(content)
+
+        ev = MemoryEvent(
+            memory_event_id=_new_id("mem"),
+            memory_key=clean_key,
+            operation=MemoryOperation.WRITE,
+            task_id=task_id,
+            goal_id=resolved_goal_id,
+            principal_id=principal.principal_id,
+            content_hash=content_hash,
+            parent_memory_event_id=parent_id,
+            tainted=is_tainted,
+            metadata=metadata or {},
+        )
+        self.storage.conn.execute(
+            """
+            INSERT INTO memory_events (
+                memory_event_id, memory_key, operation, task_id, goal_id,
+                principal_id, content_hash, parent_memory_event_id, tainted, metadata_json, recorded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ev.memory_event_id,
+                ev.memory_key,
+                ev.operation.value,
+                ev.task_id,
+                ev.goal_id,
+                ev.principal_id,
+                ev.content_hash,
+                ev.parent_memory_event_id,
+                1 if ev.tainted else 0,
+                json.dumps(ev.metadata, sort_keys=True, ensure_ascii=False),
+                ev.recorded_at.isoformat(),
+            ),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="memory",
+            entity_id=ev.memory_event_id,
+            event_type="memory.written",
+            task_id=ev.task_id,
+            goal_id=ev.goal_id,
+            payload={
+                "memory_key": ev.memory_key,
+                "operation": ev.operation.value,
+                "principal_id": ev.principal_id,
+                "content_hash": ev.content_hash,
+                "parent_memory_event_id": ev.parent_memory_event_id,
+                "tainted": ev.tainted,
+                "taint_source_ids": taint_sources,
+            },
+            signing_key=signer,
+        )
+        self.storage.conn.commit()
+        return ev
+
+    @_serialized_write
+    def record_memory_read(
+        self,
+        *,
+        memory_key: str,
+        actor: SigningKey,
+        memory_event_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+        goal_id: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> MemoryEvent:
+        """Record a signed shared-memory read linked to the latest (or specified) write event."""
+        principal, signer = self._authenticate_actor(actor, verb="record a shared-memory read")
+        clean_key = (memory_key or "").strip()
+        if not clean_key:
+            raise ValueError("memory_key must be a non-empty string")
+        resolved_goal_id = goal_id
+        if task_id is not None:
+            t = self.get_task(task_id)
+            if t is None:
+                raise NotFoundError(f"Task not found: {task_id}")
+            resolved_goal_id = resolved_goal_id or t.goal_id
+
+        if memory_event_id is not None:
+            src = self.storage.conn.execute(
+                "SELECT memory_event_id, content_hash, tainted FROM memory_events WHERE memory_event_id = ?",
+                (memory_event_id,),
+            ).fetchone()
+        else:
+            src = self.storage.conn.execute(
+                "SELECT memory_event_id, content_hash, tainted FROM memory_events WHERE memory_key = ? AND operation = 'write' ORDER BY recorded_at DESC LIMIT 1",
+                (clean_key,),
+            ).fetchone()
+        if src is None:
+            raise NotFoundError(f"No memory write found for key {clean_key!r}")
+
+        ev = MemoryEvent(
+            memory_event_id=_new_id("mem"),
+            memory_key=clean_key,
+            operation=MemoryOperation.READ,
+            task_id=task_id,
+            goal_id=resolved_goal_id,
+            principal_id=principal.principal_id,
+            content_hash=src["content_hash"],
+            parent_memory_event_id=src["memory_event_id"],
+            tainted=bool(src["tainted"]),
+            metadata=metadata or {},
+        )
+        self.storage.conn.execute(
+            """
+            INSERT INTO memory_events (
+                memory_event_id, memory_key, operation, task_id, goal_id,
+                principal_id, content_hash, parent_memory_event_id, tainted, metadata_json, recorded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ev.memory_event_id,
+                ev.memory_key,
+                ev.operation.value,
+                ev.task_id,
+                ev.goal_id,
+                ev.principal_id,
+                ev.content_hash,
+                ev.parent_memory_event_id,
+                1 if ev.tainted else 0,
+                json.dumps(ev.metadata, sort_keys=True, ensure_ascii=False),
+                ev.recorded_at.isoformat(),
+            ),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="memory",
+            entity_id=ev.memory_event_id,
+            event_type="memory.read",
+            task_id=ev.task_id,
+            goal_id=ev.goal_id,
+            payload={
+                "memory_key": ev.memory_key,
+                "operation": ev.operation.value,
+                "principal_id": ev.principal_id,
+                "content_hash": ev.content_hash,
+                "parent_memory_event_id": ev.parent_memory_event_id,
+                "tainted": ev.tainted,
+            },
+            signing_key=signer,
+        )
+        self.storage.conn.commit()
+        return ev
+
+    def list_memory_events(
+        self,
+        *,
+        memory_key: Optional[str] = None,
+        task_id: Optional[str] = None,
+        goal_id: Optional[str] = None,
+    ) -> List[MemoryEvent]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if memory_key is not None:
+            clauses.append("memory_key = ?")
+            params.append(memory_key)
+        if task_id is not None:
+            clauses.append("task_id = ?")
+            params.append(task_id)
+        if goal_id is not None:
+            clauses.append("goal_id = ?")
+            params.append(goal_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self.storage.conn.execute(
+            f"SELECT * FROM memory_events {where} ORDER BY recorded_at ASC", params
+        ).fetchall()
+        return [
+            MemoryEvent(
+                memory_event_id=r["memory_event_id"],
+                memory_key=r["memory_key"],
+                operation=MemoryOperation(r["operation"]),
+                task_id=r["task_id"],
+                goal_id=r["goal_id"],
+                principal_id=r["principal_id"],
+                content_hash=r["content_hash"],
+                parent_memory_event_id=r["parent_memory_event_id"],
+                tainted=bool(r["tainted"]),
+                metadata=json.loads(r["metadata_json"] or "{}"),
+                recorded_at=_parse_dt(r["recorded_at"]) or utc_now(),
+            )
+            for r in rows
+        ]
+
+    def export_siem_ocsf(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+        actor_id: Optional[str] = None,
+        since: Optional[str | datetime] = None,
+        until: Optional[str | datetime] = None,
+    ) -> str:
+        """Export matching ledger events as OCSF v1.1-style JSONL for SIEM ingestion."""
+        return export_ocsf_jsonl(
+            self,
+            goal_id=goal_id,
+            task_id=task_id,
+            actor_id=actor_id,
+            since=since,
+            until=until,
+        )
+
+    def replay_timeline(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+        actor_id: Optional[str] = None,
+        since: Optional[str | datetime] = None,
+        until: Optional[str | datetime] = None,
+        verify: bool = True,
+        anchor_checkpoint: Optional[Checkpoint] = None,
+    ) -> Dict[str, Any]:
+        """Reconstruct an ordered incident timeline with causal links and verification status."""
+        return replay_incident_timeline(
+            self,
+            goal_id=goal_id,
+            task_id=task_id,
+            actor_id=actor_id,
+            since=since,
+            until=until,
+            verify=verify,
+            anchor_checkpoint=anchor_checkpoint,
+        )
+
     # ------------------------------------------------------------------
     # Internal row mappers
     # ------------------------------------------------------------------
@@ -2517,6 +3123,8 @@ class RunLedger:
             action_label=r["action_label"] if "action_label" in r.keys() else None,
             receipt=json.loads(r["receipt_json"]) if r["receipt_json"] else None,
             unapproved_execution=bool(r["unapproved_execution"]),
+            tainted=bool(r["tainted"]) if "tainted" in r.keys() else False,
+            taint_source_ids=json.loads(r["taint_source_ids_json"] or "[]") if "taint_source_ids_json" in r.keys() else [],
             created_at=_parse_dt(r["created_at"]) or utc_now(),
             updated_at=_parse_dt(r["updated_at"]) or utc_now(),
         )

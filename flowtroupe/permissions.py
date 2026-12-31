@@ -162,6 +162,7 @@ class Permission(BaseModel):
     expires_at: Optional[datetime] = None
     revoked_at: Optional[datetime] = None
     revoked_by: Optional[str] = None
+    require_untainted: bool = False
 
     def is_active(self, now: datetime) -> bool:
         if self.revoked_at is not None or self.revoked_by is not None:
@@ -170,8 +171,17 @@ class Permission(BaseModel):
             return False
         return True
 
-    def matches(self, action_type: str, action_label: Optional[str], target: str) -> bool:
+    def matches(
+        self,
+        action_type: str,
+        action_label: Optional[str],
+        target: str,
+        *,
+        tainted: bool = False,
+    ) -> bool:
         """Match strictly against the real action_type; action_label may only narrow."""
+        if self.require_untainted and tainted:
+            return False
         wanted = normalize_action_name(self.action)
         real_type = normalize_action_name(action_type)
         label = normalize_action_name(action_label) if action_label else None

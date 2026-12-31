@@ -18,8 +18,8 @@ from tests.helpers import register_keys
 
 
 def test_mcp_tool_catalog_and_annotations() -> None:
-    assert len(AGENT_TOOLS) == 16
-    assert len(TOOLS) == 16
+    assert len(AGENT_TOOLS) == 21
+    assert len(TOOLS) == 21
     assert len(ADMIN_TOOLS) == 9
 
     agent_names = {t["name"] for t in AGENT_TOOLS}
@@ -36,6 +36,8 @@ def test_mcp_tool_catalog_and_annotations() -> None:
         "ledger_detect_faults",
         "ledger_get_cost_rollup",
         "ledger_list_permissions",
+        "ledger_export_siem",
+        "ledger_replay_timeline",
     }
     for tool in AGENT_TOOLS:
         assert len(tool["description"]) >= 60
@@ -214,7 +216,7 @@ def test_cli_demo_and_verify(tmp_path) -> None:
     assert demo_res.exit_code == 0
     payload = json.loads(demo_res.output)
     assert payload["summary"]["chain_verified"] is True
-    assert payload["agent_mcp_tools_count"] == 16
+    assert payload["agent_mcp_tools_count"] == 21
     assert payload["admin_mcp_tools_count"] == 9
     assert payload["otel_spans_exported"] >= 4
 
