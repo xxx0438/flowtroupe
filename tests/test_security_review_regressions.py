@@ -405,15 +405,23 @@ def test_high_6_a2a_server_auth_body_cap_and_malformed_json() -> None:
                 },
             )
             resp = conn.getresponse()
-            assert resp.status == 413
-            conn.close()
+            try:
+                assert resp.status == 413
+                resp.read()
+            finally:
+                resp.close()
+                conn.close()
 
             # 4. Non-integer Content-Length returns 400
             conn2 = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
             conn2.request("POST", "/", body=b"{}", headers={"Content-Length": "not-a-number"})
             resp2 = conn2.getresponse()
-            assert resp2.status == 400
-            conn2.close()
+            try:
+                assert resp2.status == 400
+                resp2.read()
+            finally:
+                resp2.close()
+                conn2.close()
 
             # 5. Forged from_principal_id rejected even when authenticated
             client = A2AClient(f"http://127.0.0.1:{port}", auth_token="test-bearer-secret")

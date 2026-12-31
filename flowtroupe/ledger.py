@@ -63,7 +63,12 @@ from flowtroupe.models import (
     normalize_principal_kind,
     utc_now,
 )
+from flowtroupe.redaction import (
+    validate_credential_metadata_and_scope,
+    validate_credential_ref,
+)
 from flowtroupe.siem import export_ocsf_jsonl, replay_counterfactual, replay_incident_timeline
+from flowtroupe.taint import compute_action_taint, compute_memory_write_taint
 from flowtroupe.otel import (
     export_otlp_json,
     format_traceparent,
@@ -1131,6 +1136,13 @@ class RunLedger:
                 "content_hash": bound_hash,
                 "reason": reason,
                 "expires_at": approval.expires_at.isoformat() if approval.expires_at else None,
+                "tainted": bool(
+                    self._resolve_taint_sources(
+                        list(action.taint_source_ids),
+                        task_id=action.task_id,
+                        goal_id=action.goal_id,
+                    )
+                ),
             },
             signing_key=signer,
         )
@@ -1379,6 +1391,17 @@ class RunLedger:
         now = utc_now()
         actor_id = principal.principal_id
         actor_kind = principal.kind.value
+        # HIGH-1: Compute taint at execution time from the draft's explicit sources plus
+        # all untrusted inputs and tainted memory events currently in task + ancestor scope.
+        effective_taint_sources = self._resolve_taint_sources(
+            list(action.taint_source_ids),
+            task_id=action.task_id,
+            goal_id=action.goal_id,
+        )
+        effective_tainted = bool(effective_taint_sources)
+        action = action.model_copy(
+            update={"tainted": effective_tainted, "taint_source_ids": effective_taint_sources}
+        )
         agent_actor = self.policy.requires_approval(actor_kind)
         permission = self._find_matching_permission(actor_id, action, now) if agent_actor else None
         needs_approval = agent_actor and permission is None
@@ -1412,6 +1435,8 @@ class RunLedger:
                     "target": action.target,
                     "gate_decision": gate_decision,
                     "gate_mode": self.policy.gate_mode.value,
+                    "tainted": action.tainted,
+                    "taint_source_ids": action.taint_source_ids,
                 },
                 signing_key=signer,
             )
@@ -1426,13 +1451,15 @@ class RunLedger:
         self.storage.conn.execute(
             """
             UPDATE actions
-            SET status = ?, receipt_json = ?, unapproved_execution = ?, updated_at = ?
+            SET status = ?, receipt_json = ?, unapproved_execution = ?, tainted = ?, taint_source_ids_json = ?, updated_at = ?
             WHERE action_id = ?
             """,
             (
                 ActionStatus.EXECUTED.value,
                 receipt_json_str,
                 1 if unapproved else 0,
+                1 if action.tainted else 0,
+                json.dumps(action.taint_source_ids, ensure_ascii=False),
                 now.isoformat(),
                 action.action_id,
             ),
@@ -2534,63 +2561,9 @@ class RunLedger:
     # SIEM OCSF Export, and Incident Timeline Replay
     # ------------------------------------------------------------------
 
-    _CREDENTIAL_REF_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]{1,23}:(?://)?[A-Za-z0-9_./:-]{1,128}$")
-    _SECRET_SUBSTRING_PATTERNS = (
-        re.compile(r"-----begin", re.IGNORECASE),
-        re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
-        re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{12,}"),
-        re.compile(r"AIza[0-9A-Za-z_-]{20,}"),
-        re.compile(r"xox[abprs]-[A-Za-z0-9-]+", re.IGNORECASE),
-        re.compile(r"xapp-[A-Za-z0-9-]+", re.IGNORECASE),
-        re.compile(r"xai-[A-Za-z0-9_-]{8,}", re.IGNORECASE),
-        re.compile(r"sk-[A-Za-z0-9_-]{8,}", re.IGNORECASE),
-        re.compile(r"gh[pousr]_[A-Za-z0-9_]{8,}", re.IGNORECASE),
-        re.compile(r"github_pat_[A-Za-z0-9_]{8,}", re.IGNORECASE),
-        re.compile(r"(?:^|\s)(?:basic|bearer)\s+", re.IGNORECASE),
-        re.compile(r"://[^/\s]+:[^/\s]+@"),
-    )
-
-    @staticmethod
-    def _shannon_entropy(s: str) -> float:
-        if not s:
-            return 0.0
-        counts: Dict[str, int] = {}
-        for ch in s:
-            counts[ch] = counts.get(ch, 0) + 1
-        n = len(s)
-        return -sum((c / n) * math.log2(c / n) for c in counts.values())
-
     @classmethod
     def _validate_credential_ref(cls, credential_ref: str) -> str:
-        if not isinstance(credential_ref, str):
-            raise ValueError("credential_ref must be a string")
-        if any(ch in credential_ref for ch in ("\r", "\n", "\t", " ", "@", "=")):
-            raise ValueError(
-                "credential_ref must be a safe reference identifier (e.g. 'vault://smtp/outreach' or 'env:SMTP_KEY'), never a raw secret value"
-            )
-        ref = credential_ref.strip()
-        if not ref or len(ref) > 160 or not cls._CREDENTIAL_REF_RE.match(ref):
-            raise ValueError(
-                "credential_ref must match strict reference format '<scheme>:<identifier>' using [A-Za-z0-9_./:-]"
-            )
-        for pat in cls._SECRET_SUBSTRING_PATTERNS:
-            if pat.search(ref):
-                raise ValueError(
-                    "credential_ref appears to contain raw secret material; pass a reference identifier instead"
-                )
-        # Check identifier segments for high-entropy raw tokens (e.g. 40-char AWS secret keys)
-        _, body = ref.split(":", 1)
-        body = body.lstrip("/")
-        if len(body) >= 32 and not body.startswith("arn:") and cls._shannon_entropy(body) >= 4.2:
-            raise ValueError(
-                "credential_ref contains high-entropy secret-like material; pass a reference identifier instead"
-            )
-        for seg in re.split(r"[/:-]", body):
-            if len(seg) >= 32 and cls._shannon_entropy(seg) >= 3.8:
-                raise ValueError(
-                    "credential_ref contains a high-entropy token segment; pass a reference identifier instead"
-                )
-        return ref
+        return validate_credential_ref(credential_ref)
 
     def _ancestor_task_ids(self, task_id: str) -> List[str]:
         chain: List[str] = []
@@ -2612,15 +2585,8 @@ class RunLedger:
         task_id: Optional[str] = None,
         goal_id: Optional[str] = None,
     ) -> List[str]:
-        """Resolve tainted provenance IDs, failing closed on unknown IDs and inheriting task/ancestor taint."""
-        tainted_ids: List[str] = []
-        seen: set[str] = set()
-
-        def _add(sid: str) -> None:
-            if sid not in seen:
-                seen.add(sid)
-                tainted_ids.append(sid)
-
+        """Resolve tainted provenance IDs using the shared taint engine (fail closed on unknown IDs)."""
+        tainted_source_ids: set[str] = set()
         for sid in source_ids:
             if not sid:
                 raise NotFoundError("Empty provenance source id")
@@ -2629,33 +2595,43 @@ class RunLedger:
             ).fetchone()
             if row_in is not None:
                 if int(row_in["tainted"]):
-                    _add(sid)
+                    tainted_source_ids.add(sid)
                 continue
             row_mem = self.storage.conn.execute(
                 "SELECT tainted FROM memory_events WHERE memory_event_id = ?", (sid,)
             ).fetchone()
             if row_mem is not None:
                 if int(row_mem["tainted"]):
-                    _add(sid)
+                    tainted_source_ids.add(sid)
                 continue
             raise NotFoundError(f"Unknown input or memory provenance id: {sid}")
 
-        # HIGH-1: Fail closed — inherit any untrusted inputs or tainted memory reads/writes
-        # recorded on this task or its ancestor tasks.
+        task_parent_map: Dict[str, Optional[str]] = {}
+        task_tainted_sources: Dict[str, List[str]] = {}
         if task_id is not None:
             scope_tasks = self._ancestor_task_ids(task_id)
+            for idx, tid in enumerate(scope_tasks):
+                task_parent_map[tid] = scope_tasks[idx + 1] if idx + 1 < len(scope_tasks) else None
             placeholders = ",".join("?" for _ in scope_tasks)
             for r in self.storage.conn.execute(
-                f"SELECT input_id FROM input_provenance WHERE task_id IN ({placeholders}) AND tainted = 1 ORDER BY rowid ASC",
+                f"SELECT task_id, input_id FROM input_provenance WHERE task_id IN ({placeholders}) AND tainted = 1 ORDER BY rowid ASC",
                 scope_tasks,
             ).fetchall():
-                _add(r["input_id"])
+                task_tainted_sources.setdefault(r["task_id"], []).append(r["input_id"])
             for r in self.storage.conn.execute(
-                f"SELECT memory_event_id FROM memory_events WHERE task_id IN ({placeholders}) AND tainted = 1 ORDER BY rowid ASC",
+                f"SELECT task_id, memory_event_id FROM memory_events WHERE task_id IN ({placeholders}) AND tainted = 1 ORDER BY rowid ASC",
                 scope_tasks,
             ).fetchall():
-                _add(r["memory_event_id"])
-        return tainted_ids
+                task_tainted_sources.setdefault(r["task_id"], []).append(r["memory_event_id"])
+
+        _, ordered = compute_action_taint(
+            task_id=task_id,
+            explicit_source_ids=source_ids,
+            task_parent_map=task_parent_map,
+            tainted_source_ids=tainted_source_ids,
+            task_tainted_sources=task_tainted_sources,
+        )
+        return ordered
 
     @_serialized_write
     def record_input(
@@ -2785,6 +2761,7 @@ class RunLedger:
         metadata: Dict[str, Any],
     ) -> CredentialUse:
         clean_ref = self._validate_credential_ref(credential_ref)
+        validate_credential_metadata_and_scope(scope=scope, metadata=metadata)
         rec = CredentialUse(
             use_id=_new_id("crd"),
             action_id=action_id,
@@ -2945,17 +2922,23 @@ class RunLedger:
             raise HumanApprovalOnlyError(
                 "Only a registered human principal may clear taint on a shared-memory key"
             )
+        head = self.storage.conn.execute(
+            "SELECT memory_event_id, tainted FROM memory_events WHERE memory_key = ? AND operation IN ('write', 'rollback') ORDER BY rowid DESC LIMIT 1",
+            (clean_key,),
+        ).fetchone()
+        head_id = head["memory_event_id"] if head is not None else None
+        head_tainted = bool(head["tainted"]) if head is not None else False
+
         parent_id = parent_memory_event_id
         parent_tainted = False
         if parent_id is None:
-            prev = self.storage.conn.execute(
-                "SELECT memory_event_id, tainted FROM memory_events WHERE memory_key = ? AND operation IN ('write', 'rollback') ORDER BY rowid DESC LIMIT 1",
-                (clean_key,),
-            ).fetchone()
-            if prev is not None:
-                parent_id = prev["memory_event_id"]
-                parent_tainted = bool(prev["tainted"])
+            parent_id = head_id
+            parent_tainted = head_tainted
         else:
+            if principal.kind == PrincipalKind.AGENT and head_id is not None and parent_id != head_id:
+                raise AuthorizationError(
+                    "Agent principals may not set parent_memory_event_id to a non-head event; only a registered human may branch or clear memory lineage"
+                )
             prev = self.storage.conn.execute(
                 "SELECT tainted FROM memory_events WHERE memory_event_id = ? AND memory_key = ? AND operation IN ('write', 'rollback')",
                 (parent_id, clean_key),
@@ -2964,8 +2947,18 @@ class RunLedger:
                 raise NotFoundError(f"Parent memory write event not found for key {clean_key!r}: {parent_id}")
             parent_tainted = bool(prev["tainted"])
 
-        taint_sources = self._resolve_taint_sources(input_ids or [])
-        is_tainted = False if clear_taint else (parent_tainted or bool(taint_sources))
+        taint_sources = self._resolve_taint_sources(
+            input_ids or [],
+            task_id=task_id,
+            goal_id=resolved_goal_id,
+        )
+        is_tainted = compute_memory_write_taint(
+            is_human=(principal.kind == PrincipalKind.HUMAN),
+            clear_taint=clear_taint,
+            head_tainted=head_tainted,
+            parent_tainted=parent_tainted,
+            source_taint_ids=taint_sources,
+        )
         content_hash = compute_content_hash(content)
 
         ev = MemoryEvent(
@@ -3212,6 +3205,8 @@ class RunLedger:
         resolved_goal = goal_id or target_row["goal_id"]
         if task_id is not None:
             t = self.get_task(task_id)
+            if t is None:
+                raise NotFoundError(f"Task not found: {task_id}")
             resolved_goal = t.goal_id
 
         meta = dict(metadata or {})
