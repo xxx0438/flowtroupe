@@ -9,6 +9,8 @@ import secrets
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from flowtroupe.redaction import redact_string, redact_url
+
 if TYPE_CHECKING:
     from flowtroupe.ledger import RunLedger
 
@@ -274,6 +276,10 @@ def redact_headers(headers: Optional[Dict[str, str]]) -> Dict[str, str]:
 
 
 def _sanitize_endpoint(endpoint: str) -> str:
+    return redact_url(endpoint).split("?", 1)[0].split("#", 1)[0]
+
+
+def _legacy_sanitize_endpoint(endpoint: str) -> str:
     """Strip userinfo and query parameters from an endpoint URL before logging/returning."""
     from urllib.parse import urlsplit, urlunsplit
 
@@ -384,6 +390,7 @@ def push_otlp_http(
             last_status = int(exc.code)
             last_error = f"HTTP {exc.code}: {exc.reason}"
             retryable = exc.code == 429 or exc.code >= 500
+            exc.close()
             if not retryable or attempt >= total_tries:
                 break
         except (urllib.error.URLError, TimeoutError, OSError) as exc:

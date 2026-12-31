@@ -824,6 +824,12 @@ class SQLiteStorage:
                     replayed_actions[eid]["receipt_json_sha256"] = payload.get(
                         "receipt_json_sha256"
                     )
+                    if "tainted" in payload:
+                        replayed_actions[eid]["tainted"] = 1 if payload.get("tainted") else 0
+                    if "taint_source_ids" in payload:
+                        replayed_actions[eid]["taint_source_ids"] = list(
+                            payload.get("taint_source_ids") or []
+                        )
             elif etype == "action.status_updated":
                 if eid in replayed_actions:
                     replayed_actions[eid]["status"] = payload.get("status")
