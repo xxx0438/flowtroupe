@@ -24,7 +24,9 @@ Existing observability tools trace individual model and tool calls well, but lea
 - **BoxRouter execution record import**: Import BoxRouter `TaskRecord`, `SandboxRecord`, or `AuditEvent` JSON payloads and link sandbox IDs, provider IDs, costs, and `egress_blocked` flags to ledger tasks.
 - **Jev decision & outcome label integration**: Attach Jev `ClassificationResult` decision references (choice + confidence) and import Jev `jev-app-human-review-labels-v1` outcome labels back onto the causal chain.
 - **OpenTelemetry OTLP/JSON export**: Export tasks, handoffs, actions, approvals, executions, and outcomes as standard OTLP/JSON (`ExportTraceServiceRequest`) for Langfuse, Arize Phoenix, or any OTLP collector.
-- **MCP server (12 tools)**: Standard JSON-RPC 2.0 stdio MCP server (`flowtroupe-mcp` / `flowtroupe mcp`) with W3C `params._meta.traceparent` propagation.
+- **Coordination-fault detectors**: Detect duplicate executed side effects, duplicate handoff attempts, handoff loops/cycles, mutual-waiting task deadlocks, actions stuck awaiting approval, conflicting instructions to the same principal within a goal, and stale/abandoned tasks — surfaced via CLI (`flowtroupe faults`), MCP (`ledger_detect_faults`), and OTel span events (`ledger.fault.*`).
+- **Per-goal cost & usage rollups**: Track LLM token, compute, sandbox (including imported BoxRouter execution costs), and API spend per task, rolled up by `goal_id` and `principal_id` with configurable budget warning/exceeded alerts.
+- **MCP server (15 tools)**: Standard JSON-RPC 2.0 stdio MCP server (`flowtroupe-mcp` / `flowtroupe mcp`) with W3C `params._meta.traceparent` propagation.
 
 ## Quick Start
 
@@ -85,7 +87,7 @@ with RunLedger(db_path="./run_ledger.db", policy=policy) as ledger:
 
 ## MCP Server Configuration
 
-FlowTroupe ships a JSON-RPC 2.0 stdio MCP server (`flowtroupe-mcp`) exposing **12 tools**:
+FlowTroupe ships a JSON-RPC 2.0 stdio MCP server (`flowtroupe-mcp`) exposing **15 tools**:
 
 ```json
 {
@@ -100,7 +102,7 @@ FlowTroupe ships a JSON-RPC 2.0 stdio MCP server (`flowtroupe-mcp`) exposing **1
 
 Environment variables: `FLOWTROUPE_DB`, `FLOWTROUPE_POLICY`, `FLOWTROUPE_GATE_MODE`.
 
-### MCP Tool Reference (12 Tools)
+### MCP Tool Reference (15 Tools)
 
 | # | Tool | Read-Only | Idempotent | Purpose |
 |---|---|---|---|---|
@@ -116,8 +118,11 @@ Environment variables: `FLOWTROUPE_DB`, `FLOWTROUPE_POLICY`, `FLOWTROUPE_GATE_MO
 | 10 | `ledger_record_outcome` | No | No | Record a business outcome or import Jev `jev-app-human-review-labels-v1` feedback labels |
 | 11 | `ledger_export_otel` | Yes | Yes | Export ledger traces as OpenTelemetry OTLP/JSON (`ExportTraceServiceRequest`) |
 | 12 | `ledger_get_summary` | Yes | Yes | Aggregate ledger counts by status, approver attribution, dedup count, and hash-chain verification |
+| 13 | `ledger_detect_faults` | Yes | Yes | Detect duplicate side effects, duplicate handoffs, handoff loops, deadlocks, stuck approvals, conflicting instructions, and stale tasks |
+| 14 | `ledger_record_cost` | No | No | Record token/compute/sandbox/API cost for a task and principal |
+| 15 | `ledger_get_cost_rollup` | Yes | Yes | Roll up recorded + BoxRouter sandbox costs by goal, principal, and category with budget alerts |
 
-All 12 tools operate strictly on the local SQLite ledger (`destructiveHint: false`, `openWorldHint: false`).
+All 15 tools operate strictly on the local SQLite ledger (`destructiveHint: false`, `openWorldHint: false`).
 
 ## CLI Commands
 
@@ -129,7 +134,10 @@ All 12 tools operate strictly on the local SQLite ledger (`destructiveHint: fals
 - `flowtroupe summary [--goal-id ...]` — Print run-ledger summary report
 - `flowtroupe export-otel [--goal-id ...] [--task-id ...]` — Export OTLP/JSON trace document
 - `flowtroupe verify` — Verify the append-only SHA-256 event hash chain
-- `flowtroupe demo` — Run the built-in end-to-end demo with fictional agents
+- `flowtroupe faults [--goal-id ...] [--stale-seconds 3600] [--approval-wait-seconds 1800]` — Detect coordination faults
+- `flowtroupe cost-rollup [--goal-id ...]` — Print per-goal and per-principal cost rollups and budget alerts
+- `flowtroupe set-budget <goal_id> --max-usd <amount> [--warn-ratio 0.8] [--max-tokens ...]` — Configure goal cost/token budget thresholds
+- `flowtroupe demo` — Run the built-in end-to-end demo with fictional agents (see also `python examples/marketing_team_12h_cycle_demo.py` for a 10-assistant 12-hour marketing cycle scenario)
 - `flowtroupe mcp` — Start the MCP stdio server
 
 ## 中文简介
@@ -138,7 +146,7 @@ All 12 tools operate strictly on the local SQLite ledger (`destructiveHint: fals
 
 - **跨 agent 因果链与交接去重**：携带业务目标、父任务与 W3C `traceparent`，对相同 `(goal_id, to_principal_id, idempotency_key)` 的活跃任务自动去重。
 - **副作用账本与人工审批门禁**：严格区分草稿、待审批、已批准、已执行与已驳回；审批只认人类参与者并绑定内容 SHA-256 哈希，内容修改后原批准自动失效；默认开启拦截模式（`block`），也支持只记录模式（`record_only`）。
-- **生态兼容**：原生支持导入 BoxRouter 沙箱执行记录、挂接 Jev 决策引用与结果标签、导出 OpenTelemetry OTLP/JSON，并提供包含 12 个工具的 MCP 服务。
+- **生态兼容**：原生支持导入 BoxRouter 沙箱执行记录、挂接 Jev 决策引用与结果标签、导出 OpenTelemetry OTLP/JSON，新增协作故障检测（重复副作用、重复指派、交接循环、互等死锁、审批滞留、冲突指令、过期任务）与按业务目标归集成本/预算告警，并提供包含 15 个工具的 MCP 服务。
 
 ## License
 

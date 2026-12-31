@@ -11,6 +11,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from flowtroupe.costs import BudgetAlert, CostCategory, CostEntry, GoalBudget
+from flowtroupe.faults import FaultFinding, detect_faults as _detect_faults
 from flowtroupe.errors import (
     ApprovalRequiredError,
     ApproverNotAllowedError,
@@ -1448,10 +1450,330 @@ class RunLedger:
         goal_id: Optional[str] = None,
         task_id: Optional[str] = None,
         service_name: str = "flowtroupe",
+        include_faults: bool = True,
     ) -> Dict[str, Any]:
         return export_otlp_json(
-            self, goal_id=goal_id, task_id=task_id, service_name=service_name
+            self,
+            goal_id=goal_id,
+            task_id=task_id,
+            service_name=service_name,
+            include_faults=include_faults,
         )
+
+    # ------------------------------------------------------------------
+    # Coordination-Fault Detectors
+    # ------------------------------------------------------------------
+
+    def detect_faults(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        stale_threshold_seconds: int = 3600,
+        approval_wait_threshold_seconds: int = 1800,
+        now: Optional[datetime] = None,
+    ) -> List[FaultFinding]:
+        return _detect_faults(
+            self,
+            goal_id=goal_id,
+            stale_threshold_seconds=stale_threshold_seconds,
+            approval_wait_threshold_seconds=approval_wait_threshold_seconds,
+            now=now,
+        )
+
+    # ------------------------------------------------------------------
+    # Per-Goal Cost / Usage Rollups & Budgets
+    # ------------------------------------------------------------------
+
+    def record_cost(
+        self,
+        *,
+        task_id: str,
+        principal_id: str,
+        cost_usd: float,
+        category: CostCategory | str = CostCategory.LLM_TOKENS,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        source: str = "agent",
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> CostEntry:
+        task = self.get_task(task_id)
+        if task is None:
+            raise NotFoundError(f"Task not found: {task_id}")
+        entry = CostEntry(
+            cost_id=_new_id("cost"),
+            task_id=task.task_id,
+            goal_id=task.goal_id,
+            principal_id=principal_id,
+            category=CostCategory(category),
+            input_tokens=int(input_tokens),
+            output_tokens=int(output_tokens),
+            cost_usd=float(cost_usd),
+            source=source,
+            metadata=metadata or {},
+        )
+        self.storage.conn.execute(
+            """
+            INSERT INTO usage_costs (
+                cost_id, task_id, goal_id, principal_id, category,
+                input_tokens, output_tokens, cost_usd, source, metadata_json, recorded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                entry.cost_id,
+                entry.task_id,
+                entry.goal_id,
+                entry.principal_id,
+                entry.category.value,
+                entry.input_tokens,
+                entry.output_tokens,
+                entry.cost_usd,
+                entry.source,
+                json.dumps(entry.metadata, sort_keys=True, ensure_ascii=False),
+                entry.recorded_at.isoformat(),
+            ),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="cost",
+            entity_id=entry.cost_id,
+            event_type="cost.recorded",
+            task_id=entry.task_id,
+            goal_id=entry.goal_id,
+            payload={
+                "principal_id": entry.principal_id,
+                "category": entry.category.value,
+                "input_tokens": entry.input_tokens,
+                "output_tokens": entry.output_tokens,
+                "cost_usd": entry.cost_usd,
+                "source": entry.source,
+            },
+        )
+        self.storage.conn.commit()
+        return entry
+
+    def list_costs(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+    ) -> List[CostEntry]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if goal_id is not None:
+            clauses.append("goal_id = ?")
+            params.append(goal_id)
+        if task_id is not None:
+            clauses.append("task_id = ?")
+            params.append(task_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self.storage.conn.execute(
+            f"SELECT * FROM usage_costs {where} ORDER BY recorded_at ASC", params
+        ).fetchall()
+        return [
+            CostEntry(
+                cost_id=r["cost_id"],
+                task_id=r["task_id"],
+                goal_id=r["goal_id"],
+                principal_id=r["principal_id"],
+                category=CostCategory(r["category"]),
+                input_tokens=int(r["input_tokens"]),
+                output_tokens=int(r["output_tokens"]),
+                cost_usd=float(r["cost_usd"]),
+                source=r["source"],
+                metadata=json.loads(r["metadata_json"]),
+                recorded_at=_parse_dt(r["recorded_at"]) or utc_now(),
+            )
+            for r in rows
+        ]
+
+    def set_goal_budget(
+        self,
+        *,
+        goal_id: str,
+        max_cost_usd: float,
+        warn_ratio: float = 0.8,
+        max_tokens: Optional[int] = None,
+    ) -> GoalBudget:
+        budget = GoalBudget(
+            goal_id=goal_id,
+            max_cost_usd=float(max_cost_usd),
+            warn_ratio=float(warn_ratio),
+            max_tokens=max_tokens,
+        )
+        self.storage.conn.execute(
+            """
+            INSERT INTO goal_budgets (goal_id, max_cost_usd, warn_ratio, max_tokens, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(goal_id) DO UPDATE SET
+                max_cost_usd=excluded.max_cost_usd,
+                warn_ratio=excluded.warn_ratio,
+                max_tokens=excluded.max_tokens,
+                updated_at=excluded.updated_at
+            """,
+            (
+                budget.goal_id,
+                budget.max_cost_usd,
+                budget.warn_ratio,
+                budget.max_tokens,
+                budget.updated_at.isoformat(),
+            ),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="budget",
+            entity_id=budget.goal_id,
+            event_type="budget.updated",
+            task_id=None,
+            goal_id=budget.goal_id,
+            payload={
+                "max_cost_usd": budget.max_cost_usd,
+                "warn_ratio": budget.warn_ratio,
+                "max_tokens": budget.max_tokens,
+            },
+        )
+        self.storage.conn.commit()
+        return budget
+
+    def get_goal_budget(self, goal_id: str) -> Optional[GoalBudget]:
+        row = self.storage.conn.execute(
+            "SELECT * FROM goal_budgets WHERE goal_id = ?", (goal_id,)
+        ).fetchone()
+        if not row:
+            return None
+        return GoalBudget(
+            goal_id=row["goal_id"],
+            max_cost_usd=float(row["max_cost_usd"]),
+            warn_ratio=float(row["warn_ratio"]),
+            max_tokens=row["max_tokens"],
+            updated_at=_parse_dt(row["updated_at"]) or utc_now(),
+        )
+
+    def get_cost_rollup(self, *, goal_id: Optional[str] = None) -> Dict[str, Any]:
+        """Roll up token/compute/sandbox costs (including BoxRouter executions) by goal and principal."""
+        tasks = self.list_tasks(goal_id=goal_id)
+        task_map = {t.task_id: t for t in tasks}
+        entries = self.list_costs(goal_id=goal_id)
+
+        by_goal: Dict[str, Dict[str, Any]] = {}
+        by_principal: Dict[str, Dict[str, Any]] = {}
+        by_category: Dict[str, float] = {}
+        total_cost = 0.0
+        total_in = 0
+        total_out = 0
+
+        def _add(g_id: str, p_id: str, cat: str, usd: float, in_tok: int, out_tok: int) -> None:
+            nonlocal total_cost, total_in, total_out
+            total_cost += usd
+            total_in += in_tok
+            total_out += out_tok
+            g = by_goal.setdefault(
+                g_id, {"cost_usd": 0.0, "input_tokens": 0, "output_tokens": 0, "sandbox_cost_usd": 0.0}
+            )
+            g["cost_usd"] = round(g["cost_usd"] + usd, 6)
+            g["input_tokens"] += in_tok
+            g["output_tokens"] += out_tok
+            if cat == CostCategory.SANDBOX.value:
+                g["sandbox_cost_usd"] = round(g["sandbox_cost_usd"] + usd, 6)
+
+            p = by_principal.setdefault(
+                p_id, {"cost_usd": 0.0, "input_tokens": 0, "output_tokens": 0}
+            )
+            p["cost_usd"] = round(p["cost_usd"] + usd, 6)
+            p["input_tokens"] += in_tok
+            p["output_tokens"] += out_tok
+
+            by_category[cat] = round(by_category.get(cat, 0.0) + usd, 6)
+
+        for e in entries:
+            _add(e.goal_id, e.principal_id, e.category.value, e.cost_usd, e.input_tokens, e.output_tokens)
+
+        # Include BoxRouter execution costs automatically (prefer measured over estimated)
+        for ex in self.list_executions():
+            task = task_map.get(ex.task_id)
+            if task is None:
+                continue
+            ex_cost = (
+                ex.measured_cost_usd
+                if ex.measured_cost_usd is not None
+                else (ex.estimated_cost_usd or 0.0)
+            )
+            if ex_cost > 0.0:
+                _add(task.goal_id, task.to_principal_id, CostCategory.SANDBOX.value, float(ex_cost), 0, 0)
+
+        # Evaluate budgets
+        alerts: List[Dict[str, Any]] = []
+        budget_goals = [goal_id] if goal_id else sorted(by_goal.keys())
+        for g_id in budget_goals:
+            if not g_id:
+                continue
+            b = self.get_goal_budget(g_id)
+            if b is None:
+                continue
+            stats = by_goal.get(g_id, {"cost_usd": 0.0, "input_tokens": 0, "output_tokens": 0})
+            ratio = stats["cost_usd"] / b.max_cost_usd if b.max_cost_usd > 0 else 0.0
+            if ratio >= 1.0:
+                alerts.append(
+                    BudgetAlert(
+                        goal_id=g_id,
+                        level="exceeded",
+                        metric="cost_usd",
+                        current_value=round(stats["cost_usd"], 6),
+                        limit_value=b.max_cost_usd,
+                        ratio=round(ratio, 4),
+                        message=f"Goal {g_id} exceeded USD budget: ${stats['cost_usd']:.4f} / ${b.max_cost_usd:.4f}",
+                    ).model_dump(mode="json")
+                )
+            elif ratio >= b.warn_ratio:
+                alerts.append(
+                    BudgetAlert(
+                        goal_id=g_id,
+                        level="warning",
+                        metric="cost_usd",
+                        current_value=round(stats["cost_usd"], 6),
+                        limit_value=b.max_cost_usd,
+                        ratio=round(ratio, 4),
+                        message=f"Goal {g_id} reached {ratio*100:.1f}% of USD budget: ${stats['cost_usd']:.4f} / ${b.max_cost_usd:.4f}",
+                    ).model_dump(mode="json")
+                )
+            if b.max_tokens is not None:
+                tot_tok = stats["input_tokens"] + stats["output_tokens"]
+                t_ratio = tot_tok / b.max_tokens
+                if t_ratio >= 1.0:
+                    alerts.append(
+                        BudgetAlert(
+                            goal_id=g_id,
+                            level="exceeded",
+                            metric="tokens",
+                            current_value=float(tot_tok),
+                            limit_value=float(b.max_tokens),
+                            ratio=round(t_ratio, 4),
+                            message=f"Goal {g_id} exceeded token budget: {tot_tok} / {b.max_tokens}",
+                        ).model_dump(mode="json")
+                    )
+                elif t_ratio >= b.warn_ratio:
+                    alerts.append(
+                        BudgetAlert(
+                            goal_id=g_id,
+                            level="warning",
+                            metric="tokens",
+                            current_value=float(tot_tok),
+                            limit_value=float(b.max_tokens),
+                            ratio=round(t_ratio, 4),
+                            message=f"Goal {g_id} reached {t_ratio*100:.1f}% of token budget: {tot_tok} / {b.max_tokens}",
+                        ).model_dump(mode="json")
+                    )
+
+        return {
+            "goal_id": goal_id,
+            "total_cost_usd": round(total_cost, 6),
+            "total_input_tokens": total_in,
+            "total_output_tokens": total_out,
+            "by_goal": by_goal,
+            "by_principal": by_principal,
+            "by_category": by_category,
+            "budget_alerts": alerts,
+        }
+
 
     # ------------------------------------------------------------------
     # Internal row mappers

@@ -389,6 +389,98 @@ TOOLS: List[Dict[str, Any]] = [
             "openWorldHint": False,
         },
     },
+    {
+        "name": "ledger_detect_faults",
+        "description": (
+            "Run coordination-fault detectors over the local run ledger to find duplicate executed side effects, "
+            "duplicate handoff attempts, handoff cycles/loops, mutual-waiting task deadlocks, actions stuck "
+            "awaiting human approval beyond a threshold, conflicting instructions to the same principal within "
+            "a goal, and stale/abandoned active tasks. Use this for operational health checks and alerting; "
+            "use ledger_get_summary for basic status counts. Strictly read-only with no side effects."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "goal_id": {"type": "string", "description": "Optional goal_id filter."},
+                "stale_threshold_seconds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Age in seconds after which an active task without updates is flagged stale (default: 3600).",
+                },
+                "approval_wait_threshold_seconds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Wait time in seconds after which an awaiting_approval action is flagged stuck (default: 1800).",
+                },
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "title": "Detect Multi-Agent Coordination Faults",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "ledger_record_cost",
+        "description": (
+            "Record token, compute, sandbox, or external API usage cost for a specific ledger task and principal "
+            "so spend can be rolled up by business goal. Use this after model or tool calls; BoxRouter execution "
+            "costs imported via ledger_import_boxrouter_execution are already rolled up automatically so do not "
+            "record them twice. Appends a cost entry to the local SQLite ledger."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string", "description": "Existing task_id to attribute the cost to."},
+                "principal_id": {"type": "string", "description": "Agent or principal that incurred the cost."},
+                "cost_usd": {"type": "number", "minimum": 0.0, "description": "Cost in US dollars."},
+                "category": {
+                    "type": "string",
+                    "enum": ["llm_tokens", "compute", "sandbox", "external_api", "other"],
+                    "description": "Cost category (default: llm_tokens).",
+                },
+                "input_tokens": {"type": "integer", "minimum": 0, "description": "Optional input token count."},
+                "output_tokens": {"type": "integer", "minimum": 0, "description": "Optional output token count."},
+                "source": {"type": "string", "description": "Originating model or billing source (default: agent)."},
+                "metadata": {"type": "object", "description": "Optional structured billing metadata."},
+            },
+            "required": ["task_id", "principal_id", "cost_usd"],
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "title": "Record Task Cost and Token Usage",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "ledger_get_cost_rollup",
+        "description": (
+            "Return per-goal, per-principal, and per-category cost and token rollups across recorded task costs "
+            "plus imported BoxRouter sandbox execution costs, together with any goal budget warning or exceeded "
+            "alerts. Use this to track spend by business objective; use ledger_record_cost to log new usage. "
+            "Strictly read-only with no side effects."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "goal_id": {"type": "string", "description": "Optional goal_id filter."},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "title": "Get Per-Goal Cost and Budget Rollup",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
 ]
 
 
@@ -607,6 +699,33 @@ class LedgerMCPServer:
 
         if tool_name == "ledger_get_summary":
             return self.ledger.get_summary(goal_id=args.get("goal_id"))
+
+        if tool_name == "ledger_detect_faults":
+            findings = self.ledger.detect_faults(
+                goal_id=args.get("goal_id"),
+                stale_threshold_seconds=int(args.get("stale_threshold_seconds", 3600)),
+                approval_wait_threshold_seconds=int(args.get("approval_wait_threshold_seconds", 1800)),
+            )
+            return {
+                "count": len(findings),
+                "faults": [f.model_dump(mode="json") for f in findings],
+            }
+
+        if tool_name == "ledger_record_cost":
+            entry = self.ledger.record_cost(
+                task_id=args["task_id"],
+                principal_id=args["principal_id"],
+                cost_usd=float(args["cost_usd"]),
+                category=args.get("category", "llm_tokens"),
+                input_tokens=int(args.get("input_tokens", 0)),
+                output_tokens=int(args.get("output_tokens", 0)),
+                source=args.get("source", "agent"),
+                metadata=args.get("metadata"),
+            )
+            return {"cost": entry.model_dump(mode="json")}
+
+        if tool_name == "ledger_get_cost_rollup":
+            return self.ledger.get_cost_rollup(goal_id=args.get("goal_id"))
 
         raise ValueError(f"Unknown tool: {tool_name}")
 
