@@ -44,6 +44,7 @@ from flowtroupe.models import (
 )
 from flowtroupe.otel import (
     export_otlp_json,
+    push_otlp_http,
     format_traceparent,
     new_span_id,
     new_trace_id,
@@ -1454,6 +1455,32 @@ class RunLedger:
     ) -> Dict[str, Any]:
         return export_otlp_json(
             self,
+            goal_id=goal_id,
+            task_id=task_id,
+            service_name=service_name,
+            include_faults=include_faults,
+        )
+
+    def push_otel(
+        self,
+        endpoint: str,
+        *,
+        headers: Optional[Dict[str, str]] = None,
+        timeout_seconds: float = 10.0,
+        max_retries: int = 3,
+        backoff_seconds: float = 0.5,
+        goal_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+        service_name: str = "flowtroupe",
+        include_faults: bool = True,
+    ) -> Dict[str, Any]:
+        return push_otlp_http(
+            self,
+            endpoint,
+            headers=headers,
+            timeout_seconds=timeout_seconds,
+            max_retries=max_retries,
+            backoff_seconds=backoff_seconds,
             goal_id=goal_id,
             task_id=task_id,
             service_name=service_name,

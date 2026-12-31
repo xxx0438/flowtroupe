@@ -13,7 +13,7 @@ Existing observability tools trace individual model and tool calls well, but lea
 - **Drafts vs. real side effects** have no shared ledger recording what is still a draft, what is awaiting approval, what actually went out, and which human approved it.
 - **Sandbox logs and business outcomes** live outside the agent trace.
 
-## MVP Features (v0.1.0)
+## Features (v0.2.0)
 
 - **Handoff protocol & causal chain**: Tasks carry `goal_id`, `parent_task_id`, and W3C `traceparent` context across MCP, A2A, queue, schedule, or human handoffs.
 - **Idempotent task assignment & duplicate-assignment dedup**: Repeating an active assignment with the same `(goal_id, to_principal_id, idempotency_key)` returns the existing task and logs a deduplicated handoff instead of creating duplicate work.
@@ -23,10 +23,11 @@ Existing observability tools trace individual model and tool calls well, but lea
 - **Minimal YAML/JSON policy**: Configure `gate_mode`, `external_action_types`, `allowed_approvers`, `approval_ttl_seconds`, and `dedup_active_statuses`.
 - **BoxRouter execution record import**: Import BoxRouter `TaskRecord`, `SandboxRecord`, or `AuditEvent` JSON payloads and link sandbox IDs, provider IDs, costs, and `egress_blocked` flags to ledger tasks.
 - **Jev decision & outcome label integration**: Attach Jev `ClassificationResult` decision references (choice + confidence) and import Jev `jev-app-human-review-labels-v1` outcome labels back onto the causal chain.
-- **OpenTelemetry OTLP/JSON export**: Export tasks, handoffs, actions, approvals, executions, and outcomes as standard OTLP/JSON (`ExportTraceServiceRequest`) for Langfuse, Arize Phoenix, or any OTLP collector.
+- **OpenTelemetry OTLP/JSON export & live OTLP/HTTP push**: Export tasks, handoffs, actions, approvals, executions, outcomes, and fault span events as OTLP/JSON (`ExportTraceServiceRequest`), or push live via OTLP/HTTP (`flowtroupe push-otel` / `ledger_push_otel`) with exponential-backoff retries and automatic secret-header redaction.
+- **A2A 1.0 HTTP transport adapter**: Serve AgentCard discovery (`/.well-known/agent-card.json`) and A2A JSON-RPC 2.0 (`tasks/send`, `tasks/get`, `tasks/cancel`) with W3C `traceparent` propagation and `awaiting_approval` -> `input-required` state mapping.
 - **Coordination-fault detectors**: Detect duplicate executed side effects, duplicate handoff attempts, handoff loops/cycles, mutual-waiting task deadlocks, actions stuck awaiting approval, conflicting instructions to the same principal within a goal, and stale/abandoned tasks — surfaced via CLI (`flowtroupe faults`), MCP (`ledger_detect_faults`), and OTel span events (`ledger.fault.*`).
 - **Per-goal cost & usage rollups**: Track LLM token, compute, sandbox (including imported BoxRouter execution costs), and API spend per task, rolled up by `goal_id` and `principal_id` with configurable budget warning/exceeded alerts.
-- **MCP server (15 tools)**: Standard JSON-RPC 2.0 stdio MCP server (`flowtroupe-mcp` / `flowtroupe mcp`) with W3C `params._meta.traceparent` propagation.
+- **MCP server (16 tools)**: Standard JSON-RPC 2.0 stdio MCP server (`flowtroupe-mcp` / `flowtroupe mcp`) with W3C `params._meta.traceparent` propagation.
 
 ## Quick Start
 
@@ -87,7 +88,7 @@ with RunLedger(db_path="./run_ledger.db", policy=policy) as ledger:
 
 ## MCP Server Configuration
 
-FlowTroupe ships a JSON-RPC 2.0 stdio MCP server (`flowtroupe-mcp`) exposing **15 tools**:
+FlowTroupe ships a JSON-RPC 2.0 stdio MCP server (`flowtroupe-mcp`) exposing **16 tools**:
 
 ```json
 {
@@ -102,7 +103,7 @@ FlowTroupe ships a JSON-RPC 2.0 stdio MCP server (`flowtroupe-mcp`) exposing **1
 
 Environment variables: `FLOWTROUPE_DB`, `FLOWTROUPE_POLICY`, `FLOWTROUPE_GATE_MODE`.
 
-### MCP Tool Reference (15 Tools)
+### MCP Tool Reference (16 Tools)
 
 | # | Tool | Read-Only | Idempotent | Purpose |
 |---|---|---|---|---|
@@ -121,8 +122,9 @@ Environment variables: `FLOWTROUPE_DB`, `FLOWTROUPE_POLICY`, `FLOWTROUPE_GATE_MO
 | 13 | `ledger_detect_faults` | Yes | Yes | Detect duplicate side effects, duplicate handoffs, handoff loops, deadlocks, stuck approvals, conflicting instructions, and stale tasks |
 | 14 | `ledger_record_cost` | No | No | Record token/compute/sandbox/API cost for a task and principal |
 | 15 | `ledger_get_cost_rollup` | Yes | Yes | Roll up recorded + BoxRouter sandbox costs by goal, principal, and category with budget alerts |
+| 16 | `ledger_push_otel` | No | Yes | Push OTLP/JSON traces over HTTP POST to a configured OTLP collector with retries and secret redaction (`openWorldHint: true`) |
 
-All 15 tools operate strictly on the local SQLite ledger (`destructiveHint: false`, `openWorldHint: false`).
+Tools 1–15 operate strictly on the local SQLite ledger (`destructiveHint: false`, `openWorldHint: false`); tool 16 (`ledger_push_otel`) pushes traces to a user-configured HTTP collector (`destructiveHint: false`, `openWorldHint: true`).
 
 ## CLI Commands
 
@@ -133,6 +135,8 @@ All 15 tools operate strictly on the local SQLite ledger (`destructiveHint: fals
 - `flowtroupe chain --task-id <id> | --action-id <id>` — Print full causal chain JSON
 - `flowtroupe summary [--goal-id ...]` — Print run-ledger summary report
 - `flowtroupe export-otel [--goal-id ...] [--task-id ...]` — Export OTLP/JSON trace document
+- `flowtroupe push-otel --endpoint <url> [--goal-id ...] [--max-retries 3]` — Push OTLP/JSON traces over HTTP (headers via `FLOWTROUPE_OTLP_HEADERS`, redacted in output)
+- `flowtroupe a2a-serve [--host 127.0.0.1] [--port 8787]` — Start the A2A 1.0 HTTP JSON-RPC transport server
 - `flowtroupe verify` — Verify the append-only SHA-256 event hash chain
 - `flowtroupe faults [--goal-id ...] [--stale-seconds 3600] [--approval-wait-seconds 1800]` — Detect coordination faults
 - `flowtroupe cost-rollup [--goal-id ...]` — Print per-goal and per-principal cost rollups and budget alerts
@@ -146,7 +150,7 @@ All 15 tools operate strictly on the local SQLite ledger (`destructiveHint: fals
 
 - **跨 agent 因果链与交接去重**：携带业务目标、父任务与 W3C `traceparent`，对相同 `(goal_id, to_principal_id, idempotency_key)` 的活跃任务自动去重。
 - **副作用账本与人工审批门禁**：严格区分草稿、待审批、已批准、已执行与已驳回；审批只认人类参与者并绑定内容 SHA-256 哈希，内容修改后原批准自动失效；默认开启拦截模式（`block`），也支持只记录模式（`record_only`）。
-- **生态兼容**：原生支持导入 BoxRouter 沙箱执行记录、挂接 Jev 决策引用与结果标签、导出 OpenTelemetry OTLP/JSON，新增协作故障检测（重复副作用、重复指派、交接循环、互等死锁、审批滞留、冲突指令、过期任务）与按业务目标归集成本/预算告警，并提供包含 15 个工具的 MCP 服务。
+- **生态兼容**：原生支持导入 BoxRouter 沙箱执行记录、挂接 Jev 决策引用与结果标签、导出 OpenTelemetry OTLP/JSON，新增协作故障检测（重复副作用、重复指派、交接循环、互等死锁、审批滞留、冲突指令、过期任务）与按业务目标归集成本/预算告警，支持 A2A 1.0 HTTP 传输适配器与带重试/脱敏的 OTLP/HTTP 实时推送，并提供包含 16 个工具的 MCP 服务。
 
 ## License
 
