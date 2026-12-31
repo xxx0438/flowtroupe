@@ -912,7 +912,7 @@ class SQLiteStorage:
                     "permission_id": payload.get("permission_id"),
                     "metadata_json_sha256": payload.get("metadata_json_sha256"),
                 }
-            elif etype in {"memory.written", "memory.read"}:
+            elif etype in {"memory.written", "memory.read", "memory.rolled_back"}:
                 replayed_memory[eid] = {
                     "memory_key": payload.get("memory_key"),
                     "operation": payload.get("operation"),

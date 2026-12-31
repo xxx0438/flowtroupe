@@ -63,7 +63,7 @@ from flowtroupe.models import (
     normalize_principal_kind,
     utc_now,
 )
-from flowtroupe.siem import export_ocsf_jsonl, replay_incident_timeline
+from flowtroupe.siem import export_ocsf_jsonl, replay_counterfactual, replay_incident_timeline
 from flowtroupe.otel import (
     export_otlp_json,
     format_traceparent,
@@ -2949,7 +2949,7 @@ class RunLedger:
         parent_tainted = False
         if parent_id is None:
             prev = self.storage.conn.execute(
-                "SELECT memory_event_id, tainted FROM memory_events WHERE memory_key = ? AND operation = 'write' ORDER BY rowid DESC LIMIT 1",
+                "SELECT memory_event_id, tainted FROM memory_events WHERE memory_key = ? AND operation IN ('write', 'rollback') ORDER BY rowid DESC LIMIT 1",
                 (clean_key,),
             ).fetchone()
             if prev is not None:
@@ -2957,7 +2957,7 @@ class RunLedger:
                 parent_tainted = bool(prev["tainted"])
         else:
             prev = self.storage.conn.execute(
-                "SELECT tainted FROM memory_events WHERE memory_event_id = ? AND memory_key = ? AND operation = 'write'",
+                "SELECT tainted FROM memory_events WHERE memory_event_id = ? AND memory_key = ? AND operation IN ('write', 'rollback')",
                 (parent_id, clean_key),
             ).fetchone()
             if prev is None:
@@ -3048,12 +3048,12 @@ class RunLedger:
 
         if memory_event_id is not None:
             src = self.storage.conn.execute(
-                "SELECT memory_event_id, content_hash, tainted FROM memory_events WHERE memory_event_id = ? AND memory_key = ? AND operation = 'write'",
+                "SELECT memory_event_id, content_hash, tainted FROM memory_events WHERE memory_event_id = ? AND memory_key = ? AND operation IN ('write', 'rollback')",
                 (memory_event_id, clean_key),
             ).fetchone()
         else:
             src = self.storage.conn.execute(
-                "SELECT memory_event_id, content_hash, tainted FROM memory_events WHERE memory_key = ? AND operation = 'write' ORDER BY rowid DESC LIMIT 1",
+                "SELECT memory_event_id, content_hash, tainted FROM memory_events WHERE memory_key = ? AND operation IN ('write', 'rollback') ORDER BY rowid DESC LIMIT 1",
                 (clean_key,),
             ).fetchone()
         if src is None:
@@ -3152,6 +3152,131 @@ class RunLedger:
             for r in rows
         ]
 
+    @_serialized_write
+    def rollback_memory(
+        self,
+        *,
+        memory_key: str,
+        target_memory_event_id: str,
+        actor: SigningKey,
+        task_id: Optional[str] = None,
+        goal_id: Optional[str] = None,
+        reason: str = "",
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> MemoryEvent:
+        """Roll a shared-memory key back to a prior write, preserving signed lineage and respecting taint."""
+        principal, signer = self._authenticate_actor(actor, verb="roll back shared memory")
+        clean_key = (memory_key or "").strip()
+        if not clean_key:
+            raise ValueError("memory_key must be non-empty")
+
+        target_row = self.storage.conn.execute(
+            "SELECT * FROM memory_events WHERE memory_event_id = ? AND memory_key = ? AND operation = 'write'",
+            (target_memory_event_id, clean_key),
+        ).fetchone()
+        if target_row is None:
+            raise NotFoundError(
+                f"Prior memory write event not found for key {clean_key!r}: {target_memory_event_id}"
+            )
+
+        head_row = self.storage.conn.execute(
+            "SELECT * FROM memory_events WHERE memory_key = ? AND operation IN ('write', 'rollback') ORDER BY rowid DESC LIMIT 1",
+            (clean_key,),
+        ).fetchone()
+        parent_id = head_row["memory_event_id"] if head_row is not None else target_row["memory_event_id"]
+        head_tainted = bool(head_row["tainted"]) if head_row is not None else False
+        target_tainted = bool(target_row["tainted"])
+
+        if principal.kind == PrincipalKind.AGENT:
+            if target_row["principal_id"] != principal.principal_id:
+                raise AuthorizationError(
+                    "Agents may only roll back shared-memory writes they created; a registered human may roll back any key"
+                )
+            perm = None
+            for cand in self.list_permissions(
+                agent_id=principal.principal_id, include_inactive=False, now=utc_now()
+            ):
+                if cand.matches("other", "memory_rollback", clean_key, tainted=(head_tainted or target_tainted)):
+                    perm = cand
+                    break
+            if perm is None:
+                raise ApprovalRequiredError(
+                    f"Agent '{principal.principal_id}' lacks an active permission to roll back memory key '{clean_key}'"
+                )
+
+        if principal.kind == PrincipalKind.HUMAN:
+            is_tainted = target_tainted
+        else:
+            is_tainted = head_tainted or target_tainted
+
+        resolved_goal = goal_id or target_row["goal_id"]
+        if task_id is not None:
+            t = self.get_task(task_id)
+            resolved_goal = t.goal_id
+
+        meta = dict(metadata or {})
+        meta["rolled_back_to_event_id"] = target_memory_event_id
+        if reason:
+            meta["reason"] = reason
+
+        ev = MemoryEvent(
+            memory_event_id=f"mem_{secrets.token_hex(8)}",
+            memory_key=clean_key,
+            operation=MemoryOperation.ROLLBACK,
+            task_id=task_id,
+            goal_id=resolved_goal,
+            principal_id=principal.principal_id,
+            content_hash=target_row["content_hash"],
+            parent_memory_event_id=parent_id,
+            tainted=is_tainted,
+            metadata=meta,
+        )
+        rb_meta_json = json.dumps(ev.metadata, sort_keys=True, ensure_ascii=False)
+        self.storage.conn.execute(
+            """
+            INSERT INTO memory_events (
+                memory_event_id, memory_key, operation, task_id, goal_id,
+                principal_id, content_hash, parent_memory_event_id, tainted,
+                metadata_json, recorded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ev.memory_event_id,
+                ev.memory_key,
+                ev.operation.value,
+                ev.task_id,
+                ev.goal_id,
+                ev.principal_id,
+                ev.content_hash,
+                ev.parent_memory_event_id,
+                1 if ev.tainted else 0,
+                rb_meta_json,
+                ev.recorded_at.isoformat(),
+            ),
+        )
+        self.storage.append_event(
+            event_id=f"evt_{secrets.token_hex(8)}",
+            entity_type="memory",
+            entity_id=ev.memory_event_id,
+            event_type="memory.rolled_back",
+            task_id=ev.task_id,
+            goal_id=ev.goal_id,
+            payload={
+                "memory_key": ev.memory_key,
+                "operation": ev.operation.value,
+                "principal_id": ev.principal_id,
+                "content_hash": ev.content_hash,
+                "parent_memory_event_id": ev.parent_memory_event_id,
+                "rolled_back_to_event_id": target_memory_event_id,
+                "tainted": ev.tainted,
+                "reason": reason,
+                "metadata_json_sha256": sha256_text(rb_meta_json),
+            },
+            signing_key=signer,
+        )
+        self.storage.conn.commit()
+        return ev
+
     def export_siem_ocsf(
         self,
         *,
@@ -3192,6 +3317,35 @@ class RunLedger:
             until=until,
             verify=verify,
             anchor_checkpoint=anchor_checkpoint,
+        )
+
+    def replay_counterfactual(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+        actor_id: Optional[str] = None,
+        since: Optional[str | datetime] = None,
+        until: Optional[str | datetime] = None,
+        deny_action_ids: Optional[List[str]] = None,
+        revoke_permission_ids: Optional[List[str]] = None,
+        grant_overrides: Optional[Dict[str, Dict[str, Any]]] = None,
+        mark_inputs_untrusted: Optional[List[str]] = None,
+        mark_memory_tainted: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Read-only counterfactual replay of recorded gate decisions under hypothetical changes."""
+        return replay_counterfactual(
+            self,
+            goal_id=goal_id,
+            task_id=task_id,
+            actor_id=actor_id,
+            since=since,
+            until=until,
+            deny_action_ids=deny_action_ids,
+            revoke_permission_ids=revoke_permission_ids,
+            grant_overrides=grant_overrides,
+            mark_inputs_untrusted=mark_inputs_untrusted,
+            mark_memory_tainted=mark_memory_tainted,
         )
 
     # ------------------------------------------------------------------

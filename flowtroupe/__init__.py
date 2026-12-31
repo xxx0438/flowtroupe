@@ -53,7 +53,7 @@ from flowtroupe.otel import push_otlp_http, redact_headers, validate_otlp_endpoi
 from flowtroupe.permissions import Permission
 from flowtroupe.policy import Policy
 
-__version__ = "0.3.1"
+__version__ = "0.4.0"
 
 __all__ = [
     "__version__",
@@ -82,6 +82,7 @@ __all__ = [
     "MemoryOperation",
     "export_ocsf_jsonl",
     "replay_incident_timeline",
+    "replay_counterfactual",
     "ExecutionRecord",
     "FaultFinding",
     "FaultKind",

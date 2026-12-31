@@ -326,6 +326,7 @@ class CredentialUse(BaseModel):
 class MemoryOperation(str, Enum):
     WRITE = "write"
     READ = "read"
+    ROLLBACK = "rollback"
 
 
 class MemoryEvent(BaseModel):
