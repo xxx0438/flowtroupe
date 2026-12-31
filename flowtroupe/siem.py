@@ -22,7 +22,50 @@ if TYPE_CHECKING:
     from flowtroupe.models import LedgerEvent
 
 
-from flowtroupe.redaction import redact_string as _redact_string, redact_value as _redact_value
+from flowtroupe.redaction import (
+    hash_text_summary as _hash_text_summary,
+    redact_string as _redact_string,
+    redact_target_host_only as _redact_target_host_only,
+    redact_value as _redact_value,
+)
+
+# Default-deny structural field allowlist for SIEM / timeline / counterfactual exports (MEDIUM-1)
+_STRUCTURAL_ALLOWLIST = frozenset(
+    {
+        "seq", "event_id", "event_type", "entity_type", "entity_id", "occurred_at",
+        "actor_id", "actor_kind", "created_by", "created_by_kind", "executed_by",
+        "principal_id", "agent_id", "approver_id", "approver_kind", "granted_by",
+        "revoked_by", "cleared_by", "from", "to", "key_id", "task_id", "parent_task_id",
+        "goal_id", "action_id", "action_type", "action_label", "handoff_id",
+        "duplicate_of_task_id", "permission_id", "approval_id", "checkpoint_id",
+        "decision_id", "outcome_id", "cost_id", "input_id", "credential_use_id",
+        "credential_ref", "memory_key", "operation", "parent_memory_event_id",
+        "rolled_back_to_event_id", "status", "current_status", "decision", "kind",
+        "new_kind", "channel", "source_type", "gate_decision", "gate_mode",
+        "tainted", "tainted_at_approval", "tainted_at_execution", "taint_source_ids",
+        "require_untainted", "unapproved_execution", "content_hash", "event_hash",
+        "prev_hash", "metadata_json_sha256", "receipt_json_sha256", "expires_at",
+        "revoked_at", "traceparent", "idempotency_key", "amount_usd", "tokens_in",
+        "tokens_out", "model", "provider", "source_id",
+    }
+)
+
+
+def _sanitize_export_payload(
+    payload: Dict[str, Any], *, include_raw: bool = False
+) -> Dict[str, Any]:
+    """Default-deny payload sanitizer (only structural allowlist verbatim; free-text hashed)."""
+    if include_raw:
+        return _redact_value(payload)
+    out: Dict[str, Any] = {}
+    for k, v in payload.items():
+        if k in {"target", "new_target"} and isinstance(v, str):
+            out[k] = _redact_target_host_only(v)
+        elif k in _STRUCTURAL_ALLOWLIST:
+            out[k] = _redact_value(v) if isinstance(v, str) else v
+        else:
+            out[k] = _hash_text_summary(v)
+    return out
 from flowtroupe.taint import compute_action_taint, compute_memory_write_taint
 
 _OCSF_MAPPING: Dict[str, Dict[str, Any]] = {
@@ -272,8 +315,8 @@ def _verify_event_signatures(ledger: RunLedger) -> Dict[int, bool]:
     return verified_by_seq
 
 
-def event_to_ocsf(event: LedgerEvent) -> Dict[str, Any]:
-    """Convert one FlowTroupe LedgerEvent into a redacted OCSF v1.1-style JSON object."""
+def event_to_ocsf(event: LedgerEvent, *, include_raw: bool = False) -> Dict[str, Any]:
+    """Convert one FlowTroupe LedgerEvent into a default-deny OCSF v1.1-style JSON object."""
     spec = _OCSF_MAPPING.get(event.event_type, _DEFAULT_OCSF)
     severity_id = spec["severity_id"]
     if event.event_type == "action.executed" and event.payload.get("unapproved_execution"):
@@ -284,13 +327,21 @@ def event_to_ocsf(event: LedgerEvent) -> Dict[str, Any]:
     ev_dt = event.occurred_at if event.occurred_at.tzinfo else event.occurred_at.replace(tzinfo=timezone.utc)
     time_ms = int(ev_dt.timestamp() * 1000)
 
-    redacted_payload = _redact_value(event.payload)
+    redacted_payload = _sanitize_export_payload(event.payload, include_raw=include_raw)
     observables: List[Dict[str, Any]] = []
     if event.actor_id:
         observables.append({"name": "actor_id", "type": "User Name", "value": event.actor_id})
     if redacted_payload.get("target"):
         observables.append(
-            {"name": "target", "type": "Resource", "value": _redact_string(str(redacted_payload["target"]))}
+            {
+                "name": "target",
+                "type": "Resource",
+                "value": (
+                    _redact_string(str(redacted_payload["target"]))
+                    if include_raw
+                    else _redact_target_host_only(str(redacted_payload["target"]))
+                ),
+            }
         )
     if redacted_payload.get("credential_ref"):
         observables.append(
@@ -355,6 +406,7 @@ def export_ocsf_jsonl(
     actor_id: Optional[str] = None,
     since: Optional[str | datetime] = None,
     until: Optional[str | datetime] = None,
+    include_raw: bool = False,
 ) -> str:
     """Export matching ledger events as redacted OCSF v1.1-style JSON Lines (JSONL)."""
     filtered = _filter_events(
@@ -366,7 +418,7 @@ def export_ocsf_jsonl(
         until=until,
     )
     return "\n".join(
-        json.dumps(event_to_ocsf(e), sort_keys=True, ensure_ascii=False) for e in filtered
+        json.dumps(event_to_ocsf(e, include_raw=include_raw), sort_keys=True, ensure_ascii=False) for e in filtered
     )
 
 
@@ -380,6 +432,7 @@ def replay_incident_timeline(
     until: Optional[str | datetime] = None,
     verify: bool = True,
     anchor_checkpoint: Optional[Checkpoint] = None,
+    include_raw: bool = False,
 ) -> Dict[str, Any]:
     """Reconstruct an ordered incident timeline with causal links and cryptographic signature verification."""
     all_events = ledger.list_events()
@@ -439,7 +492,7 @@ def replay_incident_timeline(
                 "signed": is_sig_valid,
                 "signature_verified": is_sig_valid,
                 "causal_links": causal,
-                "payload": _redact_value(e.payload),
+                "payload": _sanitize_export_payload(e.payload, include_raw=include_raw),
             }
         )
 
@@ -487,6 +540,7 @@ def replay_counterfactual(
     grant_overrides: Optional[Dict[str, Dict[str, Any]]] = None,
     mark_inputs_untrusted: Optional[List[str]] = None,
     mark_memory_tainted: Optional[List[str]] = None,
+    include_raw: bool = False,
 ) -> Dict[str, Any]:
     """Read-only counterfactual replay of recorded gate decisions using the shared taint engine.
 
@@ -508,9 +562,11 @@ def replay_counterfactual(
     perms: Dict[str, Permission] = {}
     tainted_source_ids: set[str] = set()
     task_tainted_sources: Dict[str, List[str]] = {}
+    tainted_principals: Dict[str, List[str]] = {}
     latest_memory_taint: Dict[str, bool] = {}
     actions_meta: Dict[str, Dict[str, Any]] = {}
     valid_approvals: Dict[str, Dict[str, Any]] = {}
+    invalidated_by_taint_actions: set[str] = set()
 
     evaluations: List[Dict[str, Any]] = []
 
@@ -522,8 +578,28 @@ def replay_counterfactual(
             principals[e.entity_id] = str(p.get("kind", "agent"))
         elif et == "principal.kind_changed":
             principals[e.entity_id] = str(p.get("new_kind", principals.get(e.entity_id, "agent")))
+        elif et == "principal.tainted":
+            pid = e.entity_id
+            sid = str(p.get("source_id") or f"principal:{pid}")
+            tainted_principals.setdefault(pid, []).append(sid)
+        elif et == "principal.taint_cleared":
+            tainted_principals.pop(e.entity_id, None)
         elif et == "task.assigned":
             task_parent[e.entity_id] = p.get("parent_task_id")
+            sender_id = str(p.get("from") or e.actor_id or "")
+            sender_is_agent = principals.get(sender_id, "agent") == PrincipalKind.AGENT.value
+            _, h_taint = compute_action_taint(
+                task_id=p.get("parent_task_id"),
+                explicit_source_ids=[],
+                task_parent_map=task_parent,
+                tainted_source_ids=tainted_source_ids,
+                task_tainted_sources=task_tainted_sources,
+                actor_id=sender_id if sender_is_agent else None,
+                tainted_principals=tainted_principals,
+            )
+            if p.get("tainted") or h_taint:
+                srcs = h_taint or list(p.get("taint_source_ids") or [f"handoff:{e.entity_id}"])
+                task_tainted_sources.setdefault(e.entity_id, []).extend(srcs)
         elif et == "permission.granted":
             pid = e.entity_id
             ov = overrides.get(pid, {})
@@ -551,13 +627,30 @@ def replay_counterfactual(
                 tainted_source_ids.add(e.entity_id)
                 if e.task_id:
                     task_tainted_sources.setdefault(e.task_id, []).append(e.entity_id)
+                if e.actor_id and principals.get(e.actor_id, "agent") == PrincipalKind.AGENT.value:
+                    tainted_principals.setdefault(e.actor_id, []).append(e.entity_id)
         elif et in {"memory.written", "memory.rolled_back"}:
             mkey = str(p.get("memory_key", ""))
             head_tainted = latest_memory_taint.get(mkey, False)
             actor_kind = principals.get(e.actor_id or "", "agent")
             is_human = actor_kind == PrincipalKind.HUMAN.value
+            writer_is_agent = actor_kind == PrincipalKind.AGENT.value
+            writer_tainted = writer_is_agent and bool(tainted_principals.get(e.actor_id or ""))
             if et == "memory.rolled_back":
-                base_tainted = bool(p.get("tainted")) if is_human else (bool(p.get("tainted")) or head_tainted)
+                _, rb_src = compute_action_taint(
+                    task_id=e.task_id,
+                    explicit_source_ids=[],
+                    task_parent_map=task_parent,
+                    tainted_source_ids=tainted_source_ids,
+                    task_tainted_sources=task_tainted_sources,
+                    actor_id=e.actor_id if writer_is_agent else None,
+                    tainted_principals=tainted_principals,
+                )
+                base_tainted = (
+                    bool(p.get("tainted"))
+                    if is_human
+                    else (bool(p.get("tainted")) or head_tainted or writer_tainted or bool(rb_src))
+                )
             else:
                 src_ids = list(p.get("taint_source_ids") or [])
                 _, eff_src = compute_action_taint(
@@ -566,6 +659,8 @@ def replay_counterfactual(
                     task_parent_map=task_parent,
                     tainted_source_ids=tainted_source_ids,
                     task_tainted_sources=task_tainted_sources,
+                    actor_id=e.actor_id if writer_is_agent else None,
+                    tainted_principals=tainted_principals,
                 )
                 clear_taint = is_human and (not bool(p.get("tainted")))
                 base_tainted = compute_memory_write_taint(
@@ -574,6 +669,7 @@ def replay_counterfactual(
                     head_tainted=head_tainted,
                     parent_tainted=head_tainted,
                     source_taint_ids=eff_src,
+                    writer_tainted=writer_tainted,
                 )
             is_tainted = base_tainted or (e.entity_id in force_tainted_memory)
             latest_memory_taint[mkey] = is_tainted
@@ -581,6 +677,8 @@ def replay_counterfactual(
                 tainted_source_ids.add(e.entity_id)
                 if e.task_id:
                     task_tainted_sources.setdefault(e.task_id, []).append(e.entity_id)
+                if writer_is_agent and e.actor_id:
+                    tainted_principals.setdefault(e.actor_id, []).append(e.entity_id)
         elif et == "memory.read":
             parent_id = p.get("parent_memory_event_id")
             is_tainted = (
@@ -592,6 +690,8 @@ def replay_counterfactual(
                 tainted_source_ids.add(e.entity_id)
                 if e.task_id:
                     task_tainted_sources.setdefault(e.task_id, []).append(e.entity_id)
+                if e.actor_id and principals.get(e.actor_id, "agent") == PrincipalKind.AGENT.value:
+                    tainted_principals.setdefault(e.actor_id, []).append(e.entity_id)
         elif et == "action.draft_registered":
             src_ids = list(p.get("taint_source_ids") or [])
             actions_meta[e.entity_id] = {
@@ -620,11 +720,27 @@ def replay_counterfactual(
         elif et in {"action.approved", "approval.granted"}:
             aid = e.entity_id if et == "action.approved" else str(p.get("action_id", ""))
             if aid:
+                ameta = actions_meta.get(aid, {})
+                cf_tainted_at_apr, _ = compute_action_taint(
+                    task_id=e.task_id or ameta.get("task_id"),
+                    explicit_source_ids=ameta.get("explicit_source_ids") or [],
+                    task_parent_map=task_parent,
+                    tainted_source_ids=tainted_source_ids,
+                    task_tainted_sources=task_tainted_sources,
+                    actor_id=ameta.get("created_by")
+                    if principals.get(ameta.get("created_by") or "", "agent") == PrincipalKind.AGENT.value
+                    else None,
+                    tainted_principals=tainted_principals,
+                )
                 valid_approvals[aid] = {
                     "approval_id": p.get("approval_id", e.entity_id),
                     "content_hash": str(p.get("content_hash", "")),
                     "expires_at": _parse_iso_filter(p.get("expires_at")) if p.get("expires_at") else None,
+                    "tainted_at_approval": bool(p.get("tainted")) or cf_tainted_at_apr,
                 }
+        elif et == "action.approval_invalidated_by_taint":
+            valid_approvals.pop(e.entity_id, None)
+            invalidated_by_taint_actions.add(e.entity_id)
         elif et in {"action.executed", "action.execution_blocked"}:
             if goal_id is not None and e.goal_id != goal_id:
                 continue
@@ -651,6 +767,8 @@ def replay_counterfactual(
                 task_parent_map=task_parent,
                 tainted_source_ids=tainted_source_ids,
                 task_tainted_sources=task_tainted_sources,
+                actor_id=exec_actor if exec_kind == PrincipalKind.AGENT.value else None,
+                tainted_principals=tainted_principals,
             )
 
             if aid in deny_set:
@@ -692,17 +810,28 @@ def replay_counterfactual(
                     reason = "matched_permission"
                 else:
                     appr = valid_approvals.get(aid)
+                    appr_taint_mismatch = (
+                        appr is not None
+                        and bool(appr.get("tainted_at_approval", False)) != bool(cf_tainted)
+                    )
                     appr_ok = (
                         appr is not None
+                        and not appr_taint_mismatch
                         and appr["content_hash"] == meta.get("content_hash", "")
                         and (appr["expires_at"] is None or ev_dt <= appr["expires_at"])
                     )
                     if appr_ok:
+                        invalidated_by_taint_actions.discard(aid)
                         cf_decision = "allowed"
                         reason = "matched_human_approval"
                     else:
+                        if appr_taint_mismatch:
+                            valid_approvals.pop(aid, None)
+                            invalidated_by_taint_actions.add(aid)
                         cf_decision = "blocked_needs_approval"
-                        if blocked_by_taint:
+                        if appr_taint_mismatch or aid in invalidated_by_taint_actions:
+                            reason = "approval_invalidated_by_taint"
+                        elif blocked_by_taint:
                             reason = "tainted_input_blocked_by_require_untainted"
                         elif any(pid in revoke_set for pid in perms):
                             reason = "permission_revoked_in_counterfactual"

@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS principals (
     public_key TEXT NOT NULL DEFAULT '',
     key_id TEXT NOT NULL DEFAULT '',
     metadata_json TEXT NOT NULL,
+    tainted INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 
@@ -123,6 +124,7 @@ CREATE TABLE IF NOT EXISTS approvals (
     reason TEXT NOT NULL,
     decided_at TEXT NOT NULL,
     expires_at TEXT,
+    tainted_at_approval INTEGER NOT NULL DEFAULT 0,
     invalidated INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_approvals_action ON approvals (action_id);
@@ -813,8 +815,15 @@ class SQLiteStorage:
                         ),
                         "reason": payload.get("reason", ""),
                         "expires_at": payload.get("expires_at"),
+                        "tainted_at_approval": 1 if payload.get("tainted") else 0,
                         "invalidated": 0,
                     }
+            elif etype == "action.approval_invalidated_by_taint":
+                if eid in replayed_actions:
+                    replayed_actions[eid]["status"] = "awaiting_approval"
+                for apr in replayed_approvals.values():
+                    if apr["action_id"] == eid:
+                        apr["invalidated"] = 1
             elif etype == "action.executed":
                 if eid in replayed_actions:
                     replayed_actions[eid]["status"] = "executed"
@@ -1129,12 +1138,13 @@ class SQLiteStorage:
                 "decision": r["decision"],
                 "reason": r["reason"] or "",
                 "expires_at": r["expires_at"],
+                "tainted_at_approval": int(r["tainted_at_approval"]),
                 "invalidated": int(r["invalidated"]),
             }
             for r in self.conn.execute(
                 """
                 SELECT approval_id, action_id, content_hash, approver_id,
-                       approver_kind, decision, reason, expires_at, invalidated
+                       approver_kind, decision, reason, expires_at, tainted_at_approval, invalidated
                 FROM approvals
                 """
             ).fetchall()

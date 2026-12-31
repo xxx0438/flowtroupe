@@ -157,6 +157,7 @@ class Principal(BaseModel):
     public_key: str = ""
     key_id: str = ""
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    tainted: bool = False
     created_at: datetime = Field(default_factory=utc_now)
 
 
@@ -228,6 +229,7 @@ class Approval(BaseModel):
     reason: str = ""
     decided_at: datetime = Field(default_factory=utc_now)
     expires_at: Optional[datetime] = None
+    tainted_at_approval: bool = False
     invalidated: bool = False
 
 

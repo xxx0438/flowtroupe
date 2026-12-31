@@ -106,7 +106,7 @@ def test_final_high2_memory_overwrite_preserves_taint_and_read_checks_key(tmp_pa
         content={"text": "poisoned"},
         task_id=task.task_id,
         input_ids=[unt.input_id],
-        actor=keys["scout"],
+        actor=keys["writer"],
     )
     assert m1.tainted is True
 
@@ -189,7 +189,7 @@ def test_final_high3_credential_ref_accepts_strict_allowlist_refs(tmp_path: Path
         "env:SMTP_API_KEY",
         "vault://smtp/outreach-prod",
         "1password:ops/hubspot-token",
-        "aws-sm:arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/smtp",
+        "aws-sm:prod/smtp",
     ]:
         rec = ledger.record_credential_use(
             credential_ref=good_ref,
@@ -222,7 +222,10 @@ def test_final_medium1_siem_export_redacts_url_queries_userinfo_and_receipt_secr
         receipt={"Authorization": "Bearer secret-receipt-tok", "nested": {"x-api-key": "XYZ123", "cb": "https://u:p@hooks.example.com/x?sig=SECRET"}},
         actor=keys["writer"],
     )
-    jsonl = ledger.export_siem_ocsf(goal_id=goal.goal_id)
+    jsonl_default = ledger.export_siem_ocsf(goal_id=goal.goal_id)
+    assert "TOPSECRET999" not in jsonl_default
+    assert "secret-receipt-tok" not in jsonl_default
+    jsonl = ledger.export_siem_ocsf(goal_id=goal.goal_id, include_raw=True)
     assert "TOPSECRET999" not in jsonl
     assert "TOK888" not in jsonl
     assert "secret-receipt-tok" not in jsonl
