@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -80,6 +81,8 @@ CREATE TABLE IF NOT EXISTS actions (
     content_hash TEXT NOT NULL,
     status TEXT NOT NULL,
     created_by TEXT NOT NULL,
+    created_by_kind TEXT NOT NULL DEFAULT 'agent',
+    action_label TEXT,
     receipt_json TEXT,
     unapproved_execution INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
@@ -97,7 +100,8 @@ CREATE TABLE IF NOT EXISTS approvals (
     decision TEXT NOT NULL,
     reason TEXT NOT NULL,
     decided_at TEXT NOT NULL,
-    expires_at TEXT
+    expires_at TEXT,
+    invalidated INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_approvals_action ON approvals (action_id);
 
@@ -189,6 +193,19 @@ CREATE TABLE IF NOT EXISTS goal_budgets (
     max_tokens INTEGER,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS permissions (
+    permission_id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_pattern TEXT,
+    granted_by TEXT NOT NULL,
+    granted_at TEXT NOT NULL,
+    expires_at TEXT,
+    revoked_at TEXT,
+    revoked_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_permissions_agent ON permissions (agent_id);
 """
 
 
@@ -232,10 +249,37 @@ class SQLiteStorage:
         self.db_path = str(db_path)
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        # timeout: wait up to 30s for another writer instead of failing fast with
+        # "database is locked" when several processes share one ledger file.
+        self.conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
         self.conn.row_factory = sqlite3.Row
+        # Serializes writers that share this connection across threads.
+        self.lock = threading.RLock()
         self.conn.executescript(SCHEMA_SQL)
+        self._migrate()
         self.conn.commit()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after the initial schema to older database files."""
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(approvals)").fetchall()}
+        if "invalidated" not in cols:
+            self.conn.execute(
+                "ALTER TABLE approvals ADD COLUMN invalidated INTEGER NOT NULL DEFAULT 0"
+            )
+        action_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(actions)").fetchall()}
+        if "created_by_kind" not in action_cols:
+            # Legacy rows predate actor-kind recording; 'agent' keeps them gated (fail closed).
+            self.conn.execute(
+                "ALTER TABLE actions ADD COLUMN created_by_kind TEXT NOT NULL DEFAULT 'agent'"
+            )
+        if "action_label" not in action_cols:
+            self.conn.execute("ALTER TABLE actions ADD COLUMN action_label TEXT")
+
+    def begin_write(self) -> None:
+        """Start a write transaction (RESERVED lock) so check-then-insert sequences are atomic
+        across threads and processes. No-op if a transaction is already open."""
+        if not self.conn.in_transaction:
+            self.conn.execute("BEGIN IMMEDIATE")
 
     def close(self) -> None:
         self.conn.close()

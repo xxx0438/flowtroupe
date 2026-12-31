@@ -29,6 +29,7 @@ from flowtroupe.models import (
     Outcome,
     Principal,
     PrincipalKind,
+    normalize_principal_kind,
     Task,
     TaskStatus,
     compute_content_hash,
@@ -37,6 +38,7 @@ from flowtroupe.costs import BudgetAlert, CostCategory, CostEntry, GoalBudget
 from flowtroupe.faults import FaultFinding, FaultKind, FaultSeverity
 from flowtroupe.a2a import A2AClient, A2AHttpAdapter, build_a2a_http_server
 from flowtroupe.otel import push_otlp_http, redact_headers
+from flowtroupe.permissions import Permission
 from flowtroupe.policy import Policy
 
 __version__ = "0.2.0"
@@ -65,9 +67,11 @@ __all__ = [
     "LedgerEvent",
     "NotFoundError",
     "Outcome",
+    "Permission",
     "Policy",
     "Principal",
     "PrincipalKind",
+    "normalize_principal_kind",
     "RunLedger",
     "Task",
     "BudgetAlert",

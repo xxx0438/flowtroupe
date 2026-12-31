@@ -33,7 +33,7 @@ jobs:
         timeout-minutes: 8
         run: |
           timeout --signal=INT --kill-after=30s 300s \
-            python -m pytest -vv -rA --durations=20 -o faulthandler_timeout=60 -o faulthandler_timeout_exit_code=1
+            python -m pytest -vv -rA --durations=20 --cov=flowtroupe --cov-report=term-missing --cov-report=xml -o faulthandler_timeout=60 -o faulthandler_timeout_exit_code=1
       - name: Check CLI and demo
         timeout-minutes: 2
         run: |

@@ -161,7 +161,7 @@ def test_rejection_blocks_execution_and_policy_from_yaml(tmp_path) -> None:
     policy_file = tmp_path / "policy.yaml"
     policy_file.write_text(
         "gate_mode: block\n"
-        "external_action_types: [email]\n"
+
         "allowed_approvers: [human_alex]\n",
         encoding="utf-8",
     )
@@ -180,14 +180,13 @@ def test_rejection_blocks_execution_and_policy_from_yaml(tmp_path) -> None:
         with pytest.raises(ApprovalRequiredError):
             ledger.execute_action(action_id, executed_by="agent_mail")
 
-        # Non-external action type ('comment' not in policy.external_action_types) executes without approval
+        # The gate no longer varies by action type: an agent-created comment is gated too.
         tasks = ledger.list_tasks()
         comment_act = ledger.register_action_draft(
             task_id=tasks[0].task_id,
             action_type="comment",
-            content="Internal note",
+            content="Agent comment",
             created_by="agent_mail",
         )
-        done = ledger.execute_action(comment_act.action_id, executed_by="agent_mail")
-        assert done.status == ActionStatus.EXECUTED
-        assert done.unapproved_execution is False
+        with pytest.raises(ApprovalRequiredError):
+            ledger.execute_action(comment_act.action_id, executed_by="agent_mail")

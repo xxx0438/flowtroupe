@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -37,6 +38,7 @@ from flowtroupe.models import (
     Outcome,
     Principal,
     PrincipalKind,
+    normalize_principal_kind,
     Task,
     TaskStatus,
     compute_content_hash,
@@ -50,12 +52,51 @@ from flowtroupe.otel import (
     new_trace_id,
     parse_traceparent,
 )
+from flowtroupe.permissions import Permission
 from flowtroupe.policy import Policy
 from flowtroupe.storage import SQLiteStorage
 
 
 def _new_id(prefix: str) -> str:
     return f"{prefix}_{secrets.token_hex(8)}"
+
+
+def _coerce_int(val: Any, field: str) -> Optional[int]:
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        raise ValueError(f"{field} must be an integer")
+    try:
+        return int(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field} must be an integer, got {val!r}") from exc
+
+
+def _coerce_float(val: Any, field: str) -> Optional[float]:
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        raise ValueError(f"{field} must be a number")
+    try:
+        out = float(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field} must be a number, got {val!r}") from exc
+    if out != out or out in (float("inf"), float("-inf")):
+        raise ValueError(f"{field} must be a finite number")
+    return out
+
+
+def _parse_import_dt(val: Any, field: str) -> Optional[datetime]:
+    if val is None or val == "":
+        return None
+    if isinstance(val, datetime):
+        return val if val.tzinfo else val.replace(tzinfo=timezone.utc)
+    if not isinstance(val, str):
+        raise ValueError(f"{field} must be an ISO-8601 timestamp string")
+    try:
+        return _parse_dt(val)
+    except ValueError as exc:
+        raise ValueError(f"{field} is not a valid ISO-8601 timestamp: {val!r}") from exc
 
 
 def _parse_dt(val: Optional[str]) -> Optional[datetime]:
@@ -65,6 +106,30 @@ def _parse_dt(val: Optional[str]) -> Optional[datetime]:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt
+
+
+def _serialized_write(fn: Any) -> Any:
+    """Run a mutating ledger method inside one BEGIN IMMEDIATE transaction.
+
+    This makes read-check-then-insert sequences (duplicate-assignment dedup, hash-chain
+    appends, execution gate checks) atomic across threads and processes that share the
+    same SQLite database. On error the transaction is rolled back, unless the method
+    already committed (e.g. the gate records a blocked-execution event before raising).
+    """
+
+    @functools.wraps(fn)
+    def wrapper(self: "RunLedger", *args: Any, **kwargs: Any) -> Any:
+        storage = self.storage
+        with storage.lock:
+            storage.begin_write()
+            try:
+                return fn(self, *args, **kwargs)
+            except BaseException:
+                if storage.conn.in_transaction:
+                    storage.conn.rollback()
+                raise
+
+    return wrapper
 
 
 class RunLedger:
@@ -91,6 +156,7 @@ class RunLedger:
     # Principals & Goals
     # ------------------------------------------------------------------
 
+    @_serialized_write
     def register_principal(
         self,
         *,
@@ -103,7 +169,7 @@ class RunLedger:
         p = Principal(
             principal_id=principal_id,
             name=name,
-            kind=PrincipalKind(kind),
+            kind=normalize_principal_kind(kind),
             platform=platform,
             metadata=metadata or {},
         )
@@ -153,6 +219,7 @@ class RunLedger:
             created_at=_parse_dt(row["created_at"]) or utc_now(),
         )
 
+    @_serialized_write
     def create_goal(
         self,
         *,
@@ -216,6 +283,7 @@ class RunLedger:
     # Tasks & Idempotent Handoffs (with duplicate-assignment dedup)
     # ------------------------------------------------------------------
 
+    @_serialized_write
     def assign_task(
         self,
         *,
@@ -414,6 +482,7 @@ class RunLedger:
             ).fetchall()
         return [self._row_to_task(r) for r in rows]
 
+    @_serialized_write
     def update_task_status(
         self, task_id: str, status: TaskStatus | str, note: str = ""
     ) -> Task:
@@ -468,6 +537,7 @@ class RunLedger:
     # Side-Effect Action Ledger & Human-Only Approval Gate
     # ------------------------------------------------------------------
 
+    @_serialized_write
     def register_action_draft(
         self,
         *,
@@ -477,11 +547,21 @@ class RunLedger:
         created_by: str,
         target: str = "",
         submit_for_approval: bool = False,
+        created_by_kind: Optional[PrincipalKind | str] = None,
+        action_label: Optional[str] = None,
     ) -> Action:
-        """Register an external side-effect action as a draft (or immediately awaiting_approval)."""
+        """Register an external side-effect action as a draft (or immediately awaiting_approval).
+
+        The actor kind is taken from the registered principal created_by. If the principal is
+        not registered, the actor is recorded as unknown and gated like an agent, unless
+        created_by_kind='agent' is supplied. An unregistered principal cannot declare itself
+        human or automation, and a supplied kind that contradicts the registered kind is
+        rejected, so an agent cannot relabel itself to skip the gate.
+        """
         task = self.get_task(task_id)
         if task is None:
             raise NotFoundError(f"Task not found: {task_id}")
+        actor_kind = self._resolve_actor_kind(created_by, created_by_kind)
         atype = ActionType(action_type)
         content_hash = compute_content_hash(content)
         now = utc_now()
@@ -500,6 +580,8 @@ class RunLedger:
             content_hash=content_hash,
             status=status,
             created_by=created_by,
+            created_by_kind=actor_kind,
+            action_label=action_label.strip() if action_label and action_label.strip() else None,
             created_at=now,
             updated_at=now,
         )
@@ -507,9 +589,9 @@ class RunLedger:
             """
             INSERT INTO actions (
                 action_id, task_id, goal_id, action_type, target,
-                content_json, content_hash, status, created_by,
+                content_json, content_hash, status, created_by, created_by_kind, action_label,
                 receipt_json, unapproved_execution, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
             """,
             (
                 action.action_id,
@@ -521,6 +603,8 @@ class RunLedger:
                 action.content_hash,
                 action.status.value,
                 action.created_by,
+                action.created_by_kind,
+                action.action_label,
                 action.created_at.isoformat(),
                 action.updated_at.isoformat(),
             ),
@@ -537,6 +621,8 @@ class RunLedger:
                 "target": action.target,
                 "content_hash": action.content_hash,
                 "created_by": action.created_by,
+                "created_by_kind": action.created_by_kind,
+                "action_label": action.action_label,
                 "status": action.status.value,
             },
         )
@@ -557,6 +643,7 @@ class RunLedger:
         self.storage.conn.commit()
         return action
 
+    @_serialized_write
     def update_action_draft(self, action_id: str, *, content: Any, target: Optional[str] = None) -> Action:
         """Update an action's content. If the content hash changes, any prior approval is invalidated."""
         action = self.get_action(action_id)
@@ -569,7 +656,15 @@ class RunLedger:
         new_target = target if target is not None else action.target
         now = utc_now()
         hash_changed = new_hash != action.content_hash
-        new_status = ActionStatus.DRAFT if hash_changed else action.status
+        target_changed = new_target != action.target
+        # Any change to what the human approved (content or recipient/target) invalidates
+        # every earlier approval for this action, even if the content is later changed back.
+        binding_changed = hash_changed or target_changed
+        new_status = ActionStatus.DRAFT if binding_changed else action.status
+        if binding_changed:
+            self.storage.conn.execute(
+                "UPDATE approvals SET invalidated = 1 WHERE action_id = ?", (action_id,)
+            )
 
         self.storage.conn.execute(
             """
@@ -596,13 +691,16 @@ class RunLedger:
             payload={
                 "old_content_hash": action.content_hash,
                 "new_content_hash": new_hash,
-                "approval_invalidated": hash_changed and action.status == ActionStatus.APPROVED,
+                "old_target": action.target,
+                "new_target": new_target,
+                "approval_invalidated": binding_changed,
                 "status": new_status.value,
             },
         )
         self.storage.conn.commit()
         return self.get_action(action_id)  # type: ignore[return-value]
 
+    @_serialized_write
     def request_approval(self, action_id: str) -> Action:
         """Move a draft action into awaiting_approval."""
         action = self.get_action(action_id)
@@ -635,6 +733,7 @@ class RunLedger:
         self.storage.conn.commit()
         return self.get_action(action_id)  # type: ignore[return-value]
 
+    @_serialized_write
     def record_approval(
         self,
         *,
@@ -745,9 +844,231 @@ class RunLedger:
         updated_action = self.get_action(action.action_id)
         return approval, updated_action  # type: ignore[return-value]
 
+    def _resolve_actor_kind(
+        self, principal_id: str, claimed_kind: Optional[PrincipalKind | str] = None
+    ) -> str:
+        registered = self.get_principal(principal_id) if principal_id else None
+        claimed: Optional[PrincipalKind] = None
+        if claimed_kind is not None:
+            claimed = normalize_principal_kind(claimed_kind)
+        if registered is not None:
+            if claimed is not None and claimed != registered.kind:
+                raise ValueError(
+                    f"created_by_kind {claimed.value!r} contradicts registered kind "
+                    f"{registered.kind.value!r} for principal {principal_id!r}"
+                )
+            return registered.kind.value
+        if claimed is not None and claimed != PrincipalKind.AGENT:
+            # Unregistered principals cannot self-declare a non-agent kind to skip the gate.
+            return "unknown"
+        if claimed == PrincipalKind.AGENT:
+            return PrincipalKind.AGENT.value
+        return "unknown"
+
+    def _execution_actor(self, action: Action, executed_by: str) -> Tuple[str, str]:
+        """Return (actor_id, actor_kind): the executor if given, otherwise the creator."""
+        if executed_by:
+            return executed_by, self._execution_actor_kind(action, executed_by)
+        return action.created_by, action.created_by_kind
+
+    def _find_matching_permission(
+        self, agent_id: str, action: Action, now: datetime
+    ) -> Optional[Permission]:
+        for perm in self.list_permissions(agent_id=agent_id, include_inactive=False, now=now):
+            if perm.matches(action.action_type.value, action.action_label, action.target):
+                return perm
+        return None
+
+    def _require_registered_human(
+        self, principal_id: str, claimed_kind: PrincipalKind | str, verb: str
+    ) -> None:
+        kind = normalize_principal_kind(claimed_kind)
+        if kind != PrincipalKind.HUMAN:
+            raise HumanApprovalOnlyError(
+                f"Only a human principal may {verb} permissions, got kind={kind.value!r}"
+            )
+        registered = self.get_principal(principal_id)
+        if registered is None:
+            raise HumanApprovalOnlyError(
+                f"Principal {principal_id!r} is not registered as human; "
+                f"only a registered human may {verb} permissions"
+            )
+        if registered.kind != PrincipalKind.HUMAN:
+            raise HumanApprovalOnlyError(
+                f"Principal {principal_id!r} is registered as {registered.kind.value!r}; "
+                f"only a human may {verb} permissions"
+            )
+
+    @_serialized_write
+    def grant_permission(
+        self,
+        *,
+        agent_id: str,
+        action: str,
+        granted_by: str,
+        granted_by_kind: PrincipalKind | str = PrincipalKind.HUMAN,
+        target_pattern: Optional[str] = None,
+        expires_in_seconds: Optional[int] = None,
+    ) -> Permission:
+        """Grant an agent a permission. Only a registered human principal may grant."""
+        self._require_registered_human(granted_by, granted_by_kind, "grant")
+        if not agent_id or not str(agent_id).strip():
+            raise ValueError("agent_id must be a non-empty string")
+        if not action or not str(action).strip():
+            raise ValueError("permission action must be a non-empty string")
+        agent = self.get_principal(agent_id)
+        if agent is not None and agent.kind != PrincipalKind.AGENT:
+            raise ValueError(
+                f"Permissions are granted to agents; {agent_id!r} is registered as {agent.kind.value!r}"
+            )
+        if expires_in_seconds is not None and int(expires_in_seconds) < 1:
+            raise ValueError("expires_in_seconds must be >= 1")
+        now = utc_now()
+        pattern = target_pattern.strip() if target_pattern and target_pattern.strip() else None
+        perm = Permission(
+            permission_id=_new_id("perm"),
+            agent_id=agent_id,
+            action=action.strip(),
+            target_pattern=pattern,
+            granted_by=granted_by,
+            granted_at=now,
+            expires_at=(
+                now + timedelta(seconds=int(expires_in_seconds)) if expires_in_seconds else None
+            ),
+        )
+        self.storage.conn.execute(
+            """
+            INSERT INTO permissions (
+                permission_id, agent_id, action, target_pattern, granted_by,
+                granted_at, expires_at, revoked_at, revoked_by
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+            """,
+            (
+                perm.permission_id,
+                perm.agent_id,
+                perm.action,
+                perm.target_pattern,
+                perm.granted_by,
+                perm.granted_at.isoformat(),
+                perm.expires_at.isoformat() if perm.expires_at else None,
+            ),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="permission",
+            entity_id=perm.permission_id,
+            event_type="permission.granted",
+            task_id=None,
+            goal_id=None,
+            payload={
+                "agent_id": perm.agent_id,
+                "action": perm.action,
+                "target_pattern": perm.target_pattern,
+                "granted_by": {"id": granted_by, "kind": "human"},
+                "expires_at": perm.expires_at.isoformat() if perm.expires_at else None,
+            },
+        )
+        self.storage.conn.commit()
+        return perm
+
+    @_serialized_write
+    def revoke_permission(
+        self,
+        permission_id: str,
+        *,
+        revoked_by: str,
+        revoked_by_kind: PrincipalKind | str = PrincipalKind.HUMAN,
+    ) -> Permission:
+        """Revoke a previously granted permission. Only a registered human may revoke."""
+        self._require_registered_human(revoked_by, revoked_by_kind, "revoke")
+        perm = self.get_permission(permission_id)
+        if perm is None:
+            raise NotFoundError(f"Permission not found: {permission_id}")
+        if perm.revoked_at is not None:
+            return perm
+        now = utc_now()
+        self.storage.conn.execute(
+            "UPDATE permissions SET revoked_at = ?, revoked_by = ? WHERE permission_id = ?",
+            (now.isoformat(), revoked_by, permission_id),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="permission",
+            entity_id=permission_id,
+            event_type="permission.revoked",
+            task_id=None,
+            goal_id=None,
+            payload={
+                "agent_id": perm.agent_id,
+                "action": perm.action,
+                "revoked_by": {"id": revoked_by, "kind": "human"},
+            },
+        )
+        self.storage.conn.commit()
+        return self.get_permission(permission_id)  # type: ignore[return-value]
+
+    def get_permission(self, permission_id: str) -> Optional[Permission]:
+        row = self.storage.conn.execute(
+            "SELECT * FROM permissions WHERE permission_id = ?", (permission_id,)
+        ).fetchone()
+        return self._row_to_permission(row) if row else None
+
+    def list_permissions(
+        self,
+        *,
+        agent_id: Optional[str] = None,
+        include_inactive: bool = True,
+        now: Optional[datetime] = None,
+    ) -> List[Permission]:
+        if agent_id is not None:
+            rows = self.storage.conn.execute(
+                "SELECT * FROM permissions WHERE agent_id = ? ORDER BY granted_at ASC",
+                (agent_id,),
+            ).fetchall()
+        else:
+            rows = self.storage.conn.execute(
+                "SELECT * FROM permissions ORDER BY granted_at ASC"
+            ).fetchall()
+        perms = [self._row_to_permission(r) for r in rows]
+        if include_inactive:
+            return perms
+        ref = now or utc_now()
+        return [p for p in perms if p.is_active(ref)]
+
+    @staticmethod
+    def _row_to_permission(r: Any) -> Permission:
+        return Permission(
+            permission_id=r["permission_id"],
+            agent_id=r["agent_id"],
+            action=r["action"],
+            target_pattern=r["target_pattern"],
+            granted_by=r["granted_by"],
+            granted_at=_parse_dt(r["granted_at"]) or utc_now(),
+            expires_at=_parse_dt(r["expires_at"]),
+            revoked_at=_parse_dt(r["revoked_at"]),
+            revoked_by=r["revoked_by"],
+        )
+
+    def _execution_actor_kind(self, action: Action, executed_by: str) -> str:
+        """Actor whose kind decides gating: the executor if given, otherwise the creator.
+
+        If an agent triggered a CI/automation run, the automation is the actor and is not
+        blocked; the upstream agent remains visible through the task causal chain.
+        """
+        if executed_by:
+            registered = self.get_principal(executed_by)
+            if registered is not None:
+                return registered.kind.value
+            if executed_by == action.created_by:
+                return action.created_by_kind
+            return "unknown"
+        return action.created_by_kind
+
     def _find_valid_approval(self, action: Action, now: datetime) -> Optional[Approval]:
         approvals = self.list_approvals(action_id=action.action_id)
         for ap in reversed(approvals):
+            if ap.invalidated:
+                continue
             if ap.content_hash != action.content_hash:
                 continue
             if ap.approver_kind != PrincipalKind.HUMAN:
@@ -760,6 +1081,7 @@ class RunLedger:
                 return ap
         return None
 
+    @_serialized_write
     def execute_action(
         self,
         action_id: str,
@@ -780,9 +1102,20 @@ class RunLedger:
             raise InvalidStateTransitionError("Action has already been executed")
 
         now = utc_now()
-        needs_approval = self.policy.requires_approval(action.action_type)
+        actor_id, actor_kind = self._execution_actor(action, executed_by)
+        agent_actor = self.policy.requires_approval(actor_kind)
+        permission = self._find_matching_permission(actor_id, action, now) if agent_actor else None
+        needs_approval = agent_actor and permission is None
         valid_approval = self._find_valid_approval(action, now) if needs_approval else None
         unapproved = needs_approval and valid_approval is None
+        if not agent_actor:
+            gate_decision = "not_gated_non_agent_actor"
+        elif permission is not None:
+            gate_decision = "allowed_by_permission"
+        elif valid_approval is not None:
+            gate_decision = "allowed_by_human_approval"
+        else:
+            gate_decision = "outside_permissions"
 
         if unapproved and self.policy.gate_mode == GateMode.BLOCK:
             self.storage.append_event(
@@ -797,6 +1130,11 @@ class RunLedger:
                     "content_hash": action.content_hash,
                     "current_status": action.status.value,
                     "executed_by": executed_by,
+                    "actor_id": actor_id,
+                    "actor_kind": actor_kind,
+                    "action_label": action.action_label,
+                    "target": action.target,
+                    "gate_decision": gate_decision,
                     "gate_mode": self.policy.gate_mode.value,
                 },
             )
@@ -835,6 +1173,11 @@ class RunLedger:
                 "approval_id": valid_approval.approval_id if valid_approval else None,
                 "approver_id": valid_approval.approver_id if valid_approval else None,
                 "unapproved_execution": unapproved,
+                "actor_id": actor_id,
+                "actor_kind": actor_kind,
+                "created_by_kind": action.created_by_kind,
+                "permission_id": permission.permission_id if permission else None,
+                "gate_decision": gate_decision,
                 "gate_mode": self.policy.gate_mode.value,
                 "receipt": receipt_payload,
             },
@@ -898,6 +1241,7 @@ class RunLedger:
                 reason=r["reason"],
                 decided_at=_parse_dt(r["decided_at"]) or utc_now(),
                 expires_at=_parse_dt(r["expires_at"]),
+                invalidated=bool(r["invalidated"]),
             )
             for r in rows
         ]
@@ -906,6 +1250,7 @@ class RunLedger:
     # Jev Decision References
     # ------------------------------------------------------------------
 
+    @_serialized_write
     def attach_decision_ref(
         self,
         *,
@@ -970,11 +1315,20 @@ class RunLedger:
         self, *, task_id: str, classification: Dict[str, Any]
     ) -> DecisionRef:
         """Import a Jev ClassificationResult dict and attach it as a DecisionRef."""
+        if not isinstance(classification, dict):
+            raise ValueError("Jev classification must be a JSON object")
         intent = str(classification.get("inquiry_intent", "unknown"))
         worth = classification.get("worth_follow_up")
         choice = f"{intent}:follow_up={worth}" if worth is not None else intent
-        confidence = float(classification.get("overall_confidence", 0.0))
-        reasons = [str(r) for r in classification.get("reason_codes", [])]
+        confidence = _coerce_float(classification.get("overall_confidence", 0.0), "overall_confidence")
+        if confidence is None or not (0.0 <= confidence <= 1.0):
+            raise ValueError("Jev overall_confidence must be between 0.0 and 1.0")
+        reason_codes = classification.get("reason_codes", [])
+        if reason_codes is None:
+            reason_codes = []
+        if not isinstance(reason_codes, list):
+            raise ValueError("Jev reason_codes must be a list")
+        reasons = [str(r) for r in reason_codes]
         model_version = str(classification.get("model_version", ""))
         engine_name = str(classification.get("engine_name", "jev"))
         return self.attach_decision_ref(
@@ -1016,6 +1370,7 @@ class RunLedger:
     # BoxRouter Execution Record Import
     # ------------------------------------------------------------------
 
+    @_serialized_write
     def import_boxrouter_execution(
         self, *, task_id: str, record: Dict[str, Any]
     ) -> ExecutionRecord:
@@ -1023,6 +1378,12 @@ class RunLedger:
         task = self.get_task(task_id)
         if task is None:
             raise NotFoundError(f"Task not found: {task_id}")
+        if not isinstance(record, dict):
+            raise ValueError("BoxRouter record must be a JSON object")
+        if record.get("route_decision") is not None and not isinstance(record.get("route_decision"), dict):
+            raise ValueError("BoxRouter record.route_decision must be an object")
+        if record.get("metadata") is not None and not isinstance(record.get("metadata"), dict):
+            raise ValueError("BoxRouter record.metadata must be an object")
 
         provider_id = str(
             record.get("provider_id")
@@ -1051,8 +1412,12 @@ class RunLedger:
         if meas_cost is None:
             meas_cost = record.get("actual_cost_usd")
 
-        started_at = _parse_dt(record.get("started_at") or record.get("created_at") or record.get("timestamp"))
-        finished_at = _parse_dt(record.get("finished_at") or record.get("terminated_at") or record.get("updated_at"))
+        started_at = _parse_import_dt(
+            record.get("started_at") or record.get("created_at") or record.get("timestamp"), "started_at"
+        )
+        finished_at = _parse_import_dt(
+            record.get("finished_at") or record.get("terminated_at") or record.get("updated_at"), "finished_at"
+        )
 
         ex = ExecutionRecord(
             execution_id=_new_id("exec"),
@@ -1064,9 +1429,9 @@ class RunLedger:
             network_policy_version=network_policy_version,
             egress_blocked=egress_blocked,
             status=status,
-            exit_code=int(exit_code) if exit_code is not None else None,
-            estimated_cost_usd=float(est_cost) if est_cost is not None else None,
-            measured_cost_usd=float(meas_cost) if meas_cost is not None else None,
+            exit_code=_coerce_int(exit_code, "exit_code"),
+            estimated_cost_usd=_coerce_float(est_cost, "estimated_cost_usd"),
+            measured_cost_usd=_coerce_float(meas_cost, "measured_cost_usd"),
             started_at=started_at,
             finished_at=finished_at,
             raw_record=record,
@@ -1154,6 +1519,7 @@ class RunLedger:
     # Outcome Labels (including Jev-compatible label feedback)
     # ------------------------------------------------------------------
 
+    @_serialized_write
     def record_outcome(
         self,
         *,
@@ -1174,6 +1540,10 @@ class RunLedger:
             action = self.get_action(action_id)
             if action is None:
                 raise NotFoundError(f"Action not found: {action_id}")
+            if task_id is not None and task_id != action.task_id:
+                raise ValueError(
+                    f"task_id {task_id!r} does not match action {action_id!r} task {action.task_id!r}"
+                )
             resolved_task_id = resolved_task_id or action.task_id
             goal_id = action.goal_id
         elif resolved_task_id is not None:
@@ -1239,11 +1609,17 @@ class RunLedger:
         consented: bool = False,
     ) -> List[Outcome]:
         """Import a Jev 'jev-app-human-review-labels-v1' export payload as Outcome records."""
+        if not isinstance(export_payload, dict):
+            raise ValueError("Jev labels export must be a JSON object")
         records = export_payload.get("records", [])
+        if records is None:
+            records = []
+        if not isinstance(records, list) or not all(isinstance(r, dict) for r in records):
+            raise ValueError("Jev labels export.records must be a list of objects")
         source = str(export_payload.get("label_source", "jev_human_review"))
         outcomes: List[Outcome] = []
         for rec in records:
-            reviewed_at = _parse_dt(rec.get("reviewed_at"))
+            reviewed_at = _parse_import_dt(rec.get("reviewed_at"), "reviewed_at")
             outcomes.append(
                 self.record_outcome(
                     outcome_type=str(rec.get("last_action") or "human_review"),
@@ -1511,6 +1887,7 @@ class RunLedger:
     # Per-Goal Cost / Usage Rollups & Budgets
     # ------------------------------------------------------------------
 
+    @_serialized_write
     def record_cost(
         self,
         *,
@@ -1613,6 +1990,7 @@ class RunLedger:
             for r in rows
         ]
 
+    @_serialized_write
     def set_goal_budget(
         self,
         *,
@@ -1834,6 +2212,8 @@ class RunLedger:
             content_hash=r["content_hash"],
             status=ActionStatus(r["status"]),
             created_by=r["created_by"],
+            created_by_kind=r["created_by_kind"] if "created_by_kind" in r.keys() else "agent",
+            action_label=r["action_label"] if "action_label" in r.keys() else None,
             receipt=json.loads(r["receipt_json"]) if r["receipt_json"] else None,
             unapproved_execution=bool(r["unapproved_execution"]),
             created_at=_parse_dt(r["created_at"]) or utc_now(),

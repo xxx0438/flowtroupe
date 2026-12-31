@@ -299,3 +299,60 @@ def a2a_serve_cmd(ctx: click.Context, host: str, port: int) -> None:
             srv.serve_forever()
         except KeyboardInterrupt:
             srv.shutdown()
+
+
+@main.command("grant-permission")
+@click.argument("agent_id")
+@click.option("--action", "action_name", required=True, help="Action name, e.g. send_email, post_x, git_push, or an action_type.")
+@click.option("--granted-by", required=True, help="Registered human principal granting the permission.")
+@click.option("--target-pattern", default=None, help="Optional target, bare domain, or glob.")
+@click.option("--expires-in", "expires_in_seconds", default=None, type=int, help="Optional lifetime in seconds.")
+@click.pass_context
+def grant_permission_cmd(
+    ctx: click.Context,
+    agent_id: str,
+    action_name: str,
+    granted_by: str,
+    target_pattern: Optional[str],
+    expires_in_seconds: Optional[int],
+) -> None:
+    """Grant an agent a permission. Only a registered human may grant."""
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        try:
+            perm = ledger.grant_permission(
+                agent_id=agent_id,
+                action=action_name,
+                granted_by=granted_by,
+                target_pattern=target_pattern,
+                expires_in_seconds=expires_in_seconds,
+            )
+        except Exception as exc:
+            click.echo(json.dumps({"error": str(exc)}, ensure_ascii=False))
+            sys.exit(1)
+        click.echo(json.dumps(perm.model_dump(mode="json"), indent=2, ensure_ascii=False))
+
+
+@main.command("revoke-permission")
+@click.argument("permission_id")
+@click.option("--revoked-by", required=True, help="Registered human principal revoking the permission.")
+@click.pass_context
+def revoke_permission_cmd(ctx: click.Context, permission_id: str, revoked_by: str) -> None:
+    """Revoke an agent permission. Only a registered human may revoke."""
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        try:
+            perm = ledger.revoke_permission(permission_id, revoked_by=revoked_by)
+        except Exception as exc:
+            click.echo(json.dumps({"error": str(exc)}, ensure_ascii=False))
+            sys.exit(1)
+        click.echo(json.dumps(perm.model_dump(mode="json"), indent=2, ensure_ascii=False))
+
+
+@main.command("permissions")
+@click.option("--agent-id", default=None)
+@click.option("--active-only", is_flag=True, default=False, help="Hide revoked and expired permissions.")
+@click.pass_context
+def permissions_cmd(ctx: click.Context, agent_id: Optional[str], active_only: bool) -> None:
+    """List human-granted agent permissions."""
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        perms = ledger.list_permissions(agent_id=agent_id, include_inactive=not active_only)
+        click.echo(json.dumps([p.model_dump(mode="json") for p in perms], indent=2, ensure_ascii=False))
