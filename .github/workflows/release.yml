@@ -1,0 +1,114 @@
+# Release workflow for FlowTroupe.
+#
+# Trigger: pushing a tag named v* (for example v0.4.2). Nothing here runs on
+# branch pushes or pull requests, so merging this file publishes nothing.
+#
+# PyPI upload uses Trusted Publishing (OIDC): no API token or secret is stored
+# in GitHub. Before the first tag is pushed, a PyPI owner must add a trusted
+# publisher for the "flowtroupe" project (or a pending publisher, if the
+# project does not exist on PyPI yet):
+#   Owner: xxx0438   Repository: flowtroupe
+#   Workflow: release.yml   Environment: pypi
+#
+# This workflow does not publish to the MCP Registry or any directory.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build sdist and wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check tag matches package version
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          version="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          echo "tag=${tag} pyproject version=${version}"
+          if [ "${tag}" != "v${version}" ]; then
+            echo "::error::Tag ${tag} does not match pyproject.toml version ${version}"
+            exit 1
+          fi
+      - name: Run tests
+        run: |
+          python -m pip install --upgrade pip
+          pip install '.[dev]'
+          python -m pytest -W error --cov=flowtroupe --cov-report=term-missing
+      - name: Build distributions
+        run: |
+          pip install build twine
+          python -m build
+          python -m twine check --strict dist/*
+      - name: Prepare release notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python scripts/release_notes.py "${TAG#v}" --tag "${TAG}" --out release-notes.md
+          cat release-notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
+  publish-pypi:
+    name: Publish to PyPI (Trusted Publishing)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/flowtroupe/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+
+  github-release:
+    name: Create GitHub release
+    needs: [build, publish-pypi]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: notes/
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: FlowTroupe ${{ github.ref_name }}
+          body_path: notes/release-notes.md
+          files: dist/*
+          fail_on_unmatched_files: true
+          prerelease: ${{ contains(github.ref_name, 'dev') || contains(github.ref_name, 'alpha') || contains(github.ref_name, 'beta') || contains(github.ref_name, 'rc') }}

@@ -4,10 +4,10 @@
 """Minimal stdio MCP servers (JSON-RPC 2.0) for FlowTroupe.
 
 Surface separation:
-- LedgerMCPServer (flowtroupe-mcp): 16 agent-facing tools bound to an authenticated
+- LedgerMCPServer (flowtroupe-mcp): 23 agent-facing tools bound to an authenticated
   principal's Ed25519 SigningKey. Contains NO human-only admin/approval/grant tools,
   and never accepts caller-asserted identity fields or arbitrary OTLP push URLs.
-- AdminMCPServer (flowtroupe-admin-mcp): 9 human/admin-only tools bound to a
+- AdminMCPServer (flowtroupe-admin-mcp): 11 human/admin-only tools bound to a
   registered human principal's Ed25519 SigningKey for principal registration,
   permission grants/revocations, approvals, signed checkpoints, and verification.
 """
@@ -56,8 +56,7 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
                 "channel": {
                     "type": "string",
                     "enum": ["mcp", "a2a", "queue", "schedule", "human", "direct"],
-                    "default": "mcp",
-                },
+                    "default": "mcp", "description": "Transport used for the handoff."},
                 "traceparent": {
                     "type": "string",
                     "description": "Optional W3C traceparent header.",
@@ -83,7 +82,7 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task_id": {"type": "string"},
+                "task_id": {"type": "string", "description": "Task this external side effect belongs to."},
                 "action_type": {
                     "type": "string",
                     "enum": [
@@ -95,11 +94,10 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
                         "webhook",
                         "api_write",
                         "other",
-                    ],
-                },
-                "target": {"type": "string", "default": ""},
+                    ], "description": "Real action type. Permissions match this value; action_label cannot replace it."},
+                "target": {"type": "string", "default": "", "description": "Destination of the side effect, such as an email address, URL, or resource ID."},
                 "content": {"description": "Action payload (string or JSON object)."},
-                "submit_for_approval": {"type": "boolean", "default": False},
+                "submit_for_approval": {"type": "boolean", "default": False, "description": "If true, place the draft directly in awaiting_approval."},
                 "action_label": {
                     "type": "string",
                     "description": (
@@ -131,7 +129,7 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"action_id": {"type": "string"}},
+            "properties": {"action_id": {"type": "string", "description": "Draft action to move into awaiting_approval."}},
             "required": ["action_id"],
         },
         "annotations": {
@@ -153,7 +151,7 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action_id": {"type": "string"},
+                "action_id": {"type": "string", "description": "Action to gate-check and record as executed."},
                 "receipt": {
                     "type": "object",
                     "description": "External execution receipt (message ID, URL, HTTP status).",
@@ -179,7 +177,7 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "description": "List all actions currently in awaiting_approval status, optionally filtered by goal_id.",
         "inputSchema": {
             "type": "object",
-            "properties": {"goal_id": {"type": "string"}},
+            "properties": {"goal_id": {"type": "string", "description": "Optional goal filter."}},
         },
         "annotations": {
             "readOnlyHint": True,
@@ -198,8 +196,8 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task_id": {"type": "string"},
-                "action_id": {"type": "string"},
+                "task_id": {"type": "string", "description": "Task whose causal chain should be reconstructed. Provide task_id or action_id."},
+                "action_id": {"type": "string", "description": "Action whose causal chain should be reconstructed. Provide task_id or action_id."},
             },
         },
         "annotations": {
@@ -219,12 +217,12 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task_id": {"type": "string"},
-                "choice": {"type": "string"},
-                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-                "source": {"type": "string", "default": "jev"},
-                "alternatives_summary": {"type": "array", "items": {"type": "string"}},
-                "model_version": {"type": "string", "default": ""},
+                "task_id": {"type": "string", "description": "Task to attach the decision reference to."},
+                "choice": {"type": "string", "description": "Selected option or decision label."},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1, "description": "Confidence score between 0 and 1."},
+                "source": {"type": "string", "default": "jev", "description": "Decision source label. Defaults to jev."},
+                "alternatives_summary": {"type": "array", "items": {"type": "string"}, "description": "Short summaries of alternatives that were not selected."},
+                "model_version": {"type": "string", "default": "", "description": "Model or classifier version that produced the decision."},
                 "jev_classification": {
                     "type": "object",
                     "description": "Optional raw Jev classification dict; when given, choice/confidence are extracted automatically.",
@@ -249,7 +247,7 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task_id": {"type": "string"},
+                "task_id": {"type": "string", "description": "Task to link the BoxRouter execution record to."},
                 "record": {"type": "object", "description": "Raw BoxRouter execution record JSON."},
             },
             "required": ["task_id", "record"],
@@ -271,12 +269,12 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "outcome_type": {"type": "string"},
-                "action_id": {"type": "string"},
-                "task_id": {"type": "string"},
-                "source": {"type": "string", "default": "human"},
-                "labels": {"type": "object"},
-                "consented": {"type": "boolean", "default": False},
+                "outcome_type": {"type": "string", "description": "Outcome kind, such as reply, approval, bounce, or label export."},
+                "action_id": {"type": "string", "description": "Action this outcome belongs to."},
+                "task_id": {"type": "string", "description": "Task this outcome belongs to."},
+                "source": {"type": "string", "default": "human", "description": "Who reported the outcome. Defaults to human."},
+                "labels": {"type": "object", "description": "Optional structured outcome labels."},
+                "consented": {"type": "boolean", "default": False, "description": "Whether the outcome data was provided with consent. Defaults to false."},
                 "jev_labels_export": {
                     "type": "object",
                     "description": "Optional Jev export_labels JSON payload.",
@@ -297,9 +295,9 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "goal_id": {"type": "string"},
-                "task_id": {"type": "string"},
-                "service_name": {"type": "string", "default": "flowtroupe"},
+                "goal_id": {"type": "string", "description": "Optional goal filter."},
+                "task_id": {"type": "string", "description": "Optional task filter."},
+                "service_name": {"type": "string", "default": "flowtroupe", "description": "OpenTelemetry service.name. Defaults to flowtroupe."},
             },
         },
         "annotations": {
@@ -315,7 +313,7 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "description": "Return counts of tasks, handoffs, deduplicated assignments, actions by status, and ledger verification status.",
         "inputSchema": {
             "type": "object",
-            "properties": {"goal_id": {"type": "string"}},
+            "properties": {"goal_id": {"type": "string", "description": "Optional goal filter."}},
         },
         "annotations": {
             "readOnlyHint": True,
@@ -335,13 +333,12 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "goal_id": {"type": "string"},
-                "stale_threshold_seconds": {"type": "integer", "minimum": 1, "default": 3600},
+                "goal_id": {"type": "string", "description": "Optional goal filter."},
+                "stale_threshold_seconds": {"type": "integer", "minimum": 1, "default": 3600, "description": "Age in seconds after which an active task is stale. Defaults to 3600."},
                 "approval_wait_threshold_seconds": {
                     "type": "integer",
                     "minimum": 1,
-                    "default": 1800,
-                },
+                    "default": 1800, "description": "Wait in seconds after which an approval is stalled. Defaults to 1800."},
             },
         },
         "annotations": {
@@ -358,17 +355,16 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task_id": {"type": "string"},
-                "cost_usd": {"type": "number", "minimum": 0},
+                "task_id": {"type": "string", "description": "Task the cost belongs to."},
+                "cost_usd": {"type": "number", "minimum": 0, "description": "Cost in US dollars."},
                 "category": {
                     "type": "string",
                     "enum": ["llm_tokens", "sandbox", "api_call", "other"],
-                    "default": "llm_tokens",
-                },
-                "input_tokens": {"type": "integer", "minimum": 0, "default": 0},
-                "output_tokens": {"type": "integer", "minimum": 0, "default": 0},
-                "source": {"type": "string", "default": "agent"},
-                "metadata": {"type": "object"},
+                    "default": "llm_tokens", "description": "Cost category."},
+                "input_tokens": {"type": "integer", "minimum": 0, "default": 0, "description": "Input token count, if known."},
+                "output_tokens": {"type": "integer", "minimum": 0, "default": 0, "description": "Output token count, if known."},
+                "source": {"type": "string", "default": "agent", "description": "Source label for the cost record."},
+                "metadata": {"type": "object", "description": "Optional non-secret metadata."},
             },
             "required": ["task_id", "cost_usd"],
         },
@@ -388,7 +384,7 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"goal_id": {"type": "string"}},
+            "properties": {"goal_id": {"type": "string", "description": "Optional goal filter. Omit to roll up every goal."}},
         },
         "annotations": {
             "readOnlyHint": True,
@@ -408,10 +404,10 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "timeout_seconds": {"type": "number", "minimum": 0.1, "default": 10.0},
-                "max_retries": {"type": "integer", "minimum": 0, "maximum": 10, "default": 3},
-                "goal_id": {"type": "string"},
-                "task_id": {"type": "string"},
+                "timeout_seconds": {"type": "number", "minimum": 0.1, "default": 10.0, "description": "HTTP timeout in seconds. Defaults to 10."},
+                "max_retries": {"type": "integer", "minimum": 0, "maximum": 10, "default": 3, "description": "Maximum retry attempts on 429, 5xx, or network errors. Defaults to 3."},
+                "goal_id": {"type": "string", "description": "Optional goal filter."},
+                "task_id": {"type": "string", "description": "Optional task filter."},
             },
         },
         "annotations": {
@@ -431,8 +427,8 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "agent_id": {"type": "string"},
-                "include_inactive": {"type": "boolean", "default": True},
+                "agent_id": {"type": "string", "description": "Optional agent filter."},
+                "include_inactive": {"type": "boolean", "default": True, "description": "Include revoked or expired permissions. Defaults to true."},
             },
         },
         "annotations": {
@@ -449,11 +445,11 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task_id": {"type": "string"},
-                "source_type": {"type": "string", "enum": ["trusted", "untrusted"]},
-                "source_label": {"type": "string"},
-                "content": {},
-                "metadata": {"type": "object"},
+                "task_id": {"type": "string", "description": "Task that received the input."},
+                "source_type": {"type": "string", "enum": ["trusted", "untrusted"], "description": "trusted or untrusted. Only human, CI, or system principals may mark an input trusted."},
+                "source_label": {"type": "string", "description": "Optional label describing where the input came from."},
+                "content": {"description": "Input content. Stored for provenance; exports omit free text by default."},
+                "metadata": {"type": "object", "description": "Optional non-secret metadata."},
             },
             "required": ["task_id", "source_type", "content"],
         },
@@ -471,12 +467,12 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "credential_ref": {"type": "string"},
-                "action_id": {"type": "string"},
-                "task_id": {"type": "string"},
-                "scope": {"type": "string"},
-                "permission_id": {"type": "string"},
-                "metadata": {"type": "object"},
+                "credential_ref": {"type": "string", "description": "Credential reference such as env:SMTP_KEY. Raw secret values are rejected."},
+                "action_id": {"type": "string", "description": "Action that used the credential."},
+                "task_id": {"type": "string", "description": "Task that used the credential."},
+                "scope": {"type": "string", "description": "Optional scope the credential was used for."},
+                "permission_id": {"type": "string", "description": "Optional permission that authorized the use."},
+                "metadata": {"type": "object", "description": "Optional non-secret metadata."},
             },
             "required": ["credential_ref"],
         },
@@ -494,15 +490,15 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "operation": {"type": "string", "enum": ["write", "read"]},
-                "memory_key": {"type": "string"},
-                "content": {},
-                "task_id": {"type": "string"},
-                "goal_id": {"type": "string"},
-                "parent_memory_event_id": {"type": "string"},
-                "memory_event_id": {"type": "string"},
-                "input_ids": {"type": "array", "items": {"type": "string"}},
-                "metadata": {"type": "object"},
+                "operation": {"type": "string", "enum": ["write", "read"], "description": "write or read."},
+                "memory_key": {"type": "string", "description": "Shared-memory key."},
+                "content": {"description": "Content written or read. A content hash is recorded for provenance."},
+                "task_id": {"type": "string", "description": "Task associated with the memory event. Required for agent writes."},
+                "goal_id": {"type": "string", "description": "Optional goal associated with the memory event."},
+                "parent_memory_event_id": {"type": "string", "description": "Previous memory event this write follows. Agents cannot branch from a non-head write."},
+                "memory_event_id": {"type": "string", "description": "For reads, the memory event being read."},
+                "input_ids": {"type": "array", "items": {"type": "string"}, "description": "Optional input or memory event IDs that influenced this write."},
+                "metadata": {"type": "object", "description": "Optional non-secret metadata."},
             },
             "required": ["operation", "memory_key"],
         },
@@ -520,11 +516,11 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "goal_id": {"type": "string"},
-                "task_id": {"type": "string"},
-                "actor_id": {"type": "string"},
-                "since": {"type": "string"},
-                "until": {"type": "string"},
+                "goal_id": {"type": "string", "description": "Optional goal filter."},
+                "task_id": {"type": "string", "description": "Optional task filter."},
+                "actor_id": {"type": "string", "description": "Optional actor filter."},
+                "since": {"type": "string", "description": "Optional inclusive start time (ISO 8601)."},
+                "until": {"type": "string", "description": "Optional inclusive end time (ISO 8601)."},
             },
         },
         "annotations": {
@@ -541,12 +537,12 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "goal_id": {"type": "string"},
-                "task_id": {"type": "string"},
-                "actor_id": {"type": "string"},
-                "since": {"type": "string"},
-                "until": {"type": "string"},
-                "verify": {"type": "boolean"},
+                "goal_id": {"type": "string", "description": "Optional goal filter."},
+                "task_id": {"type": "string", "description": "Optional task filter."},
+                "actor_id": {"type": "string", "description": "Optional actor filter."},
+                "since": {"type": "string", "description": "Optional inclusive start time (ISO 8601)."},
+                "until": {"type": "string", "description": "Optional inclusive end time (ISO 8601)."},
+                "verify": {"type": "boolean", "description": "Whether to include ledger verification status."},
             },
         },
         "annotations": {
@@ -567,12 +563,12 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "memory_key": {"type": "string"},
-                "target_memory_event_id": {"type": "string"},
-                "task_id": {"type": "string"},
-                "goal_id": {"type": "string"},
-                "reason": {"type": "string"},
-                "metadata": {"type": "object"},
+                "memory_key": {"type": "string", "description": "Shared-memory key to roll back."},
+                "target_memory_event_id": {"type": "string", "description": "Earlier write of this key to restore."},
+                "task_id": {"type": "string", "description": "Optional task associated with the rollback."},
+                "goal_id": {"type": "string", "description": "Optional goal associated with the rollback."},
+                "reason": {"type": "string", "description": "Optional reason recorded with the rollback."},
+                "metadata": {"type": "object", "description": "Optional non-secret metadata."},
             },
             "required": ["memory_key", "target_memory_event_id"],
         },
@@ -594,16 +590,16 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "goal_id": {"type": "string"},
-                "task_id": {"type": "string"},
-                "actor_id": {"type": "string"},
-                "since": {"type": "string"},
-                "until": {"type": "string"},
-                "deny_action_ids": {"type": "array", "items": {"type": "string"}},
-                "revoke_permission_ids": {"type": "array", "items": {"type": "string"}},
-                "grant_overrides": {"type": "object"},
-                "mark_inputs_untrusted": {"type": "array", "items": {"type": "string"}},
-                "mark_memory_tainted": {"type": "array", "items": {"type": "string"}},
+                "goal_id": {"type": "string", "description": "Optional goal filter."},
+                "task_id": {"type": "string", "description": "Optional task filter."},
+                "actor_id": {"type": "string", "description": "Optional actor filter."},
+                "since": {"type": "string", "description": "Optional inclusive start time (ISO 8601)."},
+                "until": {"type": "string", "description": "Optional inclusive end time (ISO 8601)."},
+                "deny_action_ids": {"type": "array", "items": {"type": "string"}, "description": "Action IDs to treat as denied in the hypothetical replay."},
+                "revoke_permission_ids": {"type": "array", "items": {"type": "string"}, "description": "Permission IDs to treat as revoked in the hypothetical replay."},
+                "grant_overrides": {"type": "object", "description": "Hypothetical permission overrides."},
+                "mark_inputs_untrusted": {"type": "array", "items": {"type": "string"}, "description": "Input IDs to treat as untrusted in the hypothetical replay."},
+                "mark_memory_tainted": {"type": "array", "items": {"type": "string"}, "description": "Memory event IDs to treat as tainted in the hypothetical replay."},
             },
         },
         "annotations": {
@@ -629,18 +625,17 @@ ADMIN_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "principal_id": {"type": "string"},
-                "name": {"type": "string"},
+                "principal_id": {"type": "string", "description": "Unique principal ID."},
+                "name": {"type": "string", "description": "Display name."},
                 "kind": {
                     "type": "string",
-                    "enum": ["agent", "human", "automation", "ci", "system"],
-                },
+                    "enum": ["agent", "human", "automation", "ci", "system"], "description": "Principal kind. Kind cannot be changed later except through admin_change_principal_kind."},
                 "public_key": {
                     "type": "string",
                     "description": "Ed25519 public key in 'ed25519:<base64>' format.",
                 },
-                "platform": {"type": "string", "default": "generic"},
-                "metadata": {"type": "object"},
+                "platform": {"type": "string", "default": "generic", "description": "Optional platform label. Defaults to generic."},
+                "metadata": {"type": "object", "description": "Optional non-secret metadata."},
             },
             "required": ["principal_id", "name", "kind", "public_key"],
         },
@@ -661,12 +656,11 @@ ADMIN_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "principal_id": {"type": "string"},
+                "principal_id": {"type": "string", "description": "Principal whose kind should change."},
                 "new_kind": {
                     "type": "string",
-                    "enum": ["agent", "human", "automation", "ci", "system"],
-                },
-                "reason": {"type": "string", "default": ""},
+                    "enum": ["agent", "human", "automation", "ci", "system"], "description": "New principal kind."},
+                "reason": {"type": "string", "default": "", "description": "Optional audit reason."},
             },
             "required": ["principal_id", "new_kind"],
         },
@@ -687,14 +681,14 @@ ADMIN_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "agent_id": {"type": "string"},
+                "agent_id": {"type": "string", "description": "Agent receiving the permission."},
                 "action": {
                     "type": "string",
                     "description": "ActionType (e.g. 'email'), narrowed form ('email:newsletter'), or custom label for 'other'.",
                 },
-                "target_pattern": {"type": "string"},
-                "expires_in_seconds": {"type": "integer", "minimum": 1},
-                "require_untainted": {"type": "boolean"},
+                "target_pattern": {"type": "string", "description": "Optional target pattern, such as a domain glob or email address."},
+                "expires_in_seconds": {"type": "integer", "minimum": 1, "description": "Optional lifetime in seconds."},
+                "require_untainted": {"type": "boolean", "description": "If true, tainted agent actions under this permission fall back to human approval."},
             },
             "required": ["agent_id", "action"],
         },
@@ -713,7 +707,7 @@ ADMIN_TOOLS: List[Dict[str, Any]] = [
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"permission_id": {"type": "string"}},
+            "properties": {"permission_id": {"type": "string", "description": "Permission to revoke."}},
             "required": ["permission_id"],
         },
         "annotations": {
@@ -730,8 +724,8 @@ ADMIN_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "agent_id": {"type": "string"},
-                "include_inactive": {"type": "boolean", "default": True},
+                "agent_id": {"type": "string", "description": "Optional agent filter."},
+                "include_inactive": {"type": "boolean", "default": True, "description": "Include revoked or expired permissions. Defaults to true."},
             },
         },
         "annotations": {
@@ -752,11 +746,11 @@ ADMIN_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action_id": {"type": "string"},
-                "decision": {"type": "string", "enum": ["approved", "rejected"]},
-                "content_hash": {"type": "string"},
-                "reason": {"type": "string", "default": ""},
-                "expires_in_seconds": {"type": "integer", "minimum": 1},
+                "action_id": {"type": "string", "description": "Action in awaiting_approval status."},
+                "decision": {"type": "string", "enum": ["approved", "rejected"], "description": "approved or rejected."},
+                "content_hash": {"type": "string", "description": "Optional binding hash the approver reviewed. Must match the action if provided."},
+                "reason": {"type": "string", "default": "", "description": "Optional reason recorded with the decision."},
+                "expires_in_seconds": {"type": "integer", "minimum": 1, "description": "Optional approval lifetime in seconds."},
             },
             "required": ["action_id", "decision"],
         },
@@ -773,7 +767,7 @@ ADMIN_TOOLS: List[Dict[str, Any]] = [
         "description": "List all actions currently in awaiting_approval status.",
         "inputSchema": {
             "type": "object",
-            "properties": {"goal_id": {"type": "string"}},
+            "properties": {"goal_id": {"type": "string", "description": "Optional goal filter."}},
         },
         "annotations": {
             "readOnlyHint": True,
@@ -807,12 +801,12 @@ ADMIN_TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "memory_key": {"type": "string"},
-                "target_memory_event_id": {"type": "string"},
-                "task_id": {"type": "string"},
-                "goal_id": {"type": "string"},
-                "reason": {"type": "string"},
-                "metadata": {"type": "object"},
+                "memory_key": {"type": "string", "description": "Shared-memory key to roll back."},
+                "target_memory_event_id": {"type": "string", "description": "Earlier write of this key to restore."},
+                "task_id": {"type": "string", "description": "Optional task associated with the rollback."},
+                "goal_id": {"type": "string", "description": "Optional goal associated with the rollback."},
+                "reason": {"type": "string", "description": "Optional reason recorded with the rollback."},
+                "metadata": {"type": "object", "description": "Optional non-secret metadata."},
             },
             "required": ["memory_key", "target_memory_event_id"],
         },
@@ -848,6 +842,7 @@ ADMIN_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "admin_clear_principal_taint",
+        "title": "Clear Principal Taint (Human Admin)",
         "description": "Clear principal-level (agent session) taint on a registered principal (HUMAN-ONLY; signed event; reason required).",
         "annotations": {
             "readOnlyHint": False,
