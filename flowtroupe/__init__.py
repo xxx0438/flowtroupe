@@ -33,6 +33,8 @@ from flowtroupe.models import (
     TaskStatus,
     compute_content_hash,
 )
+from flowtroupe.costs import BudgetAlert, CostCategory, CostEntry, GoalBudget
+from flowtroupe.faults import FaultFinding, FaultKind, FaultSeverity
 from flowtroupe.policy import Policy
 
 __version__ = "0.1.0"
@@ -64,6 +66,13 @@ __all__ = [
     "PrincipalKind",
     "RunLedger",
     "Task",
+    "BudgetAlert",
+    "CostCategory",
+    "CostEntry",
+    "FaultFinding",
+    "FaultKind",
+    "FaultSeverity",
+    "GoalBudget",
     "TaskStatus",
     "compute_content_hash",
 ]

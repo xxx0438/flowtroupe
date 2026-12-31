@@ -70,6 +70,7 @@ def export_otlp_json(
     goal_id: Optional[str] = None,
     task_id: Optional[str] = None,
     service_name: str = "flowtroupe",
+    include_faults: bool = True,
 ) -> Dict[str, Any]:
     """Export tasks, handoffs, actions, approvals, executions, and outcomes as OTLP/JSON."""
     tasks = ledger.list_tasks(goal_id=goal_id)
@@ -79,6 +80,11 @@ def export_otlp_json(
         tasks = [t for t in tasks if t.task_id in allowed_ids]
 
     task_span_map = {t.task_id: t.span_id for t in tasks}
+    faults_by_task: Dict[str, List[Any]] = {}
+    if include_faults:
+        for f in ledger.detect_faults(goal_id=goal_id):
+            for tid in f.task_ids:
+                faults_by_task.setdefault(tid, []).append(f)
     spans: List[Dict[str, Any]] = []
 
     for task in tasks:
@@ -128,6 +134,20 @@ def export_otlp_json(
                         _attr("boxrouter.sandbox_id", ex.sandbox_id or ""),
                         _attr("boxrouter.egress_blocked", ex.egress_blocked),
                         _attr("boxrouter.status", ex.status),
+                    ],
+                }
+            )
+
+        for f in faults_by_task.get(task.task_id, []):
+            span_events.append(
+                {
+                    "timeUnixNano": _dt_to_unix_nano(f.detected_at),
+                    "name": f"ledger.fault.{f.kind.value}",
+                    "attributes": [
+                        _attr("fault.id", f.fault_id),
+                        _attr("fault.kind", f.kind.value),
+                        _attr("fault.severity", f.severity.value),
+                        _attr("fault.summary", f.summary),
                     ],
                 }
             )

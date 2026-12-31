@@ -180,3 +180,62 @@ def mcp(ctx: click.Context) -> None:
     """Start the MCP JSON-RPC 2.0 stdio server."""
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
         LedgerMCPServer(ledger).serve_stdio()
+
+
+@main.command()
+@click.option("--goal-id", default=None)
+@click.option("--stale-seconds", default=3600, show_default=True, type=int)
+@click.option("--approval-wait-seconds", default=1800, show_default=True, type=int)
+@click.pass_context
+def faults(
+    ctx: click.Context,
+    goal_id: Optional[str],
+    stale_seconds: int,
+    approval_wait_seconds: int,
+) -> None:
+    """Detect coordination faults (duplicates, loops, deadlocks, conflicts, stale tasks)."""
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        items = [
+            f.model_dump(mode="json")
+            for f in ledger.detect_faults(
+                goal_id=goal_id,
+                stale_threshold_seconds=stale_seconds,
+                approval_wait_threshold_seconds=approval_wait_seconds,
+            )
+        ]
+        click.echo(json.dumps({"count": len(items), "faults": items}, indent=2, ensure_ascii=False))
+
+
+@main.command("cost-rollup")
+@click.option("--goal-id", default=None)
+@click.pass_context
+def cost_rollup(ctx: click.Context, goal_id: Optional[str]) -> None:
+    """Print per-goal and per-principal cost/token rollups and budget alerts."""
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        click.echo(
+            json.dumps(ledger.get_cost_rollup(goal_id=goal_id), indent=2, ensure_ascii=False)
+        )
+
+
+@main.command("set-budget")
+@click.argument("goal_id")
+@click.option("--max-usd", required=True, type=float, help="Maximum USD budget for this goal.")
+@click.option("--warn-ratio", default=0.8, show_default=True, type=float)
+@click.option("--max-tokens", default=None, type=int)
+@click.pass_context
+def set_budget(
+    ctx: click.Context,
+    goal_id: str,
+    max_usd: float,
+    warn_ratio: float,
+    max_tokens: Optional[int],
+) -> None:
+    """Set or update a cost/token budget threshold for a goal."""
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        b = ledger.set_goal_budget(
+            goal_id=goal_id,
+            max_cost_usd=max_usd,
+            warn_ratio=warn_ratio,
+            max_tokens=max_tokens,
+        )
+        click.echo(json.dumps(b.model_dump(mode="json"), indent=2, ensure_ascii=False))

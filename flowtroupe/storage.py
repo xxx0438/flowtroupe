@@ -164,6 +164,31 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_entity ON events (entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS idx_events_task ON events (task_id);
+
+CREATE TABLE IF NOT EXISTS usage_costs (
+    cost_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    goal_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    category TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    source TEXT NOT NULL,
+    metadata_json TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_costs_goal ON usage_costs (goal_id);
+CREATE INDEX IF NOT EXISTS idx_costs_task ON usage_costs (task_id);
+CREATE INDEX IF NOT EXISTS idx_costs_principal ON usage_costs (principal_id);
+
+CREATE TABLE IF NOT EXISTS goal_budgets (
+    goal_id TEXT PRIMARY KEY,
+    max_cost_usd REAL NOT NULL,
+    warn_ratio REAL NOT NULL DEFAULT 0.8,
+    max_tokens INTEGER,
+    updated_at TEXT NOT NULL
+);
 """
 
 
