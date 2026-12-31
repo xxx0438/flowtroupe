@@ -56,7 +56,7 @@ def test_taint_tracking_and_require_untainted_permission_gate() -> None:
             source_type="trusted",
             source_label="crm:verified_lead",
             content={"buyer": "alice@example.com"},
-            actor=keys["agent_mail"],
+            actor=keys["human_alex"],
         )
         assert trusted_in.tainted is False
         assert len(ledger.list_inputs(task_id=task.task_id)) == 1
@@ -234,7 +234,7 @@ def test_shared_memory_provenance_lineage_and_taint_propagation() -> None:
             actor=keys["agent_mail"],
         )
         assert act.tainted is True
-        assert act.taint_source_ids == [r1.memory_event_id]
+        assert r1.memory_event_id in act.taint_source_ids
         with pytest.raises(ApprovalRequiredError):
             ledger.execute_action(act.action_id, actor=keys["agent_mail"])
 

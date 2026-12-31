@@ -26,7 +26,7 @@ from flowtroupe.ledger import RunLedger
 from flowtroupe.models import GateMode, PrincipalKind
 from flowtroupe.policy import Policy
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 SERVER_NAME = "flowtroupe"
 ADMIN_SERVER_NAME = "flowtroupe-admin"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -107,6 +107,11 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
                         "or custom label when action_type='other'). Cannot override action_type."
                     ),
                 },
+                "input_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional provenance input or shared-memory event IDs used to draft this action.",
+                },
             },
             "required": ["task_id", "action_type", "content"],
         },
@@ -152,6 +157,11 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
                 "receipt": {
                     "type": "object",
                     "description": "External execution receipt (message ID, URL, HTTP status).",
+                },
+                "credential_refs": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional credential reference identifiers (e.g. 'env:SMTP_KEY') used during execution.",
                 },
             },
             "required": ["action_id"],
