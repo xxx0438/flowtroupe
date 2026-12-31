@@ -63,6 +63,7 @@ def test_shared_memory_rollback_human_agent_taint_and_lineage(tmp_path: Path) ->
         ledger.rollback_memory(
             memory_key="customer_prefs",
             target_memory_event_id=w1.memory_event_id,
+            task_id=task.task_id,
             actor=keys["agent_mail"],
         )
 
@@ -71,6 +72,7 @@ def test_shared_memory_rollback_human_agent_taint_and_lineage(tmp_path: Path) ->
         ledger.rollback_memory(
             memory_key="customer_prefs",
             target_memory_event_id=w1.memory_event_id,
+            task_id=task.task_id,
             actor=keys["agent_lead"],
         )
 
@@ -108,7 +110,7 @@ def test_shared_memory_rollback_human_agent_taint_and_lineage(tmp_path: Path) ->
     assert rb_human.tainted is False
 
     # Subsequent read sees clean rolled-back version
-    rd = ledger.record_memory_read(memory_key="customer_prefs", task_id=task.task_id, actor=keys["agent_mail"])
+    rd = ledger.record_memory_read(memory_key="customer_prefs", task_id=task.task_id, actor=keys["agent_lead"])
     assert rd.parent_memory_event_id == rb_human.memory_event_id
     assert rd.content_hash == w1.content_hash
     assert rd.tainted is False
