@@ -1,0 +1,236 @@
+# Copyright (C) 2027 MachineryAEO.
+# SPDX-License-Identifier: AGPL-3.0-only
+
+"""W3C Trace Context helpers and OpenTelemetry OTLP/JSON export for FlowTroupe."""
+
+from __future__ import annotations
+
+import secrets
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+
+if TYPE_CHECKING:
+    from flowtroupe.ledger import RunLedger
+
+
+def new_trace_id() -> str:
+    """Return a 32-hex-character W3C trace ID."""
+    return secrets.token_hex(16)
+
+
+def new_span_id() -> str:
+    """Return a 16-hex-character W3C span ID."""
+    return secrets.token_hex(8)
+
+
+def format_traceparent(trace_id: str, span_id: str, sampled: bool = True) -> str:
+    flags = "01" if sampled else "00"
+    return f"00-{trace_id}-{span_id}-{flags}"
+
+
+def parse_traceparent(traceparent: Optional[str]) -> Optional[Tuple[str, str]]:
+    """Parse a W3C traceparent header into (trace_id, parent_span_id)."""
+    if not traceparent or not isinstance(traceparent, str):
+        return None
+    parts = traceparent.strip().split("-")
+    if len(parts) != 4:
+        return None
+    version, trace_id, span_id, _flags = parts
+    if version != "00" or len(trace_id) != 32 or len(span_id) != 16:
+        return None
+    try:
+        int(trace_id, 16)
+        int(span_id, 16)
+    except ValueError:
+        return None
+    if trace_id == "0" * 32 or span_id == "0" * 16:
+        return None
+    return trace_id.lower(), span_id.lower()
+
+
+def _dt_to_unix_nano(dt: Optional[datetime]) -> str:
+    if dt is None:
+        return "0"
+    return str(int(dt.timestamp() * 1_000_000_000))
+
+
+def _attr(key: str, value: Any) -> Dict[str, Any]:
+    if isinstance(value, bool):
+        return {"key": key, "value": {"boolValue": value}}
+    if isinstance(value, int):
+        return {"key": key, "value": {"intValue": str(value)}}
+    if isinstance(value, float):
+        return {"key": key, "value": {"doubleValue": value}}
+    return {"key": key, "value": {"stringValue": str(value)}}
+
+
+def export_otlp_json(
+    ledger: "RunLedger",
+    *,
+    goal_id: Optional[str] = None,
+    task_id: Optional[str] = None,
+    service_name: str = "flowtroupe",
+) -> Dict[str, Any]:
+    """Export tasks, handoffs, actions, approvals, executions, and outcomes as OTLP/JSON."""
+    tasks = ledger.list_tasks(goal_id=goal_id)
+    if task_id is not None:
+        chain = ledger.get_causal_chain(task_id=task_id)
+        allowed_ids = {t["task_id"] for t in chain["tasks"]}
+        tasks = [t for t in tasks if t.task_id in allowed_ids]
+
+    task_span_map = {t.task_id: t.span_id for t in tasks}
+    spans: List[Dict[str, Any]] = []
+
+    for task in tasks:
+        parent_span_id = (
+            task_span_map.get(task.parent_task_id, "") if task.parent_task_id else ""
+        )
+        span_events: List[Dict[str, Any]] = []
+
+        for h in ledger.list_handoffs(task_id=task.task_id):
+            span_events.append(
+                {
+                    "timeUnixNano": _dt_to_unix_nano(h.created_at),
+                    "name": "ledger.handoff",
+                    "attributes": [
+                        _attr("handoff.id", h.handoff_id),
+                        _attr("handoff.from", h.from_principal_id),
+                        _attr("handoff.to", h.to_principal_id),
+                        _attr("handoff.channel", h.channel.value),
+                        _attr("handoff.is_duplicate", h.is_duplicate),
+                    ],
+                }
+            )
+
+        for d in ledger.list_decisions(task_id=task.task_id):
+            span_events.append(
+                {
+                    "timeUnixNano": _dt_to_unix_nano(d.created_at),
+                    "name": "ledger.decision_ref",
+                    "attributes": [
+                        _attr("decision.id", d.decision_id),
+                        _attr("decision.source", d.source),
+                        _attr("decision.choice", d.choice),
+                        _attr("decision.confidence", d.confidence),
+                    ],
+                }
+            )
+
+        for ex in ledger.list_executions(task_id=task.task_id):
+            span_events.append(
+                {
+                    "timeUnixNano": _dt_to_unix_nano(ex.started_at or ex.imported_at),
+                    "name": "ledger.sandbox_execution",
+                    "attributes": [
+                        _attr("execution.id", ex.execution_id),
+                        _attr("execution.source", ex.source),
+                        _attr("boxrouter.provider_id", ex.provider_id),
+                        _attr("boxrouter.sandbox_id", ex.sandbox_id or ""),
+                        _attr("boxrouter.egress_blocked", ex.egress_blocked),
+                        _attr("boxrouter.status", ex.status),
+                    ],
+                }
+            )
+
+        spans.append(
+            {
+                "traceId": task.trace_id,
+                "spanId": task.span_id,
+                "parentSpanId": parent_span_id,
+                "name": f"task:{task.title}",
+                "kind": 1,  # SPAN_KIND_INTERNAL
+                "startTimeUnixNano": _dt_to_unix_nano(task.created_at),
+                "endTimeUnixNano": _dt_to_unix_nano(task.updated_at),
+                "attributes": [
+                    _attr("ledger.entity_type", "task"),
+                    _attr("ledger.task_id", task.task_id),
+                    _attr("ledger.goal_id", task.goal_id),
+                    _attr("ledger.from_principal", task.from_principal_id),
+                    _attr("ledger.to_principal", task.to_principal_id),
+                    _attr("ledger.idempotency_key", task.idempotency_key),
+                    _attr("ledger.task_status", task.status.value),
+                ],
+                "events": span_events,
+                "status": {"code": 2 if task.status.value == "failed" else 1},
+            }
+        )
+
+        # Emit child spans for actions under this task
+        for act in ledger.list_actions(task_id=task.task_id):
+            act_span_id = new_span_id()
+            act_events: List[Dict[str, Any]] = []
+            for ap in ledger.list_approvals(action_id=act.action_id):
+                act_events.append(
+                    {
+                        "timeUnixNano": _dt_to_unix_nano(ap.decided_at),
+                        "name": f"ledger.approval.{ap.decision.value}",
+                        "attributes": [
+                            _attr("approval.id", ap.approval_id),
+                            _attr("approval.approver_id", ap.approver_id),
+                            _attr("approval.approver_kind", ap.approver_kind.value),
+                            _attr("approval.content_hash", ap.content_hash),
+                        ],
+                    }
+                )
+            for out in ledger.list_outcomes(action_id=act.action_id):
+                act_events.append(
+                    {
+                        "timeUnixNano": _dt_to_unix_nano(out.occurred_at),
+                        "name": "ledger.outcome",
+                        "attributes": [
+                            _attr("outcome.id", out.outcome_id),
+                            _attr("outcome.type", out.outcome_type),
+                            _attr("outcome.source", out.source),
+                            _attr("outcome.consented", out.consented),
+                        ],
+                    }
+                )
+            spans.append(
+                {
+                    "traceId": task.trace_id,
+                    "spanId": act_span_id,
+                    "parentSpanId": task.span_id,
+                    "name": f"action:{act.action_type.value}",
+                    "kind": 3,  # SPAN_KIND_CLIENT (external side effect)
+                    "startTimeUnixNano": _dt_to_unix_nano(act.created_at),
+                    "endTimeUnixNano": _dt_to_unix_nano(act.updated_at),
+                    "attributes": [
+                        _attr("ledger.entity_type", "action"),
+                        _attr("ledger.action_id", act.action_id),
+                        _attr("ledger.task_id", act.task_id),
+                        _attr("ledger.goal_id", act.goal_id),
+                        _attr("ledger.action_type", act.action_type.value),
+                        _attr("ledger.action_status", act.status.value),
+                        _attr("ledger.content_hash", act.content_hash),
+                        _attr("ledger.unapproved_execution", act.unapproved_execution),
+                    ],
+                    "events": act_events,
+                    "status": {
+                        "code": 2
+                        if act.status.value in {"rejected", "failed"}
+                        else 1
+                    },
+                }
+            )
+
+    return {
+        "resourceSpans": [
+            {
+                "resource": {
+                    "attributes": [
+                        _attr("service.name", service_name),
+                        _attr("telemetry.sdk.name", "flowtroupe"),
+                    ]
+                },
+                "scopeSpans": [
+                    {
+                        "scope": {
+                            "name": "flowtroupe.otel",
+                            "version": "0.1.0",
+                        },
+                        "spans": spans,
+                    }
+                ],
+            }
+        ]
+    }

@@ -1,0 +1,182 @@
+# Copyright (C) 2027 MachineryAEO.
+# SPDX-License-Identifier: AGPL-3.0-only
+
+"""Command-line interface for FlowTroupe."""
+
+from __future__ import annotations
+
+import json
+import sys
+from typing import Optional
+
+import click
+
+from flowtroupe import __version__
+from flowtroupe.ledger import RunLedger
+from flowtroupe.mcp_server import LedgerMCPServer
+from flowtroupe.models import GateMode
+from flowtroupe.policy import Policy
+
+
+def _open_ledger(db: str, policy_path: Optional[str], gate_mode: Optional[str]) -> RunLedger:
+    policy = Policy.from_file(policy_path) if policy_path else Policy()
+    if gate_mode:
+        policy = policy.model_copy(update={"gate_mode": GateMode(gate_mode)})
+    return RunLedger(db_path=db, policy=policy)
+
+
+@click.group()
+@click.version_option(version=__version__)
+@click.option("--db", envvar="FLOWTROUPE_DB", default="flowtroupe.db", show_default=True)
+@click.option("--policy", "policy_path", envvar="FLOWTROUPE_POLICY", default=None)
+@click.option(
+    "--gate-mode",
+    envvar="FLOWTROUPE_GATE_MODE",
+    type=click.Choice(["block", "record_only"]),
+    default=None,
+)
+@click.pass_context
+def main(ctx: click.Context, db: str, policy_path: Optional[str], gate_mode: Optional[str]) -> None:
+    """FlowTroupe: cross-framework multi-agent orchestration control layer."""
+    ctx.ensure_object(dict)
+    ctx.obj["db"] = db
+    ctx.obj["policy_path"] = policy_path
+    ctx.obj["gate_mode"] = gate_mode
+
+
+@main.command()
+@click.pass_context
+def init(ctx: click.Context) -> None:
+    """Initialize a new SQLite run-ledger database."""
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        ok, count, _ = ledger.verify_chain()
+        click.echo(json.dumps({"db": ctx.obj["db"], "chain_verified": ok, "events": count}))
+
+
+@main.command()
+@click.option("--goal-id", default=None)
+@click.pass_context
+def pending(ctx: click.Context, goal_id: Optional[str]) -> None:
+    """List actions currently awaiting human approval."""
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        items = [a.model_dump(mode="json") for a in ledger.list_pending_approvals(goal_id=goal_id)]
+        click.echo(json.dumps({"count": len(items), "pending": items}, indent=2, ensure_ascii=False))
+
+
+@main.command()
+@click.argument("action_id")
+@click.option("--approver", required=True, help="Human principal ID approving this action.")
+@click.option("--content-hash", default=None, help="Optional SHA-256 content hash to verify.")
+@click.option("--reason", default="")
+@click.pass_context
+def approve(
+    ctx: click.Context,
+    action_id: str,
+    approver: str,
+    content_hash: Optional[str],
+    reason: str,
+) -> None:
+    """Record a human approval for an action."""
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        apr, act = ledger.record_approval(
+            action_id=action_id,
+            approver_id=approver,
+            approver_kind="human",
+            decision="approved",
+            content_hash=content_hash,
+            reason=reason,
+        )
+        click.echo(
+            json.dumps(
+                {"approval": apr.model_dump(mode="json"), "action": act.model_dump(mode="json")},
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+
+
+@main.command()
+@click.argument("action_id")
+@click.option("--approver", required=True, help="Human principal ID rejecting this action.")
+@click.option("--reason", default="")
+@click.pass_context
+def reject(ctx: click.Context, action_id: str, approver: str, reason: str) -> None:
+    """Record a human rejection for an action."""
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        apr, act = ledger.record_approval(
+            action_id=action_id,
+            approver_id=approver,
+            approver_kind="human",
+            decision="rejected",
+            reason=reason,
+        )
+        click.echo(
+            json.dumps(
+                {"approval": apr.model_dump(mode="json"), "action": act.model_dump(mode="json")},
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+
+
+@main.command()
+@click.option("--task-id", default=None)
+@click.option("--action-id", default=None)
+@click.pass_context
+def chain(ctx: click.Context, task_id: Optional[str], action_id: Optional[str]) -> None:
+    """Print the full causal chain for a task or action."""
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        result = ledger.get_causal_chain(task_id=task_id, action_id=action_id)
+        click.echo(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+@main.command()
+@click.option("--goal-id", default=None)
+@click.pass_context
+def summary(ctx: click.Context, goal_id: Optional[str]) -> None:
+    """Print a run-ledger summary report."""
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        click.echo(json.dumps(ledger.get_summary(goal_id=goal_id), indent=2, ensure_ascii=False))
+
+
+@main.command("export-otel")
+@click.option("--goal-id", default=None)
+@click.option("--task-id", default=None)
+@click.pass_context
+def export_otel_cmd(ctx: click.Context, goal_id: Optional[str], task_id: Optional[str]) -> None:
+    """Export ledger traces as OpenTelemetry OTLP/JSON."""
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        click.echo(
+            json.dumps(
+                ledger.export_otel(goal_id=goal_id, task_id=task_id),
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+
+
+@main.command()
+@click.pass_context
+def verify(ctx: click.Context) -> None:
+    """Verify the append-only SHA-256 event hash chain."""
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        ok, count, err = ledger.verify_chain()
+        click.echo(json.dumps({"verified": ok, "events": count, "error": err}, indent=2))
+        if not ok:
+            sys.exit(1)
+
+
+@main.command()
+def demo() -> None:
+    """Run the end-to-end demo with fictional agents."""
+    from flowtroupe.demo import run_demo
+
+    click.echo(json.dumps(run_demo(), indent=2, ensure_ascii=False))
+
+
+@main.command()
+@click.pass_context
+def mcp(ctx: click.Context) -> None:
+    """Start the MCP JSON-RPC 2.0 stdio server."""
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        LedgerMCPServer(ledger).serve_stdio()
