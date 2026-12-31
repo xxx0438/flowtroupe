@@ -5,7 +5,11 @@
 
 from __future__ import annotations
 
-from flowtroupe import PrincipalKind, RunLedger, TaskStatus
+import sqlite3
+import pytest
+
+from flowtroupe import RunLedger, TaskStatus
+from tests.helpers import register_keys
 
 
 def test_idempotent_task_assignment_and_dedup() -> None:
@@ -21,7 +25,6 @@ def test_idempotent_task_assignment_and_dedup() -> None:
         assert not dup1
         assert not h1.is_duplicate
 
-        # Same (goal_id, to_principal_id, idempotency_key) while active -> deduplicated
         t2, h2, dup2 = ledger.assign_task(
             goal_id=goal.goal_id,
             from_principal_id="agent_lead",
@@ -35,7 +38,6 @@ def test_idempotent_task_assignment_and_dedup() -> None:
         assert h2.duplicate_of_task_id == t1.task_id
         assert len(ledger.list_tasks(goal_id=goal.goal_id)) == 1
 
-        # Different recipient with same key -> allowed
         t3, _, dup3 = ledger.assign_task(
             goal_id=goal.goal_id,
             from_principal_id="agent_lead",
@@ -46,7 +48,6 @@ def test_idempotent_task_assignment_and_dedup() -> None:
         assert not dup3
         assert t3.task_id != t1.task_id
 
-        # Once t1 is completed, reassigning the same key creates a new task
         ledger.update_task_status(t1.task_id, TaskStatus.COMPLETED)
         t4, _, dup4 = ledger.assign_task(
             goal_id=goal.goal_id,
@@ -61,14 +62,15 @@ def test_idempotent_task_assignment_and_dedup() -> None:
 
 def test_causal_chain_inherits_trace_id_and_walks_tree() -> None:
     with RunLedger(":memory:") as ledger:
-        ledger.register_principal(principal_id="human_alex", name="Alex", kind=PrincipalKind.HUMAN)
-        goal = ledger.create_goal(name="Fictional Chain Test", owner="human_alex")
+        keys = register_keys(ledger)
+        goal = ledger.create_goal(name="Fictional Chain Test", owner="human_alex", actor=keys["human_alex"])
         root, _, _ = ledger.assign_task(
             goal_id=goal.goal_id,
             from_principal_id="human_alex",
             to_principal_id="agent_lead",
             idempotency_key="root-1",
             title="Root goal task",
+            actor=keys["human_alex"],
         )
         child, _, _ = ledger.assign_task(
             goal_id=goal.goal_id,
@@ -77,6 +79,7 @@ def test_causal_chain_inherits_trace_id_and_walks_tree() -> None:
             to_principal_id="agent_mail",
             idempotency_key="child-1",
             title="Child outreach task",
+            actor=keys["agent_lead"],
         )
         assert child.trace_id == root.trace_id
 
@@ -85,7 +88,7 @@ def test_causal_chain_inherits_trace_id_and_walks_tree() -> None:
             action_type="email",
             target="buyer@example.com",
             content="Hello fictional buyer",
-            created_by="agent_mail",
+            actor=keys["agent_mail"],
         )
         chain = ledger.get_causal_chain(action_id=act.action_id)
         assert chain["root_task_id"] == root.task_id
@@ -109,7 +112,14 @@ def test_hash_chain_verification_and_tamper_detection() -> None:
         assert count >= 2
         assert err is None
 
-        # Simulate tampering with an event payload in SQLite
+        # Append-only DB trigger blocks direct UPDATE
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            ledger.storage.conn.execute(
+                """UPDATE events SET payload_json = '{"tampered":true}' WHERE seq = 1"""
+            )
+
+        # Even if an attacker drops triggers and mutates SQLite directly, verify_chain catches it
+        ledger.storage.conn.execute("DROP TRIGGER trg_events_no_update")
         ledger.storage.conn.execute(
             """UPDATE events SET payload_json = '{"tampered":true}' WHERE seq = 1"""
         )

@@ -1,7 +1,7 @@
 # Copyright (C) 2027 MachineryAEO.
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Tests for A2A 1.0 HTTP transport adapter and live OTLP/HTTP push exporter."""
+"""Tests for authenticated A2A 1.0 HTTP transport adapter and live OTLP/HTTP push exporter."""
 
 from __future__ import annotations
 
@@ -15,18 +15,22 @@ from click.testing import CliRunner
 from flowtroupe import (
     A2AClient,
     A2AHttpAdapter,
+    PrincipalKind,
     RunLedger,
+    SigningKey,
     build_a2a_http_server,
     push_otlp_http,
     redact_headers,
 )
 from flowtroupe.cli import main as cli_main
 from flowtroupe.mcp_server import LedgerMCPServer
+from tests.helpers import register_keys
 
 
 def test_a2a_http_server_and_client_traceparent_and_states() -> None:
     with RunLedger(":memory:") as ledger:
-        ledger.create_goal(goal_id="g_a2a", name="A2A Goal")
+        keys = register_keys(ledger)
+        ledger.create_goal(goal_id="g_a2a", name="A2A Goal", actor=keys["human_alex"])
         adapter = A2AHttpAdapter(ledger, default_recipient="agent_mail")
         srv = build_a2a_http_server(adapter, host="127.0.0.1", port=0)
         port = srv.server_address[1]
@@ -34,10 +38,13 @@ def test_a2a_http_server_and_client_traceparent_and_states() -> None:
         th = threading.Thread(target=srv.serve_forever, daemon=True)
         th.start()
         try:
-            client = A2AClient(f"http://127.0.0.1:{port}")
+            client = A2AClient(
+                f"http://127.0.0.1:{port}", signing_key=keys["agent_lead"]
+            )
             card = client.get_agent_card()
             assert card["protocolVersion"] == "1.0"
             assert card["name"] == "FlowTroupe Control Layer"
+            assert "Ed25519" in card["authentication"]["schemes"]
 
             tp_in = "00-" + ("a" * 32) + "-" + ("b" * 16) + "-01"
             resp1, tp_out = client.send_task(
@@ -71,13 +78,13 @@ def test_a2a_http_server_and_client_traceparent_and_states() -> None:
                 action_type="email",
                 target="buyer@example.com",
                 content="Hello via A2A",
-                created_by="agent_mail",
+                actor=keys["agent_mail"],
                 submit_for_approval=True,
             )
             got = client.get_task(task_id)
             assert got["result"]["status"]["state"] == "input-required"
 
-            # Cancel via A2A
+            # Cancel via A2A (authenticated as task sender agent_lead)
             canceled = client.cancel_task(task_id)
             assert canceled["result"]["status"]["state"] == "canceled"
         finally:
@@ -123,13 +130,15 @@ def test_otlp_http_push_retries_and_redacts_secrets(tmp_path) -> None:
             "X-Custom": "ok",
         }
         with RunLedger(db_file) as ledger:
-            goal = ledger.create_goal(goal_id="g_otlp", name="OTLP Push Test")
+            keys = register_keys(ledger)
+            goal = ledger.create_goal(goal_id="g_otlp", name="OTLP Push Test", actor=keys["human_alex"])
             ledger.assign_task(
                 goal_id=goal.goal_id,
-                from_principal_id="agent_a",
-                to_principal_id="agent_b",
+                from_principal_id="agent_lead",
+                to_principal_id="agent_mail",
                 idempotency_key="otlp-push-1",
                 title="Pushable task",
+                actor=keys["agent_lead"],
             )
             res = push_otlp_http(
                 ledger,
@@ -160,8 +169,13 @@ def test_otlp_http_push_retries_and_redacts_secrets(tmp_path) -> None:
             assert fail_res["status_code"] == 400
             assert "super-secret" not in json.dumps(fail_res)
 
-            # MCP ledger_push_otel round-trip
-            mcp = LedgerMCPServer(ledger)
+            # MCP ledger_push_otel uses operator-configured endpoint & headers
+            mcp = LedgerMCPServer(
+                ledger,
+                keys["agent_lead"],
+                otlp_endpoint=f"http://127.0.0.1:{port}/v1/traces",
+                otlp_headers={"X-Api-Key": "secret-key-xyz"},
+            )
             mcp_res = mcp.handle_request(
                 {
                     "jsonrpc": "2.0",
@@ -169,11 +183,7 @@ def test_otlp_http_push_retries_and_redacts_secrets(tmp_path) -> None:
                     "method": "tools/call",
                     "params": {
                         "name": "ledger_push_otel",
-                        "arguments": {
-                            "endpoint": f"http://127.0.0.1:{port}/v1/traces",
-                            "headers": {"X-Api-Key": "secret-key-xyz"},
-                            "goal_id": "g_otlp",
-                        },
+                        "arguments": {"goal_id": "g_otlp"},
                     },
                 }
             )

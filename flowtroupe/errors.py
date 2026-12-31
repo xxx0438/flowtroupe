@@ -14,11 +14,19 @@ class NotFoundError(LedgerError):
     """Raised when a referenced entity does not exist."""
 
 
-class HumanApprovalOnlyError(LedgerError):
-    """Raised when a non-human principal attempts to approve or reject an action."""
+class AuthenticationError(LedgerError):
+    """Raised when a caller fails cryptographic principal authentication."""
 
 
-class ApproverNotAllowedError(LedgerError):
+class AuthorizationError(LedgerError):
+    """Raised when an authenticated principal is not authorized for an operation."""
+
+
+class HumanApprovalOnlyError(AuthorizationError):
+    """Raised when a non-human principal attempts a human-only operation."""
+
+
+class ApproverNotAllowedError(AuthorizationError):
     """Raised when a human approver is not permitted by the active policy."""
 
 
@@ -31,4 +39,12 @@ class ContentHashMismatchError(LedgerError):
 
 
 class InvalidStateTransitionError(LedgerError):
-    """Raised when an action or task transition is not allowed."""
+    """Raised when an action, task, or principal transition is not allowed."""
+
+
+class PrincipalKindImmutableError(InvalidStateTransitionError):
+    """Raised when register_principal attempts to silently change an existing principal's kind."""
+
+
+class LedgerIntegrityError(LedgerError):
+    """Raised when ledger tamper detection or checkpoint verification fails."""

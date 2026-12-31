@@ -1,22 +1,34 @@
 # Copyright (C) 2027 MachineryAEO.
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Tests for MCP JSON-RPC 2.0 server (12 tools + TDQS annotations) and CLI."""
+"""Tests for separated Agent MCP (16 tools) and Admin MCP (9 tools) servers and CLI."""
 
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 
 from click.testing import CliRunner
 
-from flowtroupe import PrincipalKind, RunLedger
+from flowtroupe import AdminMCPServer, LedgerMCPServer, RunLedger
 from flowtroupe.cli import main as cli_main
-from flowtroupe.mcp_server import LedgerMCPServer, TOOLS
+from flowtroupe.mcp_server import ADMIN_TOOLS, AGENT_TOOLS, TOOLS
+from tests.helpers import register_keys
 
 
 def test_mcp_tool_catalog_and_annotations() -> None:
-    assert len(TOOLS) == 19
-    read_only_tools = {
+    assert len(AGENT_TOOLS) == 16
+    assert len(TOOLS) == 16
+    assert len(ADMIN_TOOLS) == 9
+
+    agent_names = {t["name"] for t in AGENT_TOOLS}
+    # Human-only tools MUST NOT be on the agent MCP server
+    assert "ledger_grant_permission" not in agent_names
+    assert "ledger_revoke_permission" not in agent_names
+    assert "ledger_record_approval" not in agent_names
+
+    read_only_agent = {
         "ledger_list_pending_approvals",
         "ledger_get_causal_chain",
         "ledger_export_otel",
@@ -24,16 +36,36 @@ def test_mcp_tool_catalog_and_annotations() -> None:
         "ledger_detect_faults",
         "ledger_get_cost_rollup",
         "ledger_list_permissions",
+        "ledger_push_otel",
     }
-    for tool in TOOLS:
-        assert len(tool["description"]) >= 80
+    for tool in AGENT_TOOLS:
+        assert len(tool["description"]) >= 60
         ann = tool["annotations"]
         assert ann["destructiveHint"] is False
         if tool["name"] == "ledger_push_otel":
             assert ann["openWorldHint"] is True
+            assert ann["idempotentHint"] is False
+            assert "endpoint" not in tool["inputSchema"]["properties"]
         else:
             assert ann["openWorldHint"] is False
-        if tool["name"] in read_only_tools:
+        if tool["name"] == "ledger_assign_task":
+            assert ann["idempotentHint"] is False
+        if tool["name"] in read_only_agent:
+            assert ann["readOnlyHint"] is True
+        else:
+            assert ann["readOnlyHint"] is False
+
+    read_only_admin = {
+        "admin_list_permissions",
+        "admin_list_pending_approvals",
+        "admin_verify_ledger",
+    }
+    for tool in ADMIN_TOOLS:
+        assert len(tool["description"]) >= 50
+        ann = tool["annotations"]
+        assert ann["destructiveHint"] is False
+        assert ann["openWorldHint"] is False
+        if tool["name"] in read_only_admin:
             assert ann["readOnlyHint"] is True
         else:
             assert ann["readOnlyHint"] is False
@@ -41,19 +73,26 @@ def test_mcp_tool_catalog_and_annotations() -> None:
 
 def test_mcp_full_workflow_roundtrip() -> None:
     with RunLedger(":memory:") as ledger:
-        ledger.register_principal(principal_id="human_alex", name="Alex", kind=PrincipalKind.HUMAN)
-        ledger.create_goal(goal_id="g_mcp", name="MCP Demo Goal", owner="human_alex")
-        server = LedgerMCPServer(ledger)
+        keys = register_keys(ledger)
+        ledger.create_goal(goal_id="g_mcp", name="MCP Demo Goal", owner="human_alex", actor=keys["human_alex"])
+        agent_server = LedgerMCPServer(ledger, keys["agent_mail"])
+        admin_server = AdminMCPServer(ledger, keys["human_alex"])
 
-        init_resp = server.handle_request(
-            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}
+        init_resp = agent_server.handle_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}
         )
         assert init_resp is not None
         assert init_resp["result"]["serverInfo"]["name"] == "flowtroupe"
 
+        admin_init = admin_server.handle_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}
+        )
+        assert admin_init is not None
+        assert admin_init["result"]["serverInfo"]["name"] == "flowtroupe-admin"
+
         # Assign task with W3C traceparent in _meta
         tp = "00-" + ("1" * 32) + "-" + ("2" * 16) + "-01"
-        assign_resp = server.handle_request(
+        assign_resp = agent_server.handle_request(
             {
                 "jsonrpc": "2.0",
                 "id": 2,
@@ -62,7 +101,6 @@ def test_mcp_full_workflow_roundtrip() -> None:
                     "name": "ledger_assign_task",
                     "arguments": {
                         "goal_id": "g_mcp",
-                        "from_principal_id": "agent_lead",
                         "to_principal_id": "agent_mail",
                         "idempotency_key": "mcp-task-1",
                         "title": "Draft MCP email",
@@ -75,8 +113,8 @@ def test_mcp_full_workflow_roundtrip() -> None:
         task_id = assign_resp["result"]["structuredContent"]["task"]["task_id"]
         assert assign_resp["result"]["structuredContent"]["task"]["trace_id"] == "1" * 32
 
-        # Register draft -> request approval -> approve -> execute
-        reg = server.handle_request(
+        # Register draft -> request approval -> blocked -> admin human approves -> execute
+        reg = agent_server.handle_request(
             {
                 "jsonrpc": "2.0",
                 "id": 3,
@@ -87,14 +125,13 @@ def test_mcp_full_workflow_roundtrip() -> None:
                         "task_id": task_id,
                         "action_type": "email",
                         "content": "Fictional MCP email",
-                        "created_by": "agent_mail",
                     },
                 },
             }
         )
         action_id = reg["result"]["structuredContent"]["action"]["action_id"]
 
-        server.handle_request(
+        agent_server.handle_request(
             {
                 "jsonrpc": "2.0",
                 "id": 4,
@@ -103,8 +140,7 @@ def test_mcp_full_workflow_roundtrip() -> None:
             }
         )
 
-        # Executing before approval returns isError=True
-        blocked = server.handle_request(
+        blocked = agent_server.handle_request(
             {
                 "jsonrpc": "2.0",
                 "id": 5,
@@ -114,24 +150,24 @@ def test_mcp_full_workflow_roundtrip() -> None:
         )
         assert blocked["result"]["isError"] is True
 
-        # Human approval -> execute succeeds
-        server.handle_request(
+        # Human approves via AdminMCPServer -> execute succeeds
+        apr_resp = admin_server.handle_request(
             {
                 "jsonrpc": "2.0",
                 "id": 6,
                 "method": "tools/call",
                 "params": {
-                    "name": "ledger_record_approval",
+                    "name": "admin_record_approval",
                     "arguments": {
                         "action_id": action_id,
-                        "approver_id": "human_alex",
-                        "approver_kind": "human",
                         "decision": "approved",
                     },
                 },
             }
         )
-        exec_resp = server.handle_request(
+        assert apr_resp["result"]["isError"] is False
+
+        exec_resp = agent_server.handle_request(
             {
                 "jsonrpc": "2.0",
                 "id": 7,
@@ -145,11 +181,27 @@ def test_mcp_full_workflow_roundtrip() -> None:
         assert exec_resp["result"]["isError"] is False
         assert exec_resp["result"]["structuredContent"]["action"]["status"] == "executed"
 
-        # Summary & OTel export
-        summary = server.handle_request(
+        # Checkpoint & verify via AdminMCPServer
+        cp_resp = admin_server.handle_request(
+            {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "admin_create_checkpoint", "arguments": {}}}
+        )
+        assert cp_resp["result"]["isError"] is False
+        cp_json = cp_resp["result"]["structuredContent"]["checkpoint"]
+
+        ver_resp = admin_server.handle_request(
             {
                 "jsonrpc": "2.0",
-                "id": 8,
+                "id": 9,
+                "method": "tools/call",
+                "params": {"name": "admin_verify_ledger", "arguments": {"anchor_checkpoint": cp_json}},
+            }
+        )
+        assert ver_resp["result"]["structuredContent"]["ok"] is True
+
+        summary = agent_server.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 10,
                 "method": "tools/call",
                 "params": {"name": "ledger_get_summary", "arguments": {"goal_id": "g_mcp"}},
             }
@@ -163,7 +215,8 @@ def test_cli_demo_and_verify(tmp_path) -> None:
     assert demo_res.exit_code == 0
     payload = json.loads(demo_res.output)
     assert payload["summary"]["chain_verified"] is True
-    assert payload["mcp_tools_count"] == 19
+    assert payload["agent_mcp_tools_count"] == 16
+    assert payload["admin_mcp_tools_count"] == 9
     assert payload["otel_spans_exported"] >= 4
 
     db_file = str(tmp_path / "cli_test.db")
@@ -171,27 +224,28 @@ def test_cli_demo_and_verify(tmp_path) -> None:
     assert init_res.exit_code == 0
     ver_res = runner.invoke(cli_main, ["--db", db_file, "verify"])
     assert ver_res.exit_code == 0
-    assert json.loads(ver_res.output)["verified"] is True
+    assert json.loads(ver_res.output)["ok"] is True
 
 
 def test_mcp_remaining_tools_and_stdio_subprocess(tmp_path) -> None:
-    import subprocess
-    import sys
-
     db_path = str(tmp_path / "stdio.db")
+    agent_key_path = tmp_path / "agent_lead.pem"
     with RunLedger(db_path) as ledger:
-        ledger.create_goal(goal_id="g_sub", name="Subprocess Test")
+        keys = register_keys(ledger)
+        keys["agent_lead"].save(agent_key_path)
+        ledger.create_goal(goal_id="g_sub", name="Subprocess Test", actor=keys["human_alex"])
         t, _, _ = ledger.assign_task(
             goal_id="g_sub",
-            from_principal_id="agent_a",
-            to_principal_id="agent_b",
+            from_principal_id="agent_lead",
+            to_principal_id="agent_mail",
             idempotency_key="sub-1",
             title="Subprocess task",
+            actor=keys["agent_lead"],
         )
         task_id = t.task_id
 
     reqs = [
-        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {
             "jsonrpc": "2.0",
@@ -244,7 +298,17 @@ def test_mcp_remaining_tools_and_stdio_subprocess(tmp_path) -> None:
     ]
     stdin_data = "\n".join(json.dumps(r) for r in reqs) + "\n"
     proc = subprocess.run(
-        [sys.executable, "-m", "flowtroupe.mcp_server", "--db", db_path],
+        [
+            sys.executable,
+            "-m",
+            "flowtroupe.mcp_server",
+            "--db",
+            db_path,
+            "--principal-id",
+            "agent_lead",
+            "--key-file",
+            str(agent_key_path),
+        ],
         input=stdin_data,
         text=True,
         capture_output=True,
@@ -252,7 +316,7 @@ def test_mcp_remaining_tools_and_stdio_subprocess(tmp_path) -> None:
         check=True,
     )
     responses = [json.loads(line) for line in proc.stdout.strip().splitlines()]
-    assert len(responses) == 7  # notification produces no response
+    assert len(responses) == 7
     assert all(not r.get("result", {}).get("isError", False) for r in responses)
     chain = responses[4]["result"]["structuredContent"]
     assert len(chain["decisions"]) == 1

@@ -11,24 +11,33 @@ from datetime import datetime, timedelta, timezone
 from click.testing import CliRunner
 
 from examples.marketing_team_12h_cycle_demo import run_marketing_cycle_demo
-from flowtroupe import FaultKind, GateMode, Policy, PrincipalKind, RunLedger
+from flowtroupe import FaultKind, GateMode, Policy, PrincipalKind, RunLedger, SigningKey
 from flowtroupe.cli import main as cli_main
 from flowtroupe.mcp_server import LedgerMCPServer
+from tests.helpers import register_keys
 
 
 def test_all_coordination_fault_detectors_and_otel_events() -> None:
     policy = Policy(gate_mode=GateMode.RECORD_ONLY)
     with RunLedger(":memory:", policy=policy) as ledger:
-        ledger.register_principal(principal_id="human_alex", name="Alex", kind=PrincipalKind.HUMAN)
-        goal = ledger.create_goal(goal_id="g_faults", name="Fault Detection Test", owner="human_alex")
+        keys = register_keys(ledger)
+        k_a = SigningKey.generate("agent_a")
+        k_b = SigningKey.generate("agent_b")
+        ledger.register_principal(
+            principal_id="agent_a", name="A", kind=PrincipalKind.AGENT, public_key=k_a.public_key, actor=keys["human_alex"]
+        )
+        ledger.register_principal(
+            principal_id="agent_b", name="B", kind=PrincipalKind.AGENT, public_key=k_b.public_key, actor=keys["human_alex"]
+        )
+        goal = ledger.create_goal(goal_id="g_faults", name="Fault Detection Test", owner="human_alex", actor=keys["human_alex"])
 
-        # 1. Handoff loop: agent_a -> agent_b -> agent_a
         t1, _, _ = ledger.assign_task(
             goal_id=goal.goal_id,
             from_principal_id="agent_a",
             to_principal_id="agent_b",
             idempotency_key="loop-1",
             title="A to B",
+            actor=k_a,
         )
         t2, _, _ = ledger.assign_task(
             goal_id=goal.goal_id,
@@ -37,43 +46,43 @@ def test_all_coordination_fault_detectors_and_otel_events() -> None:
             to_principal_id="agent_a",
             idempotency_key="loop-2",
             title="B back to A",
+            actor=k_b,
         )
 
-        # 2. Duplicate handoff attempt on t1
         _, _, is_dup = ledger.assign_task(
             goal_id=goal.goal_id,
             from_principal_id="agent_a",
             to_principal_id="agent_b",
             idempotency_key="loop-1",
             title="A to B retry",
+            actor=k_a,
         )
         assert is_dup
 
-        # 3. Duplicate side-effect execution (same target + content_hash executed twice)
         a1 = ledger.register_action_draft(
             task_id=t1.task_id,
             action_type="email",
             target="buyer@example.com",
             content="Identical outreach body",
-            created_by="agent_b",
+            actor=k_b,
         )
         a2 = ledger.register_action_draft(
             task_id=t2.task_id,
             action_type="email",
             target="buyer@example.com",
             content="Identical outreach body",
-            created_by="agent_a",
+            actor=k_a,
         )
-        ledger.execute_action(a1.action_id, executed_by="agent_b")
-        ledger.execute_action(a2.action_id, executed_by="agent_a")
+        ledger.execute_action(a1.action_id, actor=k_b)
+        ledger.execute_action(a2.action_id, actor=k_a)
 
-        # 4. Mutual-wait deadlock (t_wait1 <-> t_wait2)
         tw1, _, _ = ledger.assign_task(
             goal_id=goal.goal_id,
             from_principal_id="agent_lead",
             to_principal_id="agent_c",
             idempotency_key="wait-1",
             title="Waiter 1",
+            actor=keys["agent_lead"],
         )
         tw2, _, _ = ledger.assign_task(
             goal_id=goal.goal_id,
@@ -82,15 +91,14 @@ def test_all_coordination_fault_detectors_and_otel_events() -> None:
             idempotency_key="wait-2",
             title="Waiter 2",
             payload={"depends_on_task_id": tw1.task_id},
+            actor=keys["agent_lead"],
         )
-        # Update tw1 payload to depend on tw2
         ledger.storage.conn.execute(
             "UPDATE tasks SET payload_json = ? WHERE task_id = ?",
             (json.dumps({"depends_on_task_id": tw2.task_id}), tw1.task_id),
         )
         ledger.storage.conn.commit()
 
-        # 5. Conflicting instructions to agent_e on same topic
         ledger.assign_task(
             goal_id=goal.goal_id,
             from_principal_id="agent_lead",
@@ -98,23 +106,24 @@ def test_all_coordination_fault_detectors_and_otel_events() -> None:
             idempotency_key="conf-1",
             title="Push discount",
             payload={"topic": "q1-offer", "directive": "offer_20pct_discount"},
+            actor=keys["agent_lead"],
         )
         ledger.assign_task(
             goal_id=goal.goal_id,
-            from_principal_id="agent_finance",
+            from_principal_id="agent_a",
             to_principal_id="agent_e",
             idempotency_key="conf-2",
             title="Hold price",
             payload={"topic": "q1-offer", "directive": "no_discounts_allowed"},
+            actor=k_a,
         )
 
-        # 6. Action stuck awaiting approval + stale tasks (use future reference clock)
         ledger.register_action_draft(
             task_id=t1.task_id,
             action_type="post",
             target="x:@fictional",
             content="Waiting post",
-            created_by="agent_b",
+            actor=k_b,
             submit_for_approval=True,
         )
 
@@ -134,12 +143,9 @@ def test_all_coordination_fault_detectors_and_otel_events() -> None:
         assert FaultKind.CONFLICTING_INSTRUCTIONS in kinds
         assert FaultKind.STALE_TASK in kinds
 
-        # OTel export includes fault span events on affected task spans
         otlp = ledger.export_otel(goal_id=goal.goal_id, include_faults=True)
         spans = otlp["resourceSpans"][0]["scopeSpans"][0]["spans"]
-        event_names = {
-            ev["name"] for sp in spans for ev in sp.get("events", [])
-        }
+        event_names = {ev["name"] for sp in spans for ev in sp.get("events", [])}
         assert "ledger.fault.handoff_loop" in event_names
         assert "ledger.fault.duplicate_side_effect" in event_names
 
@@ -147,13 +153,15 @@ def test_all_coordination_fault_detectors_and_otel_events() -> None:
 def test_per_goal_cost_rollup_boxrouter_and_budget_alerts(tmp_path) -> None:
     db_file = str(tmp_path / "costs.db")
     with RunLedger(db_file) as ledger:
-        goal = ledger.create_goal(goal_id="g_cost", name="Cost Rollup Test")
+        keys = register_keys(ledger)
+        goal = ledger.create_goal(goal_id="g_cost", name="Cost Rollup Test", actor=keys["human_alex"])
         t1, _, _ = ledger.assign_task(
             goal_id=goal.goal_id,
             from_principal_id="agent_lead",
             to_principal_id="agent_writer",
             idempotency_key="c1",
             title="Write copy",
+            actor=keys["agent_lead"],
         )
         t2, _, _ = ledger.assign_task(
             goal_id=goal.goal_id,
@@ -161,11 +169,11 @@ def test_per_goal_cost_rollup_boxrouter_and_budget_alerts(tmp_path) -> None:
             to_principal_id="agent_coder",
             idempotency_key="c2",
             title="Run sandbox",
+            actor=keys["agent_lead"],
         )
         ledger.set_goal_budget(goal_id="g_cost", max_cost_usd=0.10, warn_ratio=0.8, max_tokens=5000)
 
-        # Record LLM cost via MCP tool
-        mcp = LedgerMCPServer(ledger)
+        mcp = LedgerMCPServer(ledger, keys["agent_lead"])
         r1 = mcp.handle_request(
             {
                 "jsonrpc": "2.0",
@@ -185,7 +193,6 @@ def test_per_goal_cost_rollup_boxrouter_and_budget_alerts(tmp_path) -> None:
         )
         assert r1 is not None and not r1["result"]["isError"]
 
-        # Import BoxRouter execution with measured cost ($0.025 -> total $0.11 > $0.10 exceeded!)
         ledger.import_boxrouter_execution(
             task_id=t2.task_id,
             record={
@@ -214,9 +221,8 @@ def test_per_goal_cost_rollup_boxrouter_and_budget_alerts(tmp_path) -> None:
         assert rollup["by_principal"]["agent_coder"]["cost_usd"] == 0.025
         alert_levels = {(a["metric"], a["level"]) for a in rollup["budget_alerts"]}
         assert ("cost_usd", "exceeded") in alert_levels
-        assert ("tokens", "warning") in alert_levels  # 4200 / 5000 = 84% >= 80%
+        assert ("tokens", "warning") in alert_levels
 
-    # Exercise CLI faults, set-budget, and cost-rollup
     runner = CliRunner()
     res_cost = runner.invoke(cli_main, ["--db", db_file, "cost-rollup", "--goal-id", "g_cost"])
     assert res_cost.exit_code == 0

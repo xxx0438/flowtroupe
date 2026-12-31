@@ -19,14 +19,31 @@ def utc_now() -> datetime:
 
 
 def compute_content_hash(content: Any) -> str:
-    """Compute a deterministic SHA-256 content hash prefixed with 'sha256:'."""
-    if isinstance(content, str):
-        canonical = content.encode("utf-8")
-    else:
-        canonical = json.dumps(
-            content, sort_keys=True, ensure_ascii=False, separators=(",", ":")
-        ).encode("utf-8")
+    """Compute a deterministic SHA-256 hash over canonical JSON, prefixed with 'sha256:'.
+
+    Always JSON-serializes the value (including str) so strings like '{"a":1}'
+    never collide with dicts like {"a": 1}.
+    """
+    canonical = json.dumps(
+        content, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
     return "sha256:" + hashlib.sha256(canonical).hexdigest()
+
+
+def compute_action_hash(
+    action_type: "ActionType | str",
+    target: str,
+    content: Any,
+) -> str:
+    """Compute the approval-binding SHA-256 hash covering action_type, target, and content."""
+    atype = ActionType(action_type).value
+    envelope = {
+        "v": 1,
+        "action_type": atype,
+        "target": target,
+        "content": content,
+    }
+    return compute_content_hash(envelope)
 
 
 class PrincipalKind(str, Enum):
@@ -104,6 +121,8 @@ class Principal(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     kind: PrincipalKind
     platform: str = "generic"
+    public_key: str = ""
+    key_id: str = ""
     metadata: Dict[str, Any] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=utc_now)
 
@@ -233,3 +252,6 @@ class LedgerEvent(BaseModel):
     recorded_at: datetime = Field(default_factory=utc_now)
     prev_hash: str
     event_hash: str
+    actor_id: Optional[str] = None
+    key_id: Optional[str] = None
+    signature: Optional[str] = None

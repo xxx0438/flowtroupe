@@ -1,7 +1,16 @@
 # Copyright (C) 2027 MachineryAEO.
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Model Context Protocol (MCP) JSON-RPC 2.0 stdio server for FlowTroupe."""
+"""Minimal stdio MCP servers (JSON-RPC 2.0) for FlowTroupe.
+
+Surface separation:
+- LedgerMCPServer (flowtroupe-mcp): 16 agent-facing tools bound to an authenticated
+  principal's Ed25519 SigningKey. Contains NO human-only admin/approval/grant tools,
+  and never accepts caller-asserted identity fields or arbitrary OTLP push URLs.
+- AdminMCPServer (flowtroupe-admin-mcp): 9 human/admin-only tools bound to a
+  registered human principal's Ed25519 SigningKey for principal registration,
+  permission grants/revocations, approvals, signed checkpoints, and verification.
+"""
 
 from __future__ import annotations
 
@@ -9,103 +18,99 @@ import argparse
 import json
 import os
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
-from flowtroupe import __version__
-from flowtroupe.errors import LedgerError
+from flowtroupe.auth import Checkpoint, SigningKey
+from flowtroupe.errors import AuthenticationError, HumanApprovalOnlyError, LedgerError
 from flowtroupe.ledger import RunLedger
-from flowtroupe.models import GateMode
+from flowtroupe.models import GateMode, PrincipalKind
 from flowtroupe.policy import Policy
 
-SUPPORTED_PROTOCOL_VERSIONS: Tuple[str, ...] = (
-    "2025-11-25",
-    "2025-06-18",
-    "2025-03-26",
-    "2024-11-05",
-)
-LATEST_PROTOCOL_VERSION: str = SUPPORTED_PROTOCOL_VERSIONS[0]
-
+__version__ = "0.3.0.dev0"
 SERVER_NAME = "flowtroupe"
+ADMIN_SERVER_NAME = "flowtroupe-admin"
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+LATEST_PROTOCOL_VERSION = "2025-06-18"
 
-TOOLS: List[Dict[str, Any]] = [
+AGENT_TOOLS: List[Dict[str, Any]] = [
     {
         "name": "ledger_assign_task",
+        "title": "Assign Task with Deduplication",
         "description": (
-            "Assign or hand off a task from one principal to another with idempotent deduplication "
-            "and W3C trace propagation. Use this when delegating work to a downstream agent instead of "
-            "creating ad-hoc messages; unlike ledger_register_action (which tracks external side effects), "
-            "this records internal task ownership and handoff lineage. If an active task already exists for "
-            "the same (goal_id, to_principal_id, idempotency_key), no duplicate task is created: the existing "
-            "task is returned with is_duplicate=true and a deduplicated handoff event is appended to the local "
-            "SQLite ledger. Reads W3C traceparent from params._meta.traceparent when not explicitly passed."
+            "Assign a task from the authenticated caller principal to a target principal "
+            "with duplicate-assignment deduplication on (goal_id, to_principal_id, idempotency_key) "
+            "and W3C traceparent propagation. Repeated calls append a deduplicated handoff record."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "goal_id": {"type": "string", "description": "Business goal identifier that groups related tasks."},
-                "from_principal_id": {"type": "string", "description": "Identifier of the delegating agent or human."},
-                "to_principal_id": {"type": "string", "description": "Identifier of the receiving agent or human."},
-                "idempotency_key": {"type": "string", "description": "Caller-supplied deduplication key unique per logical assignment."},
-                "title": {"type": "string", "description": "Short human-readable summary of the assigned task."},
-                "payload": {"type": "object", "description": "Optional structured task parameters."},
-                "parent_task_id": {"type": "string", "description": "Optional upstream task_id to continue the causal chain."},
+                "goal_id": {"type": "string", "description": "Business goal identifier."},
+                "to_principal_id": {"type": "string", "description": "Recipient principal ID."},
+                "idempotency_key": {
+                    "type": "string",
+                    "description": "Deduplication key for this assignment.",
+                },
+                "title": {"type": "string", "description": "Short task summary."},
+                "payload": {"type": "object", "description": "Structured task arguments."},
+                "parent_task_id": {"type": "string", "description": "Optional parent task ID."},
                 "channel": {
                     "type": "string",
                     "enum": ["mcp", "a2a", "queue", "schedule", "human", "direct"],
-                    "description": "Handoff transport channel (default: mcp).",
+                    "default": "mcp",
                 },
-                "traceparent": {"type": "string", "description": "Optional W3C traceparent header to inherit trace_id."},
+                "traceparent": {
+                    "type": "string",
+                    "description": "Optional W3C traceparent header.",
+                },
             },
-            "required": ["goal_id", "from_principal_id", "to_principal_id", "idempotency_key", "title"],
-            "additionalProperties": False,
+            "required": ["goal_id", "to_principal_id", "idempotency_key", "title"],
         },
         "annotations": {
-            "title": "Assign Task with Idempotent Handoff",
             "readOnlyHint": False,
             "destructiveHint": False,
-            "idempotentHint": True,
+            "idempotentHint": False,
             "openWorldHint": False,
         },
     },
     {
         "name": "ledger_register_action",
+        "title": "Register External Side-Effect Action Draft",
         "description": (
-            "Register an external side-effect action (such as an email, social post, comment, DM, ticket, "
-            "or webhook) in the local run ledger as a draft or immediately awaiting human approval. Use this "
-            "before sending or publishing anything externally; use ledger_request_approval later if you register "
-            "as draft first, and use ledger_execute_action to record execution. The actor kind of created_by is "
-            "recorded on the action: agent actions outside that agent's human-granted permissions need human approval before execution in block mode, while "
-            "actions inside granted permissions, and actions by humans or non-agent automation (CI), are recorded but never blocked. Appends a "
-            "SHA-256 content-hashed action record to the local SQLite ledger and never transmits external messages."
+            "Register an external side-effect action as a draft (or immediately awaiting_approval) "
+            "signed by and attributed to the authenticated caller principal. Computes a canonical "
+            "SHA-256 hash covering action_type, target, and content."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task_id": {"type": "string", "description": "Existing task_id that produced this external action."},
+                "task_id": {"type": "string"},
                 "action_type": {
                     "type": "string",
-                    "enum": ["email", "post", "comment", "dm", "ticket", "webhook", "api_write", "other"],
-                    "description": "Category of external side effect.",
+                    "enum": [
+                        "email",
+                        "post",
+                        "comment",
+                        "dm",
+                        "ticket",
+                        "webhook",
+                        "api_write",
+                        "other",
+                    ],
                 },
-                "content": {"description": "Exact draft content (string or JSON object) to be SHA-256 hashed for approval binding."},
-                "created_by": {"type": "string", "description": "Principal ID of the actor that drafted the action (agent, human, or automation)."},
-                "created_by_kind": {
+                "target": {"type": "string", "default": ""},
+                "content": {"description": "Action payload (string or JSON object)."},
+                "submit_for_approval": {"type": "boolean", "default": False},
+                "action_label": {
                     "type": "string",
-                    "enum": ["agent", "human", "automation", "ci", "system"],
-                    "description": "Optional actor kind, used only when created_by is not registered. Unregistered principals cannot claim human/automation/system; they are recorded as unknown and gated like agents.",
-                },
-                "target": {"type": "string", "description": "Recipient, channel, or destination identifier."},
-                "action_label": {"type": "string", "description": "Optional specific action name used for permission matching, e.g. send_email, post_x, or git_push. If omitted, permissions match the action_type."},
-                "submit_for_approval": {
-                    "type": "boolean",
-                    "description": "When true, immediately transition from draft to awaiting_approval (default: false).",
+                    "description": (
+                        "Optional narrowing label (e.g. 'newsletter' for 'email:newsletter' "
+                        "or custom label when action_type='other'). Cannot override action_type."
+                    ),
                 },
             },
-            "required": ["task_id", "action_type", "content", "created_by"],
-            "additionalProperties": False,
+            "required": ["task_id", "action_type", "content"],
         },
         "annotations": {
-            "title": "Register External Action Draft",
             "readOnlyHint": False,
             "destructiveHint": False,
             "idempotentHint": False,
@@ -114,22 +119,17 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "ledger_request_approval",
+        "title": "Request Human Approval for Action",
         "description": (
-            "Transition an existing draft (or previously rejected) action into awaiting_approval so it appears "
-            "in the human reviewer queue. Use this after ledger_register_action when submit_for_approval was false; "
-            "use ledger_list_pending_approvals to inspect the queue. Idempotent when the action is already "
-            "awaiting_approval. Modifies only the local SQLite ledger."
+            "Move an existing draft action into awaiting_approval so a registered human "
+            "can review and approve it out-of-band via the CLI or admin MCP server."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {
-                "action_id": {"type": "string", "description": "Action ID returned by ledger_register_action."},
-            },
+            "properties": {"action_id": {"type": "string"}},
             "required": ["action_id"],
-            "additionalProperties": False,
         },
         "annotations": {
-            "title": "Request Human Approval for Action",
             "readOnlyHint": False,
             "destructiveHint": False,
             "idempotentHint": True,
@@ -137,74 +137,26 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
-        "name": "ledger_record_approval",
-        "description": (
-            "Record a human reviewer's approval or rejection for a specific action version bound to its SHA-256 "
-            "content hash. Enforces the human-only approval rule: any non-human approver_kind or registered agent "
-            "principal is rejected with an error. Use this only when a human reviewer has explicitly approved or "
-            "rejected the exact draft; unlike ledger_execute_action, this does not execute the action. Appends an "
-            "immutable approval record to the local SQLite ledger."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "action_id": {"type": "string", "description": "Action ID being approved or rejected."},
-                "approver_id": {"type": "string", "description": "Human principal ID making the decision."},
-                "approver_kind": {
-                    "type": "string",
-                    "enum": ["human", "agent", "system"],
-                    "description": "Principal kind of the approver; only 'human' is accepted.",
-                },
-                "decision": {
-                    "type": "string",
-                    "enum": ["approved", "rejected"],
-                    "description": "Human review decision.",
-                },
-                "content_hash": {
-                    "type": "string",
-                    "description": "Optional SHA-256 content hash the human reviewed; must match the current action hash.",
-                },
-                "reason": {"type": "string", "description": "Optional rationale for the decision."},
-                "expires_in_seconds": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "Optional TTL in seconds after which the approval expires.",
-                },
-            },
-            "required": ["action_id", "approver_id", "approver_kind", "decision"],
-            "additionalProperties": False,
-        },
-        "annotations": {
-            "title": "Record Human-Only Approval Decision",
-            "readOnlyHint": False,
-            "destructiveHint": False,
-            "idempotentHint": False,
-            "openWorldHint": False,
-        },
-    },
-    {
         "name": "ledger_execute_action",
+        "title": "Gate-Check and Execute Action",
         "description": (
-            "Check the approval gate and record execution of an external action with its execution receipt. "
-            "The gate is permission-based and distinguishes agent vs. non-agent actors: the actor is executed_by when given, otherwise "
-            "the action creator. An agent action inside a permission granted to that agent by a human is allowed and recorded without approval. In default 'block' gate mode, an agent (or unknown) actor acting outside its permissions is refused with an error "
-            "(and an action.execution_blocked event is logged) unless a valid, non-expired human approval matches "
-            "the action's current content and target. Human, automation/CI, and system actors are never blocked. "
-            "In 'record_only' mode, an agent execution outside its permissions is recorded with unapproved_execution=true. "
-            "Use ledger_record_approval for the human decision itself. Updates only the local SQLite ledger."
+            "Gate-check and record execution of an action attributed to the authenticated "
+            "caller principal. Agent actions inside human-granted permissions pass; outside "
+            "permissions are blocked in block mode without a valid human approval matching "
+            "the action's binding hash. Rejected, cancelled, and failed actions never execute."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action_id": {"type": "string", "description": "Action ID to gate-check and mark executed."},
-                "executed_by": {"type": "string", "description": "Principal ID of the actor executing the action. Its registered kind decides gating: agents (and unknown actors) are checked against human-granted permissions and need human approval only outside those permissions in block mode; humans, automation/CI, and system actors are never blocked."},
-                "receipt": {"type": "object", "description": "Optional external delivery receipt (message ID, URL, status)."},
+                "action_id": {"type": "string"},
+                "receipt": {
+                    "type": "object",
+                    "description": "External execution receipt (message ID, URL, HTTP status).",
+                },
             },
             "required": ["action_id"],
-            "additionalProperties": False,
         },
         "annotations": {
-            "title": "Gate-Check and Record Action Execution",
             "readOnlyHint": False,
             "destructiveHint": False,
             "idempotentHint": False,
@@ -213,20 +165,13 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "ledger_list_pending_approvals",
-        "description": (
-            "List all external actions currently in awaiting_approval status for human review. Use this to "
-            "display the approval queue; use ledger_get_summary for aggregate counts across all statuses "
-            "(draft, awaiting_approval, approved, executed, rejected). Strictly read-only with no side effects."
-        ),
+        "title": "List Actions Awaiting Approval",
+        "description": "List all actions currently in awaiting_approval status, optionally filtered by goal_id.",
         "inputSchema": {
             "type": "object",
-            "properties": {
-                "goal_id": {"type": "string", "description": "Optional goal_id filter."},
-            },
-            "additionalProperties": False,
+            "properties": {"goal_id": {"type": "string"}},
         },
         "annotations": {
-            "title": "List Pending Human Approvals",
             "readOnlyHint": True,
             "destructiveHint": False,
             "idempotentHint": True,
@@ -235,22 +180,19 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "ledger_get_causal_chain",
+        "title": "Get Cross-Agent Causal Chain",
         "description": (
-            "Trace the complete cross-agent causal chain for a task_id or action_id, walking up to the root "
-            "task and returning all linked tasks, handoffs, actions, human approvals, decision references, "
-            "BoxRouter sandbox executions, and business outcomes. Use this for audit and root-cause inspection; "
-            "use ledger_export_otel to export traces in OTLP/JSON format. Strictly read-only."
+            "Reconstruct the full causal chain (ancestor tasks, handoffs, actions, approvals, "
+            "decisions, BoxRouter executions, outcomes, and hash-chained events) for a task_id or action_id."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task_id": {"type": "string", "description": "Task ID to trace (provide task_id or action_id)."},
-                "action_id": {"type": "string", "description": "Action ID to trace (provide task_id or action_id)."},
+                "task_id": {"type": "string"},
+                "action_id": {"type": "string"},
             },
-            "additionalProperties": False,
         },
         "annotations": {
-            "title": "Get Cross-Agent Causal Chain",
             "readOnlyHint": True,
             "destructiveHint": False,
             "idempotentHint": True,
@@ -259,35 +201,28 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "ledger_attach_decision",
+        "title": "Attach Structured Decision Reference",
         "description": (
-            "Attach a structured decision reference (such as a Jev classification choice and confidence score) "
-            "to an existing task so audit trails show why a downstream action was chosen. Accepts either explicit "
-            "choice/confidence fields or a full Jev ClassificationResult dict under jev_classification. Appends "
-            "a decision record to the local SQLite ledger."
+            "Attach a structured decision reference (e.g. from Jev/InquiryOS) to a task, "
+            "recording choice, confidence, alternatives summary, and model version."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task_id": {"type": "string", "description": "Existing task_id to attach the decision reference to."},
-                "choice": {"type": "string", "description": "Selected decision label (required unless jev_classification is given)."},
-                "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Decision confidence between 0 and 1."},
-                "source": {"type": "string", "description": "Decision engine source name (default: jev)."},
-                "alternatives_summary": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Optional reason codes or alternative options considered.",
-                },
-                "model_version": {"type": "string", "description": "Optional decision model or engine version."},
+                "task_id": {"type": "string"},
+                "choice": {"type": "string"},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                "source": {"type": "string", "default": "jev"},
+                "alternatives_summary": {"type": "array", "items": {"type": "string"}},
+                "model_version": {"type": "string", "default": ""},
                 "jev_classification": {
                     "type": "object",
-                    "description": "Optional Jev ClassificationResult payload; parsed automatically when provided.",
+                    "description": "Optional raw Jev classification dict; when given, choice/confidence are extracted automatically.",
                 },
             },
             "required": ["task_id"],
-            "additionalProperties": False,
         },
         "annotations": {
-            "title": "Attach Structured Decision Reference",
             "readOnlyHint": False,
             "destructiveHint": False,
             "idempotentHint": False,
@@ -296,23 +231,20 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "ledger_import_boxrouter_execution",
+        "title": "Import BoxRouter Sandbox Execution Record",
         "description": (
-            "Import a BoxRouter sandbox execution record (TaskRecord, SandboxRecord, or AuditEvent JSON object) "
-            "and link it to a ledger task, preserving provider_id, sandbox_id, network policy, exit_code, cost, "
-            "and egress_blocked status. Use this to unify sandbox logs with the cross-agent causal chain without "
-            "re-running code. Writes only to the local SQLite ledger."
+            "Import a BoxRouter execution record (provider, sandbox_id, job_id, egress policy, "
+            "egress_blocked, status, exit_code, cost) and link it to a task."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task_id": {"type": "string", "description": "Existing task_id to link the execution record to."},
-                "record": {"type": "object", "description": "BoxRouter TaskRecord, SandboxRecord, or AuditEvent JSON dictionary."},
+                "task_id": {"type": "string"},
+                "record": {"type": "object", "description": "Raw BoxRouter execution record JSON."},
             },
             "required": ["task_id", "record"],
-            "additionalProperties": False,
         },
         "annotations": {
-            "title": "Import BoxRouter Execution Record",
             "readOnlyHint": False,
             "destructiveHint": False,
             "idempotentHint": False,
@@ -321,30 +253,27 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "ledger_record_outcome",
+        "title": "Record Down-Stream Outcome",
         "description": (
-            "Record a real-world business outcome (e.g., reply, lead, deal, bounce) or import a Jev "
-            "'jev-app-human-review-labels-v1' label export and link it back to an action_id or task_id. "
-            "Use this to close the feedback loop from downstream outcomes back to the causal chain of agent "
-            "actions. Writes only to the local SQLite ledger."
+            "Record a downstream outcome (e.g. human reply, approval, bounce, or Jev label export) "
+            "linked to an action_id and/or task_id."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action_id": {"type": "string", "description": "Action ID that produced the outcome (provide action_id or task_id)."},
-                "task_id": {"type": "string", "description": "Task ID associated with the outcome (provide action_id or task_id)."},
-                "outcome_type": {"type": "string", "description": "Outcome label (e.g., reply, lead, deal, human_review)."},
-                "source": {"type": "string", "description": "Origin of the outcome label (default: human)."},
-                "labels": {"type": "object", "description": "Optional structured outcome metadata or Jev label fields."},
-                "consented": {"type": "boolean", "description": "Whether the outcome label is consented for feedback export."},
+                "outcome_type": {"type": "string"},
+                "action_id": {"type": "string"},
+                "task_id": {"type": "string"},
+                "source": {"type": "string", "default": "human"},
+                "labels": {"type": "object"},
+                "consented": {"type": "boolean", "default": False},
                 "jev_labels_export": {
                     "type": "object",
-                    "description": "Optional Jev 'jev-app-human-review-labels-v1' payload to import multiple records.",
+                    "description": "Optional Jev export_labels JSON payload.",
                 },
             },
-            "additionalProperties": False,
         },
         "annotations": {
-            "title": "Record Outcome or Jev Label Feedback",
             "readOnlyHint": False,
             "destructiveHint": False,
             "idempotentHint": False,
@@ -353,23 +282,17 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "ledger_export_otel",
-        "description": (
-            "Export tasks, handoffs, external actions, human approvals, BoxRouter executions, and outcomes as "
-            "an OpenTelemetry OTLP/JSON ExportTraceServiceRequest document ready for Langfuse, Arize Phoenix, "
-            "or any OTLP-compatible collector. Use ledger_get_causal_chain for human-readable ledger JSON; use "
-            "this tool for OpenTelemetry interop. Strictly read-only."
-        ),
+        "title": "Export OpenTelemetry OTLP/JSON",
+        "description": "Export tasks, handoffs, actions, approvals, and BoxRouter executions as OpenTelemetry OTLP/JSON spans.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "goal_id": {"type": "string", "description": "Optional goal_id to scope exported spans."},
-                "task_id": {"type": "string", "description": "Optional task_id to export only its causal chain."},
-                "service_name": {"type": "string", "description": "OTel resource service.name (default: flowtroupe)."},
+                "goal_id": {"type": "string"},
+                "task_id": {"type": "string"},
+                "service_name": {"type": "string", "default": "flowtroupe"},
             },
-            "additionalProperties": False,
         },
         "annotations": {
-            "title": "Export OpenTelemetry OTLP/JSON Traces",
             "readOnlyHint": True,
             "destructiveHint": False,
             "idempotentHint": True,
@@ -378,21 +301,13 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "ledger_get_summary",
-        "description": (
-            "Return an aggregate ledger report distinguishing draft, awaiting_approval, approved, executed, and "
-            "rejected actions, along with approver attribution, duplicate handoffs prevented, unapproved execution "
-            "count, and SHA-256 hash-chain integrity status. Use this for periodic status reports; use "
-            "ledger_list_pending_approvals when you only need the approval queue. Strictly read-only."
-        ),
+        "title": "Get Run Ledger Summary",
+        "description": "Return counts of tasks, handoffs, deduplicated assignments, actions by status, and ledger verification status.",
         "inputSchema": {
             "type": "object",
-            "properties": {
-                "goal_id": {"type": "string", "description": "Optional goal_id filter."},
-            },
-            "additionalProperties": False,
+            "properties": {"goal_id": {"type": "string"}},
         },
         "annotations": {
-            "title": "Get Run Ledger Summary Report",
             "readOnlyHint": True,
             "destructiveHint": False,
             "idempotentHint": True,
@@ -401,32 +316,25 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "ledger_detect_faults",
+        "title": "Detect Multi-Agent Coordination Faults",
         "description": (
-            "Run coordination-fault detectors over the local run ledger to find duplicate executed side effects, "
-            "duplicate handoff attempts, handoff cycles/loops, mutual-waiting task deadlocks, actions stuck "
-            "awaiting human approval beyond a threshold, conflicting instructions to the same principal within "
-            "a goal, and stale/abandoned active tasks. Use this for operational health checks and alerting; "
-            "use ledger_get_summary for basic status counts. Strictly read-only with no side effects."
+            "Scan the run ledger for 7 coordination faults: duplicate side effects, duplicate "
+            "assignments, handoff loops, deadlocks, stalled approvals, conflicting instructions, "
+            "and stale tasks."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "goal_id": {"type": "string", "description": "Optional goal_id filter."},
-                "stale_threshold_seconds": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "Age in seconds after which an active task without updates is flagged stale (default: 3600).",
-                },
+                "goal_id": {"type": "string"},
+                "stale_threshold_seconds": {"type": "integer", "minimum": 1, "default": 3600},
                 "approval_wait_threshold_seconds": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "Wait time in seconds after which an awaiting_approval action is flagged stuck (default: 1800).",
+                    "default": 1800,
                 },
             },
-            "additionalProperties": False,
         },
         "annotations": {
-            "title": "Detect Multi-Agent Coordination Faults",
             "readOnlyHint": True,
             "destructiveHint": False,
             "idempotentHint": True,
@@ -435,33 +343,27 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "ledger_record_cost",
-        "description": (
-            "Record token, compute, sandbox, or external API usage cost for a specific ledger task and principal "
-            "so spend can be rolled up by business goal. Use this after model or tool calls; BoxRouter execution "
-            "costs imported via ledger_import_boxrouter_execution are already rolled up automatically so do not "
-            "record them twice. Appends a cost entry to the local SQLite ledger."
-        ),
+        "title": "Record Token or Compute Cost",
+        "description": "Record LLM token or compute/API cost linked to a task, goal, and principal.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task_id": {"type": "string", "description": "Existing task_id to attribute the cost to."},
-                "principal_id": {"type": "string", "description": "Agent or principal that incurred the cost."},
-                "cost_usd": {"type": "number", "minimum": 0.0, "description": "Cost in US dollars."},
+                "task_id": {"type": "string"},
+                "principal_id": {"type": "string"},
+                "cost_usd": {"type": "number", "minimum": 0},
                 "category": {
                     "type": "string",
-                    "enum": ["llm_tokens", "compute", "sandbox", "external_api", "other"],
-                    "description": "Cost category (default: llm_tokens).",
+                    "enum": ["llm_tokens", "sandbox", "api_call", "other"],
+                    "default": "llm_tokens",
                 },
-                "input_tokens": {"type": "integer", "minimum": 0, "description": "Optional input token count."},
-                "output_tokens": {"type": "integer", "minimum": 0, "description": "Optional output token count."},
-                "source": {"type": "string", "description": "Originating model or billing source (default: agent)."},
-                "metadata": {"type": "object", "description": "Optional structured billing metadata."},
+                "input_tokens": {"type": "integer", "minimum": 0, "default": 0},
+                "output_tokens": {"type": "integer", "minimum": 0, "default": 0},
+                "source": {"type": "string", "default": "agent"},
+                "metadata": {"type": "object"},
             },
             "required": ["task_id", "principal_id", "cost_usd"],
-            "additionalProperties": False,
         },
         "annotations": {
-            "title": "Record Task Cost and Token Usage",
             "readOnlyHint": False,
             "destructiveHint": False,
             "idempotentHint": False,
@@ -470,21 +372,16 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "ledger_get_cost_rollup",
+        "title": "Get Per-Goal Cost Rollup & Budget Alerts",
         "description": (
-            "Return per-goal, per-principal, and per-category cost and token rollups across recorded task costs "
-            "plus imported BoxRouter sandbox execution costs, together with any goal budget warning or exceeded "
-            "alerts. Use this to track spend by business objective; use ledger_record_cost to log new usage. "
-            "Strictly read-only with no side effects."
+            "Roll up total USD and token costs per business goal (including BoxRouter sandbox "
+            "execution costs) with per-principal and per-category breakdowns plus budget alerts."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {
-                "goal_id": {"type": "string", "description": "Optional goal_id filter."},
-            },
-            "additionalProperties": False,
+            "properties": {"goal_id": {"type": "string"}},
         },
         "annotations": {
-            "title": "Get Per-Goal Cost and Budget Rollup",
             "readOnlyHint": True,
             "destructiveHint": False,
             "idempotentHint": True,
@@ -493,127 +390,276 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "ledger_push_otel",
+        "title": "Push OTLP/JSON Spans to Operator-Configured Collector",
         "description": (
-            "Push exported OpenTelemetry OTLP/JSON spans (including coordination-fault span events) over HTTP POST "
-            "to a user-configured OTLP/HTTP collector endpoint with exponential-backoff retries on 429/5xx/network "
-            "errors. Sensitive header values (Authorization, API keys, tokens) are redacted from all returned "
-            "diagnostics and never logged. Use ledger_export_otel for local read-only JSON export without network I/O."
+            "Push FlowTroupe OTLP/JSON spans via HTTP POST to the operator-configured "
+            "OTLP/HTTP collector endpoint (--otlp-endpoint / FLOWTROUPE_OTLP_ENDPOINT) "
+            "with exponential-backoff retries and secret-header redaction."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "endpoint": {"type": "string", "description": "Full OTLP/HTTP trace endpoint URL (e.g., http://localhost:4318/v1/traces)."},
-                "headers": {"type": "object", "description": "Optional HTTP headers (e.g., Authorization); secret values are redacted in responses."},
-                "goal_id": {"type": "string", "description": "Optional goal_id to scope pushed spans."},
-                "task_id": {"type": "string", "description": "Optional task_id to push only its causal chain."},
-                "max_retries": {"type": "integer", "minimum": 0, "maximum": 10, "description": "Retry count on transient errors (default: 3)."},
-                "timeout_seconds": {"type": "number", "minimum": 0.5, "description": "Per-request timeout in seconds (default: 10.0)."},
+                "timeout_seconds": {"type": "number", "minimum": 0.1, "default": 10.0},
+                "max_retries": {"type": "integer", "minimum": 0, "maximum": 10, "default": 3},
+                "goal_id": {"type": "string"},
+                "task_id": {"type": "string"},
             },
-            "required": ["endpoint"],
-            "additionalProperties": False,
         },
         "annotations": {
-            "title": "Push OpenTelemetry Traces via OTLP/HTTP",
-            "readOnlyHint": False,
+            "readOnlyHint": True,
             "destructiveHint": False,
-            "idempotentHint": True,
+            "idempotentHint": False,
             "openWorldHint": True,
         },
     },
-
-    {
-        "name": "ledger_grant_permission",
-        "description": (
-            "Grant one agent a permission of the form (agent, action, optional target pattern, optional expiry). "
-            "Only a registered human principal may grant: granted_by must be registered as human, and granted_by_kind "
-            "must be human. Agent, automation, system, and unregistered callers are rejected, so an agent cannot grant "
-            "itself or another agent a permission. The grant is appended as a permission.granted ledger event. "
-            "An agent action matching an active grant is allowed without human approval. Updates only the local SQLite ledger."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "agent_id": {"type": "string", "description": "Agent principal that receives the permission."},
-                "action": {"type": "string", "description": "Action name, matched against the action's action_label or action_type, e.g. send_email, email, post_x, git_push."},
-                "granted_by": {"type": "string", "description": "Registered human principal granting the permission."},
-                "granted_by_kind": {"type": "string", "enum": ["human", "agent", "automation", "ci", "system"], "description": "Caller kind. Must be human; non-human callers are rejected."},
-                "target_pattern": {"type": "string", "description": "Optional target pattern: exact target, bare domain (example.com matches user@example.com), or glob (* ? [)."},
-                "expires_in_seconds": {"type": "integer", "minimum": 1, "description": "Optional lifetime in seconds. Omit for no expiry."}
-            },
-            "required": ["agent_id", "action", "granted_by", "granted_by_kind"],
-            "additionalProperties": False
-        },
-        "annotations": {
-            "title": "Grant Agent Permission (Human Only)",
-            "readOnlyHint": False,
-            "destructiveHint": False,
-            "idempotentHint": False,
-            "openWorldHint": False
-        }
-    },
-    {
-        "name": "ledger_revoke_permission",
-        "description": (
-            "Revoke a previously granted agent permission. Only a registered human principal may revoke: revoked_by must "
-            "be registered as human and revoked_by_kind must be human. Agent and other non-human callers are rejected. "
-            "The revocation is appended as a permission.revoked ledger event. Updates only the local SQLite ledger."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "permission_id": {"type": "string", "description": "Permission ID to revoke."},
-                "revoked_by": {"type": "string", "description": "Registered human principal revoking the permission."},
-                "revoked_by_kind": {"type": "string", "enum": ["human", "agent", "automation", "ci", "system"], "description": "Caller kind. Must be human; non-human callers are rejected."}
-            },
-            "required": ["permission_id", "revoked_by", "revoked_by_kind"],
-            "additionalProperties": False
-        },
-        "annotations": {
-            "title": "Revoke Agent Permission (Human Only)",
-            "readOnlyHint": False,
-            "destructiveHint": False,
-            "idempotentHint": True,
-            "openWorldHint": False
-        }
-    },
     {
         "name": "ledger_list_permissions",
+        "title": "List Human-Granted Agent Permissions",
         "description": (
-            "List human-granted agent permissions, optionally filtered by agent_id. By default includes revoked and "
-            "expired permissions; set include_inactive=false to return only currently active grants. Read-only."
+            "List permissions granted to agents (read-only), optionally filtered by agent_id "
+            "and whether revoked or expired permissions are included."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "agent_id": {"type": "string", "description": "Optional agent principal to filter permissions."},
-                "include_inactive": {"type": "boolean", "description": "Include revoked and expired permissions (default: true)."}
+                "agent_id": {"type": "string"},
+                "include_inactive": {"type": "boolean", "default": True},
             },
-            "additionalProperties": False
         },
         "annotations": {
-            "title": "List Agent Permissions",
             "readOnlyHint": True,
             "destructiveHint": False,
             "idempotentHint": True,
-            "openWorldHint": False
-        }
+            "openWorldHint": False,
+        },
+    },
+]
+
+# Keep TOOLS alias pointing to AGENT_TOOLS for callers inspecting default MCP tools.
+TOOLS = AGENT_TOOLS
+
+ADMIN_TOOLS: List[Dict[str, Any]] = [
+    {
+        "name": "admin_register_principal",
+        "title": "Register Principal with Ed25519 Public Key",
+        "description": (
+            "Register a new agent, human, or automation/CI principal with its Ed25519 public key. "
+            "Signed by the authenticated human administrator bound to this admin MCP server."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "principal_id": {"type": "string"},
+                "name": {"type": "string"},
+                "kind": {
+                    "type": "string",
+                    "enum": ["agent", "human", "automation", "ci", "system"],
+                },
+                "public_key": {
+                    "type": "string",
+                    "description": "Ed25519 public key in 'ed25519:<base64>' format.",
+                },
+                "platform": {"type": "string", "default": "generic"},
+                "metadata": {"type": "object"},
+            },
+            "required": ["principal_id", "name", "kind", "public_key"],
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "admin_change_principal_kind",
+        "title": "Change Principal Kind (Audited)",
+        "description": (
+            "Explicitly change an existing principal's kind and record a signed "
+            "principal.kind_changed event. Requires authenticated human administrator."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "principal_id": {"type": "string"},
+                "new_kind": {
+                    "type": "string",
+                    "enum": ["agent", "human", "automation", "ci", "system"],
+                },
+                "reason": {"type": "string", "default": ""},
+            },
+            "required": ["principal_id", "new_kind"],
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "admin_grant_permission",
+        "title": "Grant Agent Permission",
+        "description": (
+            "Grant an agent a permission (agent, action, optional target_pattern, optional expiry). "
+            "Signed by the authenticated human administrator bound to this admin MCP server."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "agent_id": {"type": "string"},
+                "action": {
+                    "type": "string",
+                    "description": "ActionType (e.g. 'email'), narrowed form ('email:newsletter'), or custom label for 'other'.",
+                },
+                "target_pattern": {"type": "string"},
+                "expires_in_seconds": {"type": "integer", "minimum": 1},
+            },
+            "required": ["agent_id", "action"],
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "admin_revoke_permission",
+        "title": "Revoke Agent Permission",
+        "description": (
+            "Revoke a previously granted agent permission. Signed by the authenticated human administrator."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"permission_id": {"type": "string"}},
+            "required": ["permission_id"],
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "admin_list_permissions",
+        "title": "List Agent Permissions",
+        "description": "List granted permissions, optionally filtered by agent_id and active state.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "agent_id": {"type": "string"},
+                "include_inactive": {"type": "boolean", "default": True},
+            },
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "admin_record_approval",
+        "title": "Record Human Approval or Rejection",
+        "description": (
+            "Approve or reject an action currently in awaiting_approval status, bound to its "
+            "canonical SHA-256 hash (covering action_type, target, and content). Signed by the "
+            "authenticated human administrator."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action_id": {"type": "string"},
+                "decision": {"type": "string", "enum": ["approved", "rejected"]},
+                "content_hash": {"type": "string"},
+                "reason": {"type": "string", "default": ""},
+                "expires_in_seconds": {"type": "integer", "minimum": 1},
+            },
+            "required": ["action_id", "decision"],
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "admin_list_pending_approvals",
+        "title": "List Actions Awaiting Approval",
+        "description": "List all actions currently in awaiting_approval status.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"goal_id": {"type": "string"}},
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "admin_create_checkpoint",
+        "title": "Create Signed Ledger Checkpoint",
+        "description": (
+            "Sign and persist a head checkpoint (head_seq, event_count, head_hash) with the "
+            "human administrator's Ed25519 key for export and external anchoring."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "admin_verify_ledger",
+        "title": "Verify Ledger Hash Chain, Signatures & State",
+        "description": (
+            "Verify the SHA-256 hash chain, Ed25519 event signatures, sqlite_sequence tail "
+            "truncation check, materialized state table reconciliation, and optional external checkpoint."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "anchor_checkpoint": {
+                    "type": "object",
+                    "description": "Optional externally stored Checkpoint JSON object to verify against.",
+                }
+            },
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
     },
 ]
 
 
-class LedgerMCPServer:
-    """JSON-RPC 2.0 MCP server exposing FlowTroupe tools."""
+class _BaseMCPServer:
+    """Shared JSON-RPC 2.0 stdio transport for FlowTroupe MCP servers."""
 
-    def __init__(self, ledger: RunLedger) -> None:
+    server_name: str = SERVER_NAME
+    tools: List[Dict[str, Any]] = []
+
+    def __init__(self, ledger: RunLedger, actor_key: SigningKey) -> None:
         self.ledger = ledger
+        self.actor_key = actor_key
 
     def handle_request(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         req_id = request.get("id")
         method = request.get("method")
         params = request.get("params") or {}
 
-        # Notifications have no id and expect no response.
-        if method == "notifications/initialized" or (req_id is None and str(method).startswith("notifications/")):
+        if method == "notifications/initialized" or (
+            req_id is None and str(method).startswith("notifications/")
+        ):
             return None
 
         if method == "initialize":
@@ -629,7 +675,7 @@ class LedgerMCPServer:
                 "result": {
                     "protocolVersion": version,
                     "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": SERVER_NAME, "version": __version__},
+                    "serverInfo": {"name": self.server_name, "version": __version__},
                 },
             }
 
@@ -637,7 +683,7 @@ class LedgerMCPServer:
             return {"jsonrpc": "2.0", "id": req_id, "result": {}}
 
         if method == "tools/list":
-            return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": self.tools}}
 
         if method == "tools/call":
             tool_name = params.get("name")
@@ -691,11 +737,71 @@ class LedgerMCPServer:
     def _dispatch_tool(
         self, tool_name: str, args: Dict[str, Any], meta: Dict[str, Any]
     ) -> Dict[str, Any]:
+        raise NotImplementedError
+
+    def serve_stdio(self) -> None:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+            except json.JSONDecodeError as exc:
+                resp = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": f"Parse error: {exc}"},
+                }
+                sys.stdout.write(json.dumps(resp) + "\n")
+                sys.stdout.flush()
+                continue
+            if not isinstance(req, dict):
+                resp = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32600, "message": "Invalid Request: expected JSON object"},
+                }
+                sys.stdout.write(json.dumps(resp) + "\n")
+                sys.stdout.flush()
+                continue
+            resp = self.handle_request(req)
+            if resp is not None:
+                sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                sys.stdout.flush()
+
+
+class LedgerMCPServer(_BaseMCPServer):
+    """Agent-facing JSON-RPC 2.0 MCP server (16 tools; zero human-admin tools)."""
+
+    server_name = SERVER_NAME
+    tools = AGENT_TOOLS
+
+    def __init__(
+        self,
+        ledger: RunLedger,
+        actor_key: SigningKey,
+        *,
+        otlp_endpoint: Optional[str] = None,
+        otlp_headers: Optional[Dict[str, str]] = None,
+        otlp_allowed_endpoints: Optional[List[str]] = None,
+    ) -> None:
+        # Verify the bound principal is registered and matches its public key.
+        ledger._authenticate_actor(actor_key, verb="start agent MCP server")
+        super().__init__(ledger, actor_key)
+        self.otlp_endpoint = otlp_endpoint
+        self.otlp_headers = dict(otlp_headers) if otlp_headers else None
+        self.otlp_allowed_endpoints = (
+            list(otlp_allowed_endpoints) if otlp_allowed_endpoints is not None else None
+        )
+
+    def _dispatch_tool(
+        self, tool_name: str, args: Dict[str, Any], meta: Dict[str, Any]
+    ) -> Dict[str, Any]:
         if tool_name == "ledger_assign_task":
             tp = args.get("traceparent") or meta.get("traceparent")
             task, handoff, is_dup = self.ledger.assign_task(
                 goal_id=args["goal_id"],
-                from_principal_id=args["from_principal_id"],
+                from_principal_id=self.actor_key.principal_id,
                 to_principal_id=args["to_principal_id"],
                 idempotency_key=args["idempotency_key"],
                 title=args["title"],
@@ -704,6 +810,7 @@ class LedgerMCPServer:
                 channel=args.get("channel", "mcp"),
                 traceparent=tp,
                 tracestate=meta.get("tracestate"),
+                actor=self.actor_key,
             )
             return {
                 "task": task.model_dump(mode="json"),
@@ -716,38 +823,22 @@ class LedgerMCPServer:
                 task_id=args["task_id"],
                 action_type=args["action_type"],
                 content=args["content"],
-                created_by=args["created_by"],
+                actor=self.actor_key,
                 target=args.get("target", ""),
                 submit_for_approval=bool(args.get("submit_for_approval", False)),
-                created_by_kind=args.get("created_by_kind"),
                 action_label=args.get("action_label"),
             )
             return {"action": act.model_dump(mode="json")}
 
         if tool_name == "ledger_request_approval":
-            act = self.ledger.request_approval(args["action_id"])
+            act = self.ledger.request_approval(args["action_id"], actor=self.actor_key)
             return {"action": act.model_dump(mode="json")}
-
-        if tool_name == "ledger_record_approval":
-            apr, act = self.ledger.record_approval(
-                action_id=args["action_id"],
-                approver_id=args["approver_id"],
-                approver_kind=args["approver_kind"],
-                decision=args["decision"],
-                content_hash=args.get("content_hash"),
-                reason=args.get("reason", ""),
-                expires_in_seconds=args.get("expires_in_seconds"),
-            )
-            return {
-                "approval": apr.model_dump(mode="json"),
-                "action": act.model_dump(mode="json"),
-            }
 
         if tool_name == "ledger_execute_action":
             act = self.ledger.execute_action(
                 args["action_id"],
+                actor=self.actor_key,
                 receipt=args.get("receipt"),
-                executed_by=args.get("executed_by", ""),
             )
             return {"action": act.model_dump(mode="json")}
 
@@ -823,7 +914,9 @@ class LedgerMCPServer:
             findings = self.ledger.detect_faults(
                 goal_id=args.get("goal_id"),
                 stale_threshold_seconds=int(args.get("stale_threshold_seconds", 3600)),
-                approval_wait_threshold_seconds=int(args.get("approval_wait_threshold_seconds", 1800)),
+                approval_wait_threshold_seconds=int(
+                    args.get("approval_wait_threshold_seconds", 1800)
+                ),
             )
             return {
                 "count": len(findings),
@@ -846,25 +939,6 @@ class LedgerMCPServer:
         if tool_name == "ledger_get_cost_rollup":
             return self.ledger.get_cost_rollup(goal_id=args.get("goal_id"))
 
-        if tool_name == "ledger_grant_permission":
-            perm = self.ledger.grant_permission(
-                agent_id=args["agent_id"],
-                action=args["action"],
-                granted_by=args["granted_by"],
-                granted_by_kind=args["granted_by_kind"],
-                target_pattern=args.get("target_pattern"),
-                expires_in_seconds=args.get("expires_in_seconds"),
-            )
-            return {"permission": perm.model_dump(mode="json")}
-
-        if tool_name == "ledger_revoke_permission":
-            perm = self.ledger.revoke_permission(
-                args["permission_id"],
-                revoked_by=args["revoked_by"],
-                revoked_by_kind=args["revoked_by_kind"],
-            )
-            return {"permission": perm.model_dump(mode="json")}
-
         if tool_name == "ledger_list_permissions":
             perms = self.ledger.list_permissions(
                 agent_id=args.get("agent_id"),
@@ -873,9 +947,15 @@ class LedgerMCPServer:
             return {"permissions": [p.model_dump(mode="json") for p in perms]}
 
         if tool_name == "ledger_push_otel":
+            if not self.otlp_endpoint:
+                raise ValueError(
+                    "OTLP push endpoint is not configured by the operator "
+                    "(set --otlp-endpoint or FLOWTROUPE_OTLP_ENDPOINT)"
+                )
             return self.ledger.push_otel(
-                args["endpoint"],
-                headers=args.get("headers"),
+                self.otlp_endpoint,
+                headers=self.otlp_headers,
+                allowed_endpoints=self.otlp_allowed_endpoints,
                 timeout_seconds=float(args.get("timeout_seconds", 10.0)),
                 max_retries=int(args.get("max_retries", 3)),
                 goal_id=args.get("goal_id"),
@@ -884,30 +964,116 @@ class LedgerMCPServer:
 
         raise ValueError(f"Unknown tool: {tool_name}")
 
-    def serve_stdio(self) -> None:
-        for line in sys.stdin:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                req = json.loads(line)
-            except json.JSONDecodeError as exc:
-                resp = {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {"code": -32700, "message": f"Parse error: {exc}"},
-                }
-                sys.stdout.write(json.dumps(resp) + "\n")
-                sys.stdout.flush()
-                continue
-            resp = self.handle_request(req)
-            if resp is not None:
-                sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
-                sys.stdout.flush()
+
+class AdminMCPServer(_BaseMCPServer):
+    """Human/Admin-only JSON-RPC 2.0 MCP server (9 tools).
+
+    Refuses to initialize unless actor_key belongs to a registered HUMAN principal.
+    """
+
+    server_name = ADMIN_SERVER_NAME
+    tools = ADMIN_TOOLS
+
+    def __init__(self, ledger: RunLedger, human_key: SigningKey) -> None:
+        principal, _ = ledger._authenticate_actor(
+            human_key, require_human=True, verb="start admin MCP server"
+        )
+        if principal.kind != PrincipalKind.HUMAN:  # pragma: no cover - defensive
+            raise HumanApprovalOnlyError("AdminMCPServer requires a registered human principal")
+        super().__init__(ledger, human_key)
+
+    def _dispatch_tool(
+        self, tool_name: str, args: Dict[str, Any], meta: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        if tool_name == "admin_register_principal":
+            p = self.ledger.register_principal(
+                principal_id=args["principal_id"],
+                name=args["name"],
+                kind=args["kind"],
+                public_key=args["public_key"],
+                platform=args.get("platform", "generic"),
+                metadata=args.get("metadata"),
+                actor=self.actor_key,
+            )
+            return {"principal": p.model_dump(mode="json")}
+
+        if tool_name == "admin_change_principal_kind":
+            p = self.ledger.change_principal_kind(
+                args["principal_id"],
+                args["new_kind"],
+                actor=self.actor_key,
+                reason=args.get("reason", ""),
+            )
+            return {"principal": p.model_dump(mode="json")}
+
+        if tool_name == "admin_grant_permission":
+            perm = self.ledger.grant_permission(
+                agent_id=args["agent_id"],
+                action=args["action"],
+                actor=self.actor_key,
+                target_pattern=args.get("target_pattern"),
+                expires_in_seconds=args.get("expires_in_seconds"),
+            )
+            return {"permission": perm.model_dump(mode="json")}
+
+        if tool_name == "admin_revoke_permission":
+            perm = self.ledger.revoke_permission(
+                args["permission_id"],
+                actor=self.actor_key,
+            )
+            return {"permission": perm.model_dump(mode="json")}
+
+        if tool_name == "admin_list_permissions":
+            perms = self.ledger.list_permissions(
+                agent_id=args.get("agent_id"),
+                include_inactive=bool(args.get("include_inactive", True)),
+            )
+            return {"permissions": [p.model_dump(mode="json") for p in perms]}
+
+        if tool_name == "admin_record_approval":
+            apr, act = self.ledger.record_approval(
+                action_id=args["action_id"],
+                actor=self.actor_key,
+                decision=args["decision"],
+                content_hash=args.get("content_hash"),
+                reason=args.get("reason", ""),
+                expires_in_seconds=args.get("expires_in_seconds"),
+            )
+            return {
+                "approval": apr.model_dump(mode="json"),
+                "action": act.model_dump(mode="json"),
+            }
+
+        if tool_name == "admin_list_pending_approvals":
+            pending = self.ledger.list_pending_approvals(goal_id=args.get("goal_id"))
+            return {
+                "count": len(pending),
+                "pending": [a.model_dump(mode="json") for a in pending],
+            }
+
+        if tool_name == "admin_create_checkpoint":
+            cp = self.ledger.create_checkpoint(actor=self.actor_key)
+            return {"checkpoint": cp.model_dump(mode="json")}
+
+        if tool_name == "admin_verify_ledger":
+            raw_cp = args.get("anchor_checkpoint")
+            anchor = Checkpoint.model_validate(raw_cp) if raw_cp is not None else None
+            ok, count, err = self.ledger.verify_chain(anchor_checkpoint=anchor)
+            return {"ok": ok, "event_count": count, "error": err}
+
+        raise ValueError(f"Unknown admin tool: {tool_name}")
+
+
+def _load_key_from_args(principal_id: Optional[str], key_file: Optional[str]) -> SigningKey:
+    if not principal_id or not key_file:
+        raise AuthenticationError(
+            "Both --principal-id ($FLOWTROUPE_PRINCIPAL_ID) and --key-file ($FLOWTROUPE_KEY_FILE) are required"
+        )
+    return SigningKey.from_file(principal_id, key_file)
 
 
 def main(argv: Optional[List[str]] = None) -> None:
-    parser = argparse.ArgumentParser(description="Run the FlowTroupe MCP stdio server.")
+    parser = argparse.ArgumentParser(description="Run the FlowTroupe agent-facing MCP stdio server.")
     parser.add_argument(
         "--db",
         default=os.environ.get("FLOWTROUPE_DB", "flowtroupe.db"),
@@ -924,12 +1090,69 @@ def main(argv: Optional[List[str]] = None) -> None:
         default=os.environ.get("FLOWTROUPE_GATE_MODE"),
         help="Override gate mode (default: block).",
     )
+    parser.add_argument(
+        "--principal-id",
+        default=os.environ.get("FLOWTROUPE_PRINCIPAL_ID"),
+        help="Registered principal ID bound to this MCP session.",
+    )
+    parser.add_argument(
+        "--key-file",
+        default=os.environ.get("FLOWTROUPE_KEY_FILE"),
+        help="Path to the principal's Ed25519 PKCS#8 PEM private key.",
+    )
+    parser.add_argument(
+        "--otlp-endpoint",
+        default=os.environ.get("FLOWTROUPE_OTLP_ENDPOINT"),
+        help="Operator-configured OTLP/HTTP collector endpoint for ledger_push_otel.",
+    )
     args = parser.parse_args(argv)
     policy = Policy.from_file(args.policy) if args.policy else Policy()
     if args.gate_mode:
         policy = policy.model_copy(update={"gate_mode": GateMode(args.gate_mode)})
+    otlp_headers: Optional[Dict[str, str]] = None
+    raw_headers = os.environ.get("FLOWTROUPE_OTLP_HEADERS")
+    if raw_headers:
+        otlp_headers = json.loads(raw_headers)
+    actor_key = _load_key_from_args(args.principal_id, args.key_file)
     with RunLedger(db_path=args.db, policy=policy) as ledger:
-        server = LedgerMCPServer(ledger)
+        server = LedgerMCPServer(
+            ledger,
+            actor_key,
+            otlp_endpoint=args.otlp_endpoint,
+            otlp_headers=otlp_headers,
+        )
+        server.serve_stdio()
+
+
+def main_admin(argv: Optional[List[str]] = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Run the FlowTroupe human/admin-only MCP stdio server."
+    )
+    parser.add_argument(
+        "--db",
+        default=os.environ.get("FLOWTROUPE_DB", "flowtroupe.db"),
+        help="SQLite database path (default: $FLOWTROUPE_DB or ./flowtroupe.db).",
+    )
+    parser.add_argument(
+        "--policy",
+        default=os.environ.get("FLOWTROUPE_POLICY"),
+        help="Optional YAML/JSON policy file path.",
+    )
+    parser.add_argument(
+        "--principal-id",
+        default=os.environ.get("FLOWTROUPE_PRINCIPAL_ID"),
+        help="Registered HUMAN principal ID bound to this admin MCP session.",
+    )
+    parser.add_argument(
+        "--key-file",
+        default=os.environ.get("FLOWTROUPE_KEY_FILE"),
+        help="Path to the human principal's Ed25519 PKCS#8 PEM private key.",
+    )
+    args = parser.parse_args(argv)
+    policy = Policy.from_file(args.policy) if args.policy else Policy()
+    human_key = _load_key_from_args(args.principal_id, args.key_file)
+    with RunLedger(db_path=args.db, policy=policy) as ledger:
+        server = AdminMCPServer(ledger, human_key)
         server.serve_stdio()
 
 

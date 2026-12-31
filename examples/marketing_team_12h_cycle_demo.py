@@ -5,6 +5,7 @@
 
 Models a lead coordinator delegating work across 10 specialized marketing assistants for
 fictional manufacturer Vanguard Foundry (fictional), demonstrating:
+- Ed25519 principal authentication on every ledger write
 - Duplicate assignment caught by idempotent handoff dedup AND surfaced by fault detectors
 - Conflicting instructions to the same assistant caught by fault detectors
 - Clear separation between drafts, awaiting_approval, human-approved, and actually-sent items
@@ -24,6 +25,7 @@ from flowtroupe import (
     Policy,
     PrincipalKind,
     RunLedger,
+    SigningKey,
 )
 
 FICTIONAL_ASSISTANTS = [
@@ -43,23 +45,39 @@ FICTIONAL_ASSISTANTS = [
 def run_marketing_cycle_demo() -> Dict[str, Any]:
     policy = Policy(gate_mode=GateMode.BLOCK, allowed_approvers=["human_morgan"])
     with RunLedger(":memory:", policy=policy) as ledger:
+        k_morgan = SigningKey.generate("human_morgan")
+        k_coord = SigningKey.generate("agent_coordinator")
+        keys: Dict[str, SigningKey] = {"human_morgan": k_morgan, "agent_coordinator": k_coord}
+
         ledger.register_principal(
             principal_id="human_morgan",
             name="Morgan Chen (fictional)",
             kind=PrincipalKind.HUMAN,
+            actor=k_morgan,
         )
         ledger.register_principal(
             principal_id="agent_coordinator",
             name="Lead Marketing Coordinator (fictional)",
             kind=PrincipalKind.AGENT,
+            public_key=k_coord.public_key,
+            actor=k_morgan,
         )
         for pid, pname in FICTIONAL_ASSISTANTS:
-            ledger.register_principal(principal_id=pid, name=pname, kind=PrincipalKind.AGENT)
+            k = SigningKey.generate(pid)
+            keys[pid] = k
+            ledger.register_principal(
+                principal_id=pid,
+                name=pname,
+                kind=PrincipalKind.AGENT,
+                public_key=k.public_key,
+                actor=k_morgan,
+            )
 
         goal = ledger.create_goal(
             goal_id="goal_vanguard_12h_cycle_01",
             name="Vanguard Foundry (fictional) 12h Marketing Cycle",
             owner="human_morgan",
+            actor=k_morgan,
         )
         ledger.set_goal_budget(
             goal_id=goal.goal_id, max_cost_usd=0.50, warn_ratio=0.80, max_tokens=100_000
@@ -73,6 +91,7 @@ def run_marketing_cycle_demo() -> Dict[str, Any]:
             idempotency_key="cycle-2027-01-01-am",
             title="Run 12-hour marketing cycle for Vanguard Foundry (fictional)",
             channel="schedule",
+            actor=k_morgan,
         )
 
         # Assign work across all 10 assistants
@@ -90,6 +109,7 @@ def run_marketing_cycle_demo() -> Dict[str, Any]:
                 title=f"12h cycle deliverable for {pname}",
                 payload=extra_payload,
                 channel="mcp",
+                actor=k_coord,
             )
             assistant_tasks[pid] = t.task_id
             ledger.record_cost(
@@ -110,6 +130,7 @@ def run_marketing_cycle_demo() -> Dict[str, Any]:
             idempotency_key="cycle-am-task-02",
             title="12h cycle deliverable for Email Outreach Assistant (fictional) [duplicate retry]",
             channel="schedule",
+            actor=k_coord,
         )
         assert is_dup is True
 
@@ -123,6 +144,7 @@ def run_marketing_cycle_demo() -> Dict[str, Any]:
             title="Override X post angle",
             payload={"topic": "q1-pricing-post", "directive": "focus_only_on_cnc"},
             channel="mcp",
+            actor=keys["agent_copywriter"],
         )
 
         # External side effects across lifecycle states:
@@ -132,7 +154,7 @@ def run_marketing_cycle_demo() -> Dict[str, Any]:
             action_type="post",
             target="linkedin:vanguard-foundry-fictional",
             content="Draft LinkedIn case study (still in review internally).",
-            created_by="agent_linkedin",
+            actor=keys["agent_linkedin"],
             submit_for_approval=False,
         )
 
@@ -142,12 +164,12 @@ def run_marketing_cycle_demo() -> Dict[str, Any]:
             action_type="email",
             target="procurement@apex-earthmovers.example",
             content={"subject": "Heavy Equipment Spec Sheet", "body": "Hello Apex (fictional)..."},
-            created_by="agent_email_outreach",
+            actor=keys["agent_email_outreach"],
             submit_for_approval=True,
         )
         blocked_send = False
         try:
-            ledger.execute_action(email_pending.action_id, executed_by="agent_email_outreach")
+            ledger.execute_action(email_pending.action_id, actor=keys["agent_email_outreach"])
         except ApprovalRequiredError:
             blocked_send = True
         assert blocked_send
@@ -158,15 +180,14 @@ def run_marketing_cycle_demo() -> Dict[str, Any]:
             action_type="post",
             target="x:@vanguard_foundry_fictional",
             content="How heavy-machinery buyers shortlist suppliers in AI search.",
-            created_by="agent_x_company",
+            actor=keys["agent_x_company"],
             submit_for_approval=True,
         )
         agent_self_approve_blocked = False
         try:
             ledger.record_approval(
                 action_id=x_post.action_id,
-                approver_id="agent_coordinator",
-                approver_kind="human",
+                actor=k_coord,
                 decision="approved",
             )
         except HumanApprovalOnlyError:
@@ -175,15 +196,14 @@ def run_marketing_cycle_demo() -> Dict[str, Any]:
 
         ledger.record_approval(
             action_id=x_post.action_id,
-            approver_id="human_morgan",
-            approver_kind="human",
+            actor=k_morgan,
             decision="approved",
             content_hash=x_post.content_hash,
             reason="Approved for 12h morning cycle",
         )
         ledger.execute_action(
             x_post.action_id,
-            executed_by="agent_x_company",
+            actor=keys["agent_x_company"],
             receipt={"post_id": "x_fictional_8801"},
         )
 
@@ -202,10 +222,13 @@ def run_marketing_cycle_demo() -> Dict[str, Any]:
         faults = [f.model_dump(mode="json") for f in ledger.detect_faults(goal_id=goal.goal_id)]
         costs = ledger.get_cost_rollup(goal_id=goal.goal_id)
         summary = ledger.get_summary(goal_id=goal.goal_id)
+        ok, count, err = ledger.verify_chain()
+        assert ok and err is None
 
         return {
             "assistants_count": len(FICTIONAL_ASSISTANTS),
             "summary": summary,
+            "verified_events": count,
             "faults_detected": len(faults),
             "fault_kinds": [f["kind"] for f in faults],
             "cost_rollup": {
