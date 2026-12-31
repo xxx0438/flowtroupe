@@ -1,5 +1,147 @@
 # FlowTroupe
 
-Cross-framework multi-agent orchestration control layer with an append-only run ledger, human-only approval gate, idempotent handoffs, and OpenTelemetry export.
+**Cross-framework multi-agent orchestration control layer with an append-only run ledger at its core.**
 
-License: AGPL-3.0-only. Copyright (C) 2027 MachineryAEO.
+FlowTroupe sits between your coordinator agent, worker agents, human reviewers, and external side effects. Instead of replacing your agent framework or trace dashboard, it records every handoff, draft, human approval, executed side effect, sandbox run, and business outcome on one W3C-trace-linked causal chain — and enforces **idempotent task deduplication** and a **human-only approval gate** by default.
+
+## Why FlowTroupe
+
+Existing observability tools trace individual model and tool calls well, but leave gaps between agents and the outside world:
+
+- **Cross-agent causal chains** break across queues, schedules, and human approvals.
+- **Duplicate task assignments** waste tokens and trigger repeated outreach before anyone notices.
+- **Drafts vs. real side effects** have no shared ledger recording what is still a draft, what is awaiting approval, what actually went out, and which human approved it.
+- **Sandbox logs and business outcomes** live outside the agent trace.
+
+## MVP Features (v0.1.0)
+
+- **Handoff protocol & causal chain**: Tasks carry `goal_id`, `parent_task_id`, and W3C `traceparent` context across MCP, A2A, queue, schedule, or human handoffs.
+- **Idempotent task assignment & duplicate-assignment dedup**: Repeating an active assignment with the same `(goal_id, to_principal_id, idempotency_key)` returns the existing task and logs a deduplicated handoff instead of creating duplicate work.
+- **Append-only hash-chained SQLite ledger**: Every event is SHA-256 hash-chained (`prev_hash` -> `event_hash`) and verifiable with `flowtroupe verify`.
+- **Side-effect ledger**: Explicitly tracks `draft` -> `awaiting_approval` -> `approved` -> `executed` (plus `rejected`, `failed`, `cancelled`), bound to the SHA-256 `content_hash` of each draft. Editing content after approval automatically invalidates the prior approval.
+- **Human-only approval gate**: Blocks unapproved external side effects by default (`gate_mode: block`), with an opt-in `record_only` mode that logs `unapproved_execution: true`. Approvals are accepted **only** from human principals — never from another agent.
+- **Minimal YAML/JSON policy**: Configure `gate_mode`, `external_action_types`, `allowed_approvers`, `approval_ttl_seconds`, and `dedup_active_statuses`.
+- **BoxRouter execution record import**: Import BoxRouter `TaskRecord`, `SandboxRecord`, or `AuditEvent` JSON payloads and link sandbox IDs, provider IDs, costs, and `egress_blocked` flags to ledger tasks.
+- **Jev decision & outcome label integration**: Attach Jev `ClassificationResult` decision references (choice + confidence) and import Jev `jev-app-human-review-labels-v1` outcome labels back onto the causal chain.
+- **OpenTelemetry OTLP/JSON export**: Export tasks, handoffs, actions, approvals, executions, and outcomes as standard OTLP/JSON (`ExportTraceServiceRequest`) for Langfuse, Arize Phoenix, or any OTLP collector.
+- **MCP server (12 tools)**: Standard JSON-RPC 2.0 stdio MCP server (`flowtroupe-mcp` / `flowtroupe mcp`) with W3C `params._meta.traceparent` propagation.
+
+## Quick Start
+
+```bash
+# Install from source (Python >= 3.11)
+pip install -e '.[dev]'
+
+# Run the end-to-end demo with fictional agents
+flowtroupe demo
+
+# Initialize a local SQLite run ledger
+flowtroupe --db ./run_ledger.db init
+
+# Check pending human approvals, approve an action, and verify hash-chain integrity
+flowtroupe --db ./run_ledger.db pending
+flowtroupe --db ./run_ledger.db approve <action_id> --approver human_alex --reason "Looks good"
+flowtroupe --db ./run_ledger.db summary
+flowtroupe --db ./run_ledger.db verify
+```
+
+### Python API
+
+```python
+from flowtroupe import GateMode, Policy, PrincipalKind, RunLedger
+
+policy = Policy(gate_mode=GateMode.BLOCK, allowed_approvers=["human_alex"])
+with RunLedger(db_path="./run_ledger.db", policy=policy) as ledger:
+    ledger.register_principal(principal_id="human_alex", name="Alex (fictional)", kind=PrincipalKind.HUMAN)
+    ledger.register_principal(principal_id="agent_lead", name="Lead Agent (fictional)", kind=PrincipalKind.AGENT)
+    ledger.register_principal(principal_id="agent_mail", name="Mail Agent (fictional)", kind=PrincipalKind.AGENT)
+
+    goal = ledger.create_goal(name="Fictional Partner Outreach", owner="human_alex")
+    task, handoff, is_dup = ledger.assign_task(
+        goal_id=goal.goal_id,
+        from_principal_id="agent_lead",
+        to_principal_id="agent_mail",
+        idempotency_key="intro-northstar-001",
+        title="Draft intro email",
+    )
+    action = ledger.register_action_draft(
+        task_id=task.task_id,
+        action_type="email",
+        target="buyer@northstar-robotics.example",
+        content={"subject": "Hello", "body": "Sharing our spec sheet."},
+        created_by="agent_mail",
+        submit_for_approval=True,
+    )
+    # Human approves exact content_hash; agent approvals are rejected
+    ledger.record_approval(
+        action_id=action.action_id,
+        approver_id="human_alex",
+        approver_kind="human",
+        decision="approved",
+        content_hash=action.content_hash,
+    )
+    ledger.execute_action(action.action_id, executed_by="agent_mail", receipt={"message_id": "msg_001"})
+```
+
+## MCP Server Configuration
+
+FlowTroupe ships a JSON-RPC 2.0 stdio MCP server (`flowtroupe-mcp`) exposing **12 tools**:
+
+```json
+{
+  "mcpServers": {
+    "flowtroupe": {
+      "command": "flowtroupe-mcp",
+      "args": ["--db", "/path/to/flowtroupe.db", "--gate-mode", "block"]
+    }
+  }
+}
+```
+
+Environment variables: `FLOWTROUPE_DB`, `FLOWTROUPE_POLICY`, `FLOWTROUPE_GATE_MODE`.
+
+### MCP Tool Reference (12 Tools)
+
+| # | Tool | Read-Only | Idempotent | Purpose |
+|---|---|---|---|---|
+| 1 | `ledger_assign_task` | No | Yes | Assign/hand off a task with idempotency-key dedup and W3C `traceparent` propagation |
+| 2 | `ledger_register_action` | No | No | Register an external side-effect action as `draft` or `awaiting_approval` with SHA-256 content hash |
+| 3 | `ledger_request_approval` | No | Yes | Move a draft or rejected action into `awaiting_approval` |
+| 4 | `ledger_record_approval` | No | No | Record a human-only `approved` or `rejected` decision bound to `content_hash` |
+| 5 | `ledger_execute_action` | No | No | Enforce the approval gate (`block` or `record_only`) and record execution receipt |
+| 6 | `ledger_list_pending_approvals` | Yes | Yes | List all actions currently awaiting human review |
+| 7 | `ledger_get_causal_chain` | Yes | Yes | Trace the full cross-agent causal chain for a `task_id` or `action_id` |
+| 8 | `ledger_attach_decision` | No | No | Attach a structured decision reference or Jev `ClassificationResult` to a task |
+| 9 | `ledger_import_boxrouter_execution` | No | No | Import and link a BoxRouter `TaskRecord`, `SandboxRecord`, or `AuditEvent` |
+| 10 | `ledger_record_outcome` | No | No | Record a business outcome or import Jev `jev-app-human-review-labels-v1` feedback labels |
+| 11 | `ledger_export_otel` | Yes | Yes | Export ledger traces as OpenTelemetry OTLP/JSON (`ExportTraceServiceRequest`) |
+| 12 | `ledger_get_summary` | Yes | Yes | Aggregate ledger counts by status, approver attribution, dedup count, and hash-chain verification |
+
+All 12 tools operate strictly on the local SQLite ledger (`destructiveHint: false`, `openWorldHint: false`).
+
+## CLI Commands
+
+- `flowtroupe init` — Initialize a SQLite run-ledger database
+- `flowtroupe pending [--goal-id ...]` — List actions awaiting human approval
+- `flowtroupe approve <action_id> --approver <human_id> [--content-hash ...] [--reason ...]` — Record human approval
+- `flowtroupe reject <action_id> --approver <human_id> [--reason ...]` — Record human rejection
+- `flowtroupe chain --task-id <id> | --action-id <id>` — Print full causal chain JSON
+- `flowtroupe summary [--goal-id ...]` — Print run-ledger summary report
+- `flowtroupe export-otel [--goal-id ...] [--task-id ...]` — Export OTLP/JSON trace document
+- `flowtroupe verify` — Verify the append-only SHA-256 event hash chain
+- `flowtroupe demo` — Run the built-in end-to-end demo with fictional agents
+- `flowtroupe mcp` — Start the MCP stdio server
+
+## 中文简介
+
+**FlowTroupe** 是面向多 agent 协作的跨框架编排控制层，以追加写入的 **运行账本（Run Ledger）** 为核心：
+
+- **跨 agent 因果链与交接去重**：携带业务目标、父任务与 W3C `traceparent`，对相同 `(goal_id, to_principal_id, idempotency_key)` 的活跃任务自动去重。
+- **副作用账本与人工审批门禁**：严格区分草稿、待审批、已批准、已执行与已驳回；审批只认人类参与者并绑定内容 SHA-256 哈希，内容修改后原批准自动失效；默认开启拦截模式（`block`），也支持只记录模式（`record_only`）。
+- **生态兼容**：原生支持导入 BoxRouter 沙箱执行记录、挂接 Jev 决策引用与结果标签、导出 OpenTelemetry OTLP/JSON，并提供包含 12 个工具的 MCP 服务。
+
+## License
+
+Copyright (C) 2027 MachineryAEO.
+
+Licensed under the **GNU Affero General Public License v3.0 only** (`AGPL-3.0-only`). See [LICENSE](LICENSE) and [NOTICE](NOTICE).

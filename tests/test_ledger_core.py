@@ -1,0 +1,119 @@
+# Copyright (C) 2027 MachineryAEO.
+# SPDX-License-Identifier: AGPL-3.0-only
+
+"""Tests for core ledger entities, idempotent handoffs, causal chain, and hash-chain integrity."""
+
+from __future__ import annotations
+
+from flowtroupe import PrincipalKind, RunLedger, TaskStatus
+
+
+def test_idempotent_task_assignment_and_dedup() -> None:
+    with RunLedger(":memory:") as ledger:
+        goal = ledger.create_goal(goal_id="goal_1", name="Fictional Launch", owner="human_alex")
+        t1, h1, dup1 = ledger.assign_task(
+            goal_id=goal.goal_id,
+            from_principal_id="agent_lead",
+            to_principal_id="agent_writer",
+            idempotency_key="post-001",
+            title="Write launch post",
+        )
+        assert not dup1
+        assert not h1.is_duplicate
+
+        # Same (goal_id, to_principal_id, idempotency_key) while active -> deduplicated
+        t2, h2, dup2 = ledger.assign_task(
+            goal_id=goal.goal_id,
+            from_principal_id="agent_lead",
+            to_principal_id="agent_writer",
+            idempotency_key="post-001",
+            title="Write launch post (retry)",
+        )
+        assert dup2
+        assert t2.task_id == t1.task_id
+        assert h2.is_duplicate
+        assert h2.duplicate_of_task_id == t1.task_id
+        assert len(ledger.list_tasks(goal_id=goal.goal_id)) == 1
+
+        # Different recipient with same key -> allowed
+        t3, _, dup3 = ledger.assign_task(
+            goal_id=goal.goal_id,
+            from_principal_id="agent_lead",
+            to_principal_id="agent_reviewer",
+            idempotency_key="post-001",
+            title="Review launch post",
+        )
+        assert not dup3
+        assert t3.task_id != t1.task_id
+
+        # Once t1 is completed, reassigning the same key creates a new task
+        ledger.update_task_status(t1.task_id, TaskStatus.COMPLETED)
+        t4, _, dup4 = ledger.assign_task(
+            goal_id=goal.goal_id,
+            from_principal_id="agent_lead",
+            to_principal_id="agent_writer",
+            idempotency_key="post-001",
+            title="Write follow-up post",
+        )
+        assert not dup4
+        assert t4.task_id != t1.task_id
+
+
+def test_causal_chain_inherits_trace_id_and_walks_tree() -> None:
+    with RunLedger(":memory:") as ledger:
+        ledger.register_principal(principal_id="human_alex", name="Alex", kind=PrincipalKind.HUMAN)
+        goal = ledger.create_goal(name="Fictional Chain Test", owner="human_alex")
+        root, _, _ = ledger.assign_task(
+            goal_id=goal.goal_id,
+            from_principal_id="human_alex",
+            to_principal_id="agent_lead",
+            idempotency_key="root-1",
+            title="Root goal task",
+        )
+        child, _, _ = ledger.assign_task(
+            goal_id=goal.goal_id,
+            parent_task_id=root.task_id,
+            from_principal_id="agent_lead",
+            to_principal_id="agent_mail",
+            idempotency_key="child-1",
+            title="Child outreach task",
+        )
+        assert child.trace_id == root.trace_id
+
+        act = ledger.register_action_draft(
+            task_id=child.task_id,
+            action_type="email",
+            target="buyer@example.com",
+            content="Hello fictional buyer",
+            created_by="agent_mail",
+        )
+        chain = ledger.get_causal_chain(action_id=act.action_id)
+        assert chain["root_task_id"] == root.task_id
+        assert chain["trace_id"] == root.trace_id
+        assert len(chain["tasks"]) == 2
+        assert len(chain["actions"]) == 1
+
+
+def test_hash_chain_verification_and_tamper_detection() -> None:
+    with RunLedger(":memory:") as ledger:
+        goal = ledger.create_goal(name="Integrity Test")
+        ledger.assign_task(
+            goal_id=goal.goal_id,
+            from_principal_id="agent_a",
+            to_principal_id="agent_b",
+            idempotency_key="k1",
+            title="Task 1",
+        )
+        ok, count, err = ledger.verify_chain()
+        assert ok is True
+        assert count >= 2
+        assert err is None
+
+        # Simulate tampering with an event payload in SQLite
+        ledger.storage.conn.execute(
+            """UPDATE events SET payload_json = '{"tampered":true}' WHERE seq = 1"""
+        )
+        ledger.storage.conn.commit()
+        ok2, _, err2 = ledger.verify_chain()
+        assert ok2 is False
+        assert err2 is not None and "Tampered event" in err2

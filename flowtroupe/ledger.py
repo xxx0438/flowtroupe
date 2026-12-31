@@ -1,0 +1,1492 @@
+# Copyright (C) 2027 MachineryAEO.
+# SPDX-License-Identifier: AGPL-3.0-only
+
+"""Core RunLedger control layer: handoffs, dedup, side-effect ledger, human approval gate."""
+
+from __future__ import annotations
+
+import json
+import secrets
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from flowtroupe.errors import (
+    ApprovalRequiredError,
+    ApproverNotAllowedError,
+    ContentHashMismatchError,
+    HumanApprovalOnlyError,
+    InvalidStateTransitionError,
+    NotFoundError,
+)
+from flowtroupe.models import (
+    Action,
+    ActionStatus,
+    ActionType,
+    Approval,
+    ApprovalDecision,
+    DecisionRef,
+    ExecutionRecord,
+    GateMode,
+    Goal,
+    Handoff,
+    HandoffChannel,
+    LedgerEvent,
+    Outcome,
+    Principal,
+    PrincipalKind,
+    Task,
+    TaskStatus,
+    compute_content_hash,
+    utc_now,
+)
+from flowtroupe.otel import (
+    export_otlp_json,
+    format_traceparent,
+    new_span_id,
+    new_trace_id,
+    parse_traceparent,
+)
+from flowtroupe.policy import Policy
+from flowtroupe.storage import SQLiteStorage
+
+
+def _new_id(prefix: str) -> str:
+    return f"{prefix}_{secrets.token_hex(8)}"
+
+
+def _parse_dt(val: Optional[str]) -> Optional[datetime]:
+    if not val:
+        return None
+    dt = datetime.fromisoformat(val)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+class RunLedger:
+    """Cross-framework multi-agent orchestration control layer backed by SQLite."""
+
+    def __init__(
+        self,
+        db_path: str | Path = ":memory:",
+        policy: Optional[Policy] = None,
+    ) -> None:
+        self.storage = SQLiteStorage(db_path)
+        self.policy = policy or Policy()
+
+    def close(self) -> None:
+        self.storage.close()
+
+    def __enter__(self) -> "RunLedger":
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.close()
+
+    # ------------------------------------------------------------------
+    # Principals & Goals
+    # ------------------------------------------------------------------
+
+    def register_principal(
+        self,
+        *,
+        principal_id: str,
+        name: str,
+        kind: PrincipalKind | str,
+        platform: str = "generic",
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Principal:
+        p = Principal(
+            principal_id=principal_id,
+            name=name,
+            kind=PrincipalKind(kind),
+            platform=platform,
+            metadata=metadata or {},
+        )
+        self.storage.conn.execute(
+            """
+            INSERT INTO principals (principal_id, name, kind, platform, metadata_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(principal_id) DO UPDATE SET
+                name=excluded.name,
+                kind=excluded.kind,
+                platform=excluded.platform,
+                metadata_json=excluded.metadata_json
+            """,
+            (
+                p.principal_id,
+                p.name,
+                p.kind.value,
+                p.platform,
+                json.dumps(p.metadata, sort_keys=True, ensure_ascii=False),
+                p.created_at.isoformat(),
+            ),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="principal",
+            entity_id=p.principal_id,
+            event_type="principal.registered",
+            task_id=None,
+            goal_id=None,
+            payload={"name": p.name, "kind": p.kind.value, "platform": p.platform},
+        )
+        self.storage.conn.commit()
+        return p
+
+    def get_principal(self, principal_id: str) -> Optional[Principal]:
+        row = self.storage.conn.execute(
+            "SELECT * FROM principals WHERE principal_id = ?", (principal_id,)
+        ).fetchone()
+        if not row:
+            return None
+        return Principal(
+            principal_id=row["principal_id"],
+            name=row["name"],
+            kind=PrincipalKind(row["kind"]),
+            platform=row["platform"],
+            metadata=json.loads(row["metadata_json"]),
+            created_at=_parse_dt(row["created_at"]) or utc_now(),
+        )
+
+    def create_goal(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        name: str,
+        owner: str = "",
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Goal:
+        g = Goal(
+            goal_id=goal_id or _new_id("goal"),
+            name=name,
+            owner=owner,
+            metadata=metadata or {},
+        )
+        self.storage.conn.execute(
+            """
+            INSERT INTO goals (goal_id, name, owner, started_at, ended_at, metadata_json)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(goal_id) DO UPDATE SET
+                name=excluded.name,
+                owner=excluded.owner,
+                metadata_json=excluded.metadata_json
+            """,
+            (
+                g.goal_id,
+                g.name,
+                g.owner,
+                g.started_at.isoformat(),
+                g.ended_at.isoformat() if g.ended_at else None,
+                json.dumps(g.metadata, sort_keys=True, ensure_ascii=False),
+            ),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="goal",
+            entity_id=g.goal_id,
+            event_type="goal.created",
+            task_id=None,
+            goal_id=g.goal_id,
+            payload={"name": g.name, "owner": g.owner},
+        )
+        self.storage.conn.commit()
+        return g
+
+    def get_goal(self, goal_id: str) -> Optional[Goal]:
+        row = self.storage.conn.execute(
+            "SELECT * FROM goals WHERE goal_id = ?", (goal_id,)
+        ).fetchone()
+        if not row:
+            return None
+        return Goal(
+            goal_id=row["goal_id"],
+            name=row["name"],
+            owner=row["owner"],
+            started_at=_parse_dt(row["started_at"]) or utc_now(),
+            ended_at=_parse_dt(row["ended_at"]),
+            metadata=json.loads(row["metadata_json"]),
+        )
+
+    # ------------------------------------------------------------------
+    # Tasks & Idempotent Handoffs (with duplicate-assignment dedup)
+    # ------------------------------------------------------------------
+
+    def assign_task(
+        self,
+        *,
+        goal_id: str,
+        from_principal_id: str,
+        to_principal_id: str,
+        idempotency_key: str,
+        title: str,
+        payload: Optional[Dict[str, Any]] = None,
+        parent_task_id: Optional[str] = None,
+        channel: HandoffChannel | str = HandoffChannel.MCP,
+        traceparent: Optional[str] = None,
+        tracestate: Optional[str] = None,
+    ) -> Tuple[Task, Handoff, bool]:
+        """Assign a task with duplicate-assignment dedup on (goal_id, to_principal_id, idempotency_key).
+
+        If an active task (per policy.dedup_active_statuses) already exists for the same
+        (goal_id, to_principal_id, idempotency_key), returns the existing task, records a
+        duplicate handoff event, and returns is_duplicate=True without creating a second task.
+        """
+        ch = HandoffChannel(channel)
+        active_statuses = [s.value for s in self.policy.active_dedup_set()]
+        placeholders = ",".join("?" for _ in active_statuses)
+
+        existing = self.storage.conn.execute(
+            f"""
+            SELECT * FROM tasks
+            WHERE goal_id = ? AND to_principal_id = ? AND idempotency_key = ?
+              AND status IN ({placeholders})
+            ORDER BY created_at DESC LIMIT 1
+            """,
+            (goal_id, to_principal_id, idempotency_key, *active_statuses),
+        ).fetchone()
+
+        if existing is not None:
+            task = self._row_to_task(existing)
+            tp = format_traceparent(task.trace_id, task.span_id)
+            handoff = Handoff(
+                handoff_id=_new_id("hof"),
+                task_id=task.task_id,
+                from_principal_id=from_principal_id,
+                to_principal_id=to_principal_id,
+                channel=ch,
+                traceparent=tp,
+                tracestate=tracestate,
+                is_duplicate=True,
+                duplicate_of_task_id=task.task_id,
+            )
+            self._insert_handoff(handoff)
+            self.storage.append_event(
+                event_id=_new_id("evt"),
+                entity_type="handoff",
+                entity_id=handoff.handoff_id,
+                event_type="handoff.deduplicated",
+                task_id=task.task_id,
+                goal_id=goal_id,
+                payload={
+                    "from": from_principal_id,
+                    "to": to_principal_id,
+                    "idempotency_key": idempotency_key,
+                    "duplicate_of_task_id": task.task_id,
+                    "channel": ch.value,
+                },
+            )
+            self.storage.conn.commit()
+            return task, handoff, True
+
+        # Determine trace_id: parent_task > incoming traceparent > new trace
+        trace_id: Optional[str] = None
+        if parent_task_id is not None:
+            parent_task = self.get_task(parent_task_id)
+            if parent_task is None:
+                raise NotFoundError(f"Parent task not found: {parent_task_id}")
+            trace_id = parent_task.trace_id
+        if trace_id is None and traceparent:
+            parsed = parse_traceparent(traceparent)
+            if parsed:
+                trace_id = parsed[0]
+        if trace_id is None:
+            trace_id = new_trace_id()
+
+        span_id = new_span_id()
+        now = utc_now()
+        task = Task(
+            task_id=_new_id("task"),
+            goal_id=goal_id,
+            parent_task_id=parent_task_id,
+            from_principal_id=from_principal_id,
+            to_principal_id=to_principal_id,
+            idempotency_key=idempotency_key,
+            title=title,
+            payload=payload or {},
+            status=TaskStatus.ASSIGNED,
+            trace_id=trace_id,
+            span_id=span_id,
+            created_at=now,
+            updated_at=now,
+        )
+        self.storage.conn.execute(
+            """
+            INSERT INTO tasks (
+                task_id, goal_id, parent_task_id, from_principal_id, to_principal_id,
+                idempotency_key, title, payload_json, status, trace_id, span_id,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                task.task_id,
+                task.goal_id,
+                task.parent_task_id,
+                task.from_principal_id,
+                task.to_principal_id,
+                task.idempotency_key,
+                task.title,
+                json.dumps(task.payload, sort_keys=True, ensure_ascii=False),
+                task.status.value,
+                task.trace_id,
+                task.span_id,
+                task.created_at.isoformat(),
+                task.updated_at.isoformat(),
+            ),
+        )
+        tp = format_traceparent(task.trace_id, task.span_id)
+        handoff = Handoff(
+            handoff_id=_new_id("hof"),
+            task_id=task.task_id,
+            from_principal_id=from_principal_id,
+            to_principal_id=to_principal_id,
+            channel=ch,
+            traceparent=tp,
+            tracestate=tracestate,
+            is_duplicate=False,
+            duplicate_of_task_id=None,
+            created_at=now,
+        )
+        self._insert_handoff(handoff)
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="task",
+            entity_id=task.task_id,
+            event_type="task.assigned",
+            task_id=task.task_id,
+            goal_id=task.goal_id,
+            payload={
+                "handoff_id": handoff.handoff_id,
+                "parent_task_id": task.parent_task_id,
+                "from": from_principal_id,
+                "to": to_principal_id,
+                "idempotency_key": idempotency_key,
+                "title": title,
+                "channel": ch.value,
+                "traceparent": tp,
+            },
+        )
+        self.storage.conn.commit()
+        return task, handoff, False
+
+    def _insert_handoff(self, handoff: Handoff) -> None:
+        self.storage.conn.execute(
+            """
+            INSERT INTO handoffs (
+                handoff_id, task_id, from_principal_id, to_principal_id,
+                channel, traceparent, tracestate, is_duplicate,
+                duplicate_of_task_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                handoff.handoff_id,
+                handoff.task_id,
+                handoff.from_principal_id,
+                handoff.to_principal_id,
+                handoff.channel.value,
+                handoff.traceparent,
+                handoff.tracestate,
+                1 if handoff.is_duplicate else 0,
+                handoff.duplicate_of_task_id,
+                handoff.created_at.isoformat(),
+            ),
+        )
+
+    def get_task(self, task_id: str) -> Optional[Task]:
+        row = self.storage.conn.execute(
+            "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        return self._row_to_task(row) if row else None
+
+    def list_tasks(self, *, goal_id: Optional[str] = None) -> List[Task]:
+        if goal_id is not None:
+            rows = self.storage.conn.execute(
+                "SELECT * FROM tasks WHERE goal_id = ? ORDER BY created_at ASC",
+                (goal_id,),
+            ).fetchall()
+        else:
+            rows = self.storage.conn.execute(
+                "SELECT * FROM tasks ORDER BY created_at ASC"
+            ).fetchall()
+        return [self._row_to_task(r) for r in rows]
+
+    def update_task_status(
+        self, task_id: str, status: TaskStatus | str, note: str = ""
+    ) -> Task:
+        task = self.get_task(task_id)
+        if task is None:
+            raise NotFoundError(f"Task not found: {task_id}")
+        new_status = TaskStatus(status)
+        now = utc_now()
+        self.storage.conn.execute(
+            "UPDATE tasks SET status = ?, updated_at = ? WHERE task_id = ?",
+            (new_status.value, now.isoformat(), task_id),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="task",
+            entity_id=task_id,
+            event_type=f"task.{new_status.value}",
+            task_id=task_id,
+            goal_id=task.goal_id,
+            payload={"previous_status": task.status.value, "status": new_status.value, "note": note},
+        )
+        self.storage.conn.commit()
+        return self.get_task(task_id)  # type: ignore[return-value]
+
+    def list_handoffs(self, *, task_id: Optional[str] = None) -> List[Handoff]:
+        if task_id is not None:
+            rows = self.storage.conn.execute(
+                "SELECT * FROM handoffs WHERE task_id = ? ORDER BY created_at ASC",
+                (task_id,),
+            ).fetchall()
+        else:
+            rows = self.storage.conn.execute(
+                "SELECT * FROM handoffs ORDER BY created_at ASC"
+            ).fetchall()
+        return [
+            Handoff(
+                handoff_id=r["handoff_id"],
+                task_id=r["task_id"],
+                from_principal_id=r["from_principal_id"],
+                to_principal_id=r["to_principal_id"],
+                channel=HandoffChannel(r["channel"]),
+                traceparent=r["traceparent"],
+                tracestate=r["tracestate"],
+                is_duplicate=bool(r["is_duplicate"]),
+                duplicate_of_task_id=r["duplicate_of_task_id"],
+                created_at=_parse_dt(r["created_at"]) or utc_now(),
+            )
+            for r in rows
+        ]
+
+    # ------------------------------------------------------------------
+    # Side-Effect Action Ledger & Human-Only Approval Gate
+    # ------------------------------------------------------------------
+
+    def register_action_draft(
+        self,
+        *,
+        task_id: str,
+        action_type: ActionType | str,
+        content: Any,
+        created_by: str,
+        target: str = "",
+        submit_for_approval: bool = False,
+    ) -> Action:
+        """Register an external side-effect action as a draft (or immediately awaiting_approval)."""
+        task = self.get_task(task_id)
+        if task is None:
+            raise NotFoundError(f"Task not found: {task_id}")
+        atype = ActionType(action_type)
+        content_hash = compute_content_hash(content)
+        now = utc_now()
+        status = (
+            ActionStatus.AWAITING_APPROVAL
+            if submit_for_approval
+            else ActionStatus.DRAFT
+        )
+        action = Action(
+            action_id=_new_id("act"),
+            task_id=task.task_id,
+            goal_id=task.goal_id,
+            action_type=atype,
+            target=target,
+            content=content,
+            content_hash=content_hash,
+            status=status,
+            created_by=created_by,
+            created_at=now,
+            updated_at=now,
+        )
+        self.storage.conn.execute(
+            """
+            INSERT INTO actions (
+                action_id, task_id, goal_id, action_type, target,
+                content_json, content_hash, status, created_by,
+                receipt_json, unapproved_execution, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
+            """,
+            (
+                action.action_id,
+                action.task_id,
+                action.goal_id,
+                action.action_type.value,
+                action.target,
+                json.dumps(action.content, sort_keys=True, ensure_ascii=False),
+                action.content_hash,
+                action.status.value,
+                action.created_by,
+                action.created_at.isoformat(),
+                action.updated_at.isoformat(),
+            ),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="action",
+            entity_id=action.action_id,
+            event_type="action.draft_registered",
+            task_id=action.task_id,
+            goal_id=action.goal_id,
+            payload={
+                "action_type": action.action_type.value,
+                "target": action.target,
+                "content_hash": action.content_hash,
+                "created_by": action.created_by,
+                "status": action.status.value,
+            },
+        )
+        if submit_for_approval:
+            self.storage.append_event(
+                event_id=_new_id("evt"),
+                entity_type="action",
+                entity_id=action.action_id,
+                event_type="action.approval_requested",
+                task_id=action.task_id,
+                goal_id=action.goal_id,
+                payload={"content_hash": action.content_hash},
+            )
+            self.storage.conn.execute(
+                "UPDATE tasks SET status = ?, updated_at = ? WHERE task_id = ?",
+                (TaskStatus.AWAITING_APPROVAL.value, now.isoformat(), task.task_id),
+            )
+        self.storage.conn.commit()
+        return action
+
+    def update_action_draft(self, action_id: str, *, content: Any, target: Optional[str] = None) -> Action:
+        """Update an action's content. If the content hash changes, any prior approval is invalidated."""
+        action = self.get_action(action_id)
+        if action is None:
+            raise NotFoundError(f"Action not found: {action_id}")
+        if action.status == ActionStatus.EXECUTED:
+            raise InvalidStateTransitionError("Cannot edit an already executed action")
+
+        new_hash = compute_content_hash(content)
+        new_target = target if target is not None else action.target
+        now = utc_now()
+        hash_changed = new_hash != action.content_hash
+        new_status = ActionStatus.DRAFT if hash_changed else action.status
+
+        self.storage.conn.execute(
+            """
+            UPDATE actions
+            SET content_json = ?, content_hash = ?, target = ?, status = ?, updated_at = ?
+            WHERE action_id = ?
+            """,
+            (
+                json.dumps(content, sort_keys=True, ensure_ascii=False),
+                new_hash,
+                new_target,
+                new_status.value,
+                now.isoformat(),
+                action_id,
+            ),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="action",
+            entity_id=action_id,
+            event_type="action.content_updated",
+            task_id=action.task_id,
+            goal_id=action.goal_id,
+            payload={
+                "old_content_hash": action.content_hash,
+                "new_content_hash": new_hash,
+                "approval_invalidated": hash_changed and action.status == ActionStatus.APPROVED,
+                "status": new_status.value,
+            },
+        )
+        self.storage.conn.commit()
+        return self.get_action(action_id)  # type: ignore[return-value]
+
+    def request_approval(self, action_id: str) -> Action:
+        """Move a draft action into awaiting_approval."""
+        action = self.get_action(action_id)
+        if action is None:
+            raise NotFoundError(f"Action not found: {action_id}")
+        if action.status == ActionStatus.AWAITING_APPROVAL:
+            return action
+        if action.status not in {ActionStatus.DRAFT, ActionStatus.REJECTED}:
+            raise InvalidStateTransitionError(
+                f"Cannot request approval for action in status {action.status.value}"
+            )
+        now = utc_now()
+        self.storage.conn.execute(
+            "UPDATE actions SET status = ?, updated_at = ? WHERE action_id = ?",
+            (ActionStatus.AWAITING_APPROVAL.value, now.isoformat(), action_id),
+        )
+        self.storage.conn.execute(
+            "UPDATE tasks SET status = ?, updated_at = ? WHERE task_id = ?",
+            (TaskStatus.AWAITING_APPROVAL.value, now.isoformat(), action.task_id),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="action",
+            entity_id=action_id,
+            event_type="action.approval_requested",
+            task_id=action.task_id,
+            goal_id=action.goal_id,
+            payload={"content_hash": action.content_hash},
+        )
+        self.storage.conn.commit()
+        return self.get_action(action_id)  # type: ignore[return-value]
+
+    def record_approval(
+        self,
+        *,
+        action_id: str,
+        approver_id: str,
+        approver_kind: PrincipalKind | str,
+        decision: ApprovalDecision | str,
+        content_hash: Optional[str] = None,
+        reason: str = "",
+        expires_in_seconds: Optional[int] = None,
+    ) -> Tuple[Approval, Action]:
+        """Record a human-only approval or rejection bound to the action's content hash."""
+        action = self.get_action(action_id)
+        if action is None:
+            raise NotFoundError(f"Action not found: {action_id}")
+        if action.status == ActionStatus.EXECUTED:
+            raise InvalidStateTransitionError("Action is already executed")
+
+        kind = PrincipalKind(approver_kind)
+        if kind != PrincipalKind.HUMAN:
+            raise HumanApprovalOnlyError(
+                f"Approval must come from a human principal, got kind={kind.value!r}"
+            )
+
+        # Cross-check registered principal record if present so an agent cannot spoof human kind.
+        registered = self.get_principal(approver_id)
+        if registered is not None and registered.kind != PrincipalKind.HUMAN:
+            raise HumanApprovalOnlyError(
+                f"Principal {approver_id!r} is registered as {registered.kind.value!r}, not human"
+            )
+
+        if not self.policy.is_approver_allowed(approver_id):
+            raise ApproverNotAllowedError(
+                f"Approver {approver_id!r} is not in policy.allowed_approvers"
+            )
+
+        bound_hash = content_hash or action.content_hash
+        if bound_hash != action.content_hash:
+            raise ContentHashMismatchError(
+                f"Approval content_hash {bound_hash!r} does not match current action hash {action.content_hash!r}"
+            )
+
+        dec = ApprovalDecision(decision)
+        now = utc_now()
+        ttl = (
+            expires_in_seconds
+            if expires_in_seconds is not None
+            else self.policy.approval_ttl_seconds
+        )
+        expires_at = now + timedelta(seconds=ttl) if ttl is not None else None
+
+        approval = Approval(
+            approval_id=_new_id("apr"),
+            action_id=action.action_id,
+            content_hash=bound_hash,
+            approver_id=approver_id,
+            approver_kind=PrincipalKind.HUMAN,
+            decision=dec,
+            reason=reason,
+            decided_at=now,
+            expires_at=expires_at,
+        )
+        self.storage.conn.execute(
+            """
+            INSERT INTO approvals (
+                approval_id, action_id, content_hash, approver_id,
+                approver_kind, decision, reason, decided_at, expires_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                approval.approval_id,
+                approval.action_id,
+                approval.content_hash,
+                approval.approver_id,
+                approval.approver_kind.value,
+                approval.decision.value,
+                approval.reason,
+                approval.decided_at.isoformat(),
+                approval.expires_at.isoformat() if approval.expires_at else None,
+            ),
+        )
+        new_status = (
+            ActionStatus.APPROVED
+            if dec == ApprovalDecision.APPROVED
+            else ActionStatus.REJECTED
+        )
+        self.storage.conn.execute(
+            "UPDATE actions SET status = ?, updated_at = ? WHERE action_id = ?",
+            (new_status.value, now.isoformat(), action.action_id),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="action",
+            entity_id=action.action_id,
+            event_type=f"action.{new_status.value}",
+            task_id=action.task_id,
+            goal_id=action.goal_id,
+            payload={
+                "approval_id": approval.approval_id,
+                "content_hash": bound_hash,
+                "approver": {"id": approver_id, "kind": "human"},
+                "decision": dec.value,
+                "reason": reason,
+                "expires_at": expires_at.isoformat() if expires_at else None,
+            },
+        )
+        self.storage.conn.commit()
+        updated_action = self.get_action(action.action_id)
+        return approval, updated_action  # type: ignore[return-value]
+
+    def _find_valid_approval(self, action: Action, now: datetime) -> Optional[Approval]:
+        approvals = self.list_approvals(action_id=action.action_id)
+        for ap in reversed(approvals):
+            if ap.content_hash != action.content_hash:
+                continue
+            if ap.approver_kind != PrincipalKind.HUMAN:
+                continue
+            if ap.decision == ApprovalDecision.REJECTED:
+                return None
+            if ap.decision == ApprovalDecision.APPROVED:
+                if ap.expires_at is not None and ap.expires_at <= now:
+                    return None
+                return ap
+        return None
+
+    def execute_action(
+        self,
+        action_id: str,
+        *,
+        receipt: Optional[Dict[str, Any]] = None,
+        executed_by: str = "",
+    ) -> Action:
+        """Gate-check and record execution of an action.
+
+        In GateMode.BLOCK (default), unapproved, rejected, expired, or hash-mismatched
+        external actions raise ApprovalRequiredError and record an action.execution_blocked event.
+        In GateMode.RECORD_ONLY, execution is recorded with unapproved_execution=True.
+        """
+        action = self.get_action(action_id)
+        if action is None:
+            raise NotFoundError(f"Action not found: {action_id}")
+        if action.status == ActionStatus.EXECUTED:
+            raise InvalidStateTransitionError("Action has already been executed")
+
+        now = utc_now()
+        needs_approval = self.policy.requires_approval(action.action_type)
+        valid_approval = self._find_valid_approval(action, now) if needs_approval else None
+        unapproved = needs_approval and valid_approval is None
+
+        if unapproved and self.policy.gate_mode == GateMode.BLOCK:
+            self.storage.append_event(
+                event_id=_new_id("evt"),
+                entity_type="action",
+                entity_id=action.action_id,
+                event_type="action.execution_blocked",
+                task_id=action.task_id,
+                goal_id=action.goal_id,
+                payload={
+                    "action_type": action.action_type.value,
+                    "content_hash": action.content_hash,
+                    "current_status": action.status.value,
+                    "executed_by": executed_by,
+                    "gate_mode": self.policy.gate_mode.value,
+                },
+            )
+            self.storage.conn.commit()
+            raise ApprovalRequiredError(
+                f"Action {action.action_id} ({action.action_type.value}) requires a valid human "
+                f"approval matching content_hash {action.content_hash} before execution"
+            )
+
+        receipt_payload = receipt or {}
+        if executed_by:
+            receipt_payload = {**receipt_payload, "executed_by": executed_by}
+        self.storage.conn.execute(
+            """
+            UPDATE actions
+            SET status = ?, receipt_json = ?, unapproved_execution = ?, updated_at = ?
+            WHERE action_id = ?
+            """,
+            (
+                ActionStatus.EXECUTED.value,
+                json.dumps(receipt_payload, sort_keys=True, ensure_ascii=False),
+                1 if unapproved else 0,
+                now.isoformat(),
+                action.action_id,
+            ),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="action",
+            entity_id=action.action_id,
+            event_type="action.executed",
+            task_id=action.task_id,
+            goal_id=action.goal_id,
+            payload={
+                "content_hash": action.content_hash,
+                "approval_id": valid_approval.approval_id if valid_approval else None,
+                "approver_id": valid_approval.approver_id if valid_approval else None,
+                "unapproved_execution": unapproved,
+                "gate_mode": self.policy.gate_mode.value,
+                "receipt": receipt_payload,
+            },
+        )
+        self.storage.conn.commit()
+        return self.get_action(action.action_id)  # type: ignore[return-value]
+
+    def get_action(self, action_id: str) -> Optional[Action]:
+        row = self.storage.conn.execute(
+            "SELECT * FROM actions WHERE action_id = ?", (action_id,)
+        ).fetchone()
+        return self._row_to_action(row) if row else None
+
+    def list_actions(
+        self,
+        *,
+        task_id: Optional[str] = None,
+        goal_id: Optional[str] = None,
+        status: Optional[ActionStatus | str] = None,
+    ) -> List[Action]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if task_id is not None:
+            clauses.append("task_id = ?")
+            params.append(task_id)
+        if goal_id is not None:
+            clauses.append("goal_id = ?")
+            params.append(goal_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(ActionStatus(status).value)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self.storage.conn.execute(
+            f"SELECT * FROM actions {where} ORDER BY created_at ASC", params
+        ).fetchall()
+        return [self._row_to_action(r) for r in rows]
+
+    def list_pending_approvals(self, *, goal_id: Optional[str] = None) -> List[Action]:
+        return self.list_actions(
+            goal_id=goal_id, status=ActionStatus.AWAITING_APPROVAL
+        )
+
+    def list_approvals(self, *, action_id: Optional[str] = None) -> List[Approval]:
+        if action_id is not None:
+            rows = self.storage.conn.execute(
+                "SELECT * FROM approvals WHERE action_id = ? ORDER BY decided_at ASC",
+                (action_id,),
+            ).fetchall()
+        else:
+            rows = self.storage.conn.execute(
+                "SELECT * FROM approvals ORDER BY decided_at ASC"
+            ).fetchall()
+        return [
+            Approval(
+                approval_id=r["approval_id"],
+                action_id=r["action_id"],
+                content_hash=r["content_hash"],
+                approver_id=r["approver_id"],
+                approver_kind=PrincipalKind(r["approver_kind"]),
+                decision=ApprovalDecision(r["decision"]),
+                reason=r["reason"],
+                decided_at=_parse_dt(r["decided_at"]) or utc_now(),
+                expires_at=_parse_dt(r["expires_at"]),
+            )
+            for r in rows
+        ]
+
+    # ------------------------------------------------------------------
+    # Jev Decision References
+    # ------------------------------------------------------------------
+
+    def attach_decision_ref(
+        self,
+        *,
+        task_id: str,
+        choice: str,
+        confidence: float,
+        source: str = "jev",
+        alternatives_summary: Optional[List[str]] = None,
+        model_version: str = "",
+        raw_ref: Optional[Dict[str, Any]] = None,
+    ) -> DecisionRef:
+        task = self.get_task(task_id)
+        if task is None:
+            raise NotFoundError(f"Task not found: {task_id}")
+        dec = DecisionRef(
+            decision_id=_new_id("dec"),
+            task_id=task_id,
+            source=source,
+            choice=choice,
+            confidence=confidence,
+            alternatives_summary=alternatives_summary or [],
+            model_version=model_version,
+            raw_ref=raw_ref or {},
+        )
+        self.storage.conn.execute(
+            """
+            INSERT INTO decisions (
+                decision_id, task_id, source, choice, confidence,
+                alternatives_json, model_version, raw_ref_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                dec.decision_id,
+                dec.task_id,
+                dec.source,
+                dec.choice,
+                dec.confidence,
+                json.dumps(dec.alternatives_summary, ensure_ascii=False),
+                dec.model_version,
+                json.dumps(dec.raw_ref, sort_keys=True, ensure_ascii=False),
+                dec.created_at.isoformat(),
+            ),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="decision",
+            entity_id=dec.decision_id,
+            event_type="decision.attached",
+            task_id=task_id,
+            goal_id=task.goal_id,
+            payload={
+                "source": dec.source,
+                "choice": dec.choice,
+                "confidence": dec.confidence,
+                "model_version": dec.model_version,
+            },
+        )
+        self.storage.conn.commit()
+        return dec
+
+    def import_jev_decision(
+        self, *, task_id: str, classification: Dict[str, Any]
+    ) -> DecisionRef:
+        """Import a Jev ClassificationResult dict and attach it as a DecisionRef."""
+        intent = str(classification.get("inquiry_intent", "unknown"))
+        worth = classification.get("worth_follow_up")
+        choice = f"{intent}:follow_up={worth}" if worth is not None else intent
+        confidence = float(classification.get("overall_confidence", 0.0))
+        reasons = [str(r) for r in classification.get("reason_codes", [])]
+        model_version = str(classification.get("model_version", ""))
+        engine_name = str(classification.get("engine_name", "jev"))
+        return self.attach_decision_ref(
+            task_id=task_id,
+            source=engine_name or "jev",
+            choice=choice,
+            confidence=confidence,
+            alternatives_summary=reasons,
+            model_version=model_version,
+            raw_ref=classification,
+        )
+
+    def list_decisions(self, *, task_id: Optional[str] = None) -> List[DecisionRef]:
+        if task_id is not None:
+            rows = self.storage.conn.execute(
+                "SELECT * FROM decisions WHERE task_id = ? ORDER BY created_at ASC",
+                (task_id,),
+            ).fetchall()
+        else:
+            rows = self.storage.conn.execute(
+                "SELECT * FROM decisions ORDER BY created_at ASC"
+            ).fetchall()
+        return [
+            DecisionRef(
+                decision_id=r["decision_id"],
+                task_id=r["task_id"],
+                source=r["source"],
+                choice=r["choice"],
+                confidence=float(r["confidence"]),
+                alternatives_summary=json.loads(r["alternatives_json"]),
+                model_version=r["model_version"],
+                raw_ref=json.loads(r["raw_ref_json"]),
+                created_at=_parse_dt(r["created_at"]) or utc_now(),
+            )
+            for r in rows
+        ]
+
+    # ------------------------------------------------------------------
+    # BoxRouter Execution Record Import
+    # ------------------------------------------------------------------
+
+    def import_boxrouter_execution(
+        self, *, task_id: str, record: Dict[str, Any]
+    ) -> ExecutionRecord:
+        """Import a BoxRouter TaskRecord, SandboxRecord, or AuditEvent dict and link it to a task."""
+        task = self.get_task(task_id)
+        if task is None:
+            raise NotFoundError(f"Task not found: {task_id}")
+
+        provider_id = str(
+            record.get("provider_id")
+            or (record.get("route_decision") or {}).get("selected_provider")
+            or ""
+        )
+        sandbox_id = record.get("sandbox_id") or record.get("provider_sandbox_id")
+        job_id = record.get("job_id")
+        network_policy_version = str(record.get("network_policy_version", "default"))
+        status = str(record.get("status") or record.get("state") or record.get("action") or "unknown")
+        exit_code = record.get("exit_code")
+        failure_cat = str(record.get("failure_category") or "").lower()
+        action_str = str(record.get("action") or "").lower()
+        metadata = record.get("metadata") or {}
+        egress_blocked = bool(
+            record.get("egress_blocked")
+            or metadata.get("egress_blocked")
+            or "egress" in failure_cat
+            or "ssrf" in failure_cat
+            or "egress_blocked" in action_str
+        )
+        est_cost = record.get("estimated_cost_usd")
+        if est_cost is None:
+            est_cost = record.get("reserved_cost_usd")
+        meas_cost = record.get("measured_cost_usd")
+        if meas_cost is None:
+            meas_cost = record.get("actual_cost_usd")
+
+        started_at = _parse_dt(record.get("started_at") or record.get("created_at") or record.get("timestamp"))
+        finished_at = _parse_dt(record.get("finished_at") or record.get("terminated_at") or record.get("updated_at"))
+
+        ex = ExecutionRecord(
+            execution_id=_new_id("exec"),
+            task_id=task_id,
+            source="boxrouter",
+            provider_id=provider_id,
+            sandbox_id=str(sandbox_id) if sandbox_id is not None else None,
+            job_id=str(job_id) if job_id is not None else None,
+            network_policy_version=network_policy_version,
+            egress_blocked=egress_blocked,
+            status=status,
+            exit_code=int(exit_code) if exit_code is not None else None,
+            estimated_cost_usd=float(est_cost) if est_cost is not None else None,
+            measured_cost_usd=float(meas_cost) if meas_cost is not None else None,
+            started_at=started_at,
+            finished_at=finished_at,
+            raw_record=record,
+        )
+        self.storage.conn.execute(
+            """
+            INSERT INTO executions (
+                execution_id, task_id, source, provider_id, sandbox_id, job_id,
+                network_policy_version, egress_blocked, status, exit_code,
+                estimated_cost_usd, measured_cost_usd, started_at, finished_at,
+                raw_record_json, imported_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ex.execution_id,
+                ex.task_id,
+                ex.source,
+                ex.provider_id,
+                ex.sandbox_id,
+                ex.job_id,
+                ex.network_policy_version,
+                1 if ex.egress_blocked else 0,
+                ex.status,
+                ex.exit_code,
+                ex.estimated_cost_usd,
+                ex.measured_cost_usd,
+                ex.started_at.isoformat() if ex.started_at else None,
+                ex.finished_at.isoformat() if ex.finished_at else None,
+                json.dumps(ex.raw_record, sort_keys=True, ensure_ascii=False),
+                ex.imported_at.isoformat(),
+            ),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="execution",
+            entity_id=ex.execution_id,
+            event_type="execution.imported",
+            task_id=task_id,
+            goal_id=task.goal_id,
+            payload={
+                "source": "boxrouter",
+                "provider_id": ex.provider_id,
+                "sandbox_id": ex.sandbox_id,
+                "egress_blocked": ex.egress_blocked,
+                "status": ex.status,
+                "exit_code": ex.exit_code,
+            },
+        )
+        self.storage.conn.commit()
+        return ex
+
+    def list_executions(self, *, task_id: Optional[str] = None) -> List[ExecutionRecord]:
+        if task_id is not None:
+            rows = self.storage.conn.execute(
+                "SELECT * FROM executions WHERE task_id = ? ORDER BY imported_at ASC",
+                (task_id,),
+            ).fetchall()
+        else:
+            rows = self.storage.conn.execute(
+                "SELECT * FROM executions ORDER BY imported_at ASC"
+            ).fetchall()
+        return [
+            ExecutionRecord(
+                execution_id=r["execution_id"],
+                task_id=r["task_id"],
+                source=r["source"],
+                provider_id=r["provider_id"],
+                sandbox_id=r["sandbox_id"],
+                job_id=r["job_id"],
+                network_policy_version=r["network_policy_version"],
+                egress_blocked=bool(r["egress_blocked"]),
+                status=r["status"],
+                exit_code=r["exit_code"],
+                estimated_cost_usd=r["estimated_cost_usd"],
+                measured_cost_usd=r["measured_cost_usd"],
+                started_at=_parse_dt(r["started_at"]),
+                finished_at=_parse_dt(r["finished_at"]),
+                raw_record=json.loads(r["raw_record_json"]),
+                imported_at=_parse_dt(r["imported_at"]) or utc_now(),
+            )
+            for r in rows
+        ]
+
+    # ------------------------------------------------------------------
+    # Outcome Labels (including Jev-compatible label feedback)
+    # ------------------------------------------------------------------
+
+    def record_outcome(
+        self,
+        *,
+        outcome_type: str,
+        action_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+        source: str = "human",
+        labels: Optional[Dict[str, Any]] = None,
+        consented: bool = False,
+        occurred_at: Optional[datetime] = None,
+    ) -> Outcome:
+        if action_id is None and task_id is None:
+            raise ValueError("Either action_id or task_id must be provided")
+
+        resolved_task_id = task_id
+        goal_id: Optional[str] = None
+        if action_id is not None:
+            action = self.get_action(action_id)
+            if action is None:
+                raise NotFoundError(f"Action not found: {action_id}")
+            resolved_task_id = resolved_task_id or action.task_id
+            goal_id = action.goal_id
+        elif resolved_task_id is not None:
+            task = self.get_task(resolved_task_id)
+            if task is None:
+                raise NotFoundError(f"Task not found: {resolved_task_id}")
+            goal_id = task.goal_id
+
+        out = Outcome(
+            outcome_id=_new_id("out"),
+            action_id=action_id,
+            task_id=resolved_task_id,
+            outcome_type=outcome_type,
+            source=source,
+            labels=labels or {},
+            consented=consented,
+            occurred_at=occurred_at or utc_now(),
+        )
+        self.storage.conn.execute(
+            """
+            INSERT INTO outcomes (
+                outcome_id, action_id, task_id, outcome_type, source,
+                labels_json, consented, occurred_at, recorded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                out.outcome_id,
+                out.action_id,
+                out.task_id,
+                out.outcome_type,
+                out.source,
+                json.dumps(out.labels, sort_keys=True, ensure_ascii=False),
+                1 if out.consented else 0,
+                out.occurred_at.isoformat(),
+                out.recorded_at.isoformat(),
+            ),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="outcome",
+            entity_id=out.outcome_id,
+            event_type="outcome.recorded",
+            task_id=resolved_task_id,
+            goal_id=goal_id,
+            payload={
+                "action_id": action_id,
+                "outcome_type": outcome_type,
+                "source": source,
+                "consented": consented,
+                "labels": out.labels,
+            },
+            occurred_at=out.occurred_at,
+        )
+        self.storage.conn.commit()
+        return out
+
+    def import_jev_labels(
+        self,
+        *,
+        export_payload: Dict[str, Any],
+        task_id: Optional[str] = None,
+        action_id: Optional[str] = None,
+        consented: bool = False,
+    ) -> List[Outcome]:
+        """Import a Jev 'jev-app-human-review-labels-v1' export payload as Outcome records."""
+        records = export_payload.get("records", [])
+        source = str(export_payload.get("label_source", "jev_human_review"))
+        outcomes: List[Outcome] = []
+        for rec in records:
+            reviewed_at = _parse_dt(rec.get("reviewed_at"))
+            outcomes.append(
+                self.record_outcome(
+                    outcome_type=str(rec.get("last_action") or "human_review"),
+                    action_id=action_id,
+                    task_id=task_id,
+                    source=source,
+                    labels={
+                        "inquiry_id": rec.get("inquiry_id"),
+                        "human_labels": rec.get("human_labels", {}),
+                        "human_corrections": rec.get("human_corrections", {}),
+                        "mismatched_fields": rec.get("mismatched_fields", []),
+                        "reviewer_name": rec.get("reviewer_name"),
+                    },
+                    consented=consented,
+                    occurred_at=reviewed_at,
+                )
+            )
+        return outcomes
+
+    def list_outcomes(
+        self,
+        *,
+        action_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+    ) -> List[Outcome]:
+        if action_id is not None:
+            rows = self.storage.conn.execute(
+                "SELECT * FROM outcomes WHERE action_id = ? ORDER BY recorded_at ASC",
+                (action_id,),
+            ).fetchall()
+        elif task_id is not None:
+            rows = self.storage.conn.execute(
+                "SELECT * FROM outcomes WHERE task_id = ? ORDER BY recorded_at ASC",
+                (task_id,),
+            ).fetchall()
+        else:
+            rows = self.storage.conn.execute(
+                "SELECT * FROM outcomes ORDER BY recorded_at ASC"
+            ).fetchall()
+        return [
+            Outcome(
+                outcome_id=r["outcome_id"],
+                action_id=r["action_id"],
+                task_id=r["task_id"],
+                outcome_type=r["outcome_type"],
+                source=r["source"],
+                labels=json.loads(r["labels_json"]),
+                consented=bool(r["consented"]),
+                occurred_at=_parse_dt(r["occurred_at"]) or utc_now(),
+                recorded_at=_parse_dt(r["recorded_at"]) or utc_now(),
+            )
+            for r in rows
+        ]
+
+    # ------------------------------------------------------------------
+    # Causal Chain, Reports, Integrity & OTel Export
+    # ------------------------------------------------------------------
+
+    def get_causal_chain(
+        self,
+        *,
+        task_id: Optional[str] = None,
+        action_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Trace the full causal chain for a task or action from root ancestor through descendants."""
+        if action_id is not None and task_id is None:
+            act = self.get_action(action_id)
+            if act is None:
+                raise NotFoundError(f"Action not found: {action_id}")
+            task_id = act.task_id
+        if task_id is None:
+            raise ValueError("Provide either task_id or action_id")
+
+        current = self.get_task(task_id)
+        if current is None:
+            raise NotFoundError(f"Task not found: {task_id}")
+
+        # Walk up to root task
+        root = current
+        seen = {root.task_id}
+        while root.parent_task_id and root.parent_task_id not in seen:
+            parent = self.get_task(root.parent_task_id)
+            if parent is None:
+                break
+            root = parent
+            seen.add(root.task_id)
+
+        # BFS down from root to collect all tasks in the causal tree
+        ordered_tasks: List[Task] = []
+        queue: List[Task] = [root]
+        visited = {root.task_id}
+        while queue:
+            node = queue.pop(0)
+            ordered_tasks.append(node)
+            children = self.storage.conn.execute(
+                "SELECT * FROM tasks WHERE parent_task_id = ? ORDER BY created_at ASC",
+                (node.task_id,),
+            ).fetchall()
+            for child_row in children:
+                child = self._row_to_task(child_row)
+                if child.task_id not in visited:
+                    visited.add(child.task_id)
+                    queue.append(child)
+
+        handoffs: List[Dict[str, Any]] = []
+        actions: List[Dict[str, Any]] = []
+        approvals: List[Dict[str, Any]] = []
+        decisions: List[Dict[str, Any]] = []
+        executions: List[Dict[str, Any]] = []
+        outcomes: List[Dict[str, Any]] = []
+
+        for t in ordered_tasks:
+            handoffs.extend(h.model_dump(mode="json") for h in self.list_handoffs(task_id=t.task_id))
+            decisions.extend(d.model_dump(mode="json") for d in self.list_decisions(task_id=t.task_id))
+            executions.extend(e.model_dump(mode="json") for e in self.list_executions(task_id=t.task_id))
+            outcomes.extend(o.model_dump(mode="json") for o in self.list_outcomes(task_id=t.task_id))
+            for a in self.list_actions(task_id=t.task_id):
+                actions.append(a.model_dump(mode="json"))
+                approvals.extend(
+                    ap.model_dump(mode="json") for ap in self.list_approvals(action_id=a.action_id)
+                )
+
+        return {
+            "root_task_id": root.task_id,
+            "trace_id": root.trace_id,
+            "goal_id": root.goal_id,
+            "tasks": [t.model_dump(mode="json") for t in ordered_tasks],
+            "handoffs": handoffs,
+            "actions": actions,
+            "approvals": approvals,
+            "decisions": decisions,
+            "executions": executions,
+            "outcomes": outcomes,
+        }
+
+    def get_summary(self, *, goal_id: Optional[str] = None) -> Dict[str, Any]:
+        """Return a structured run-ledger summary distinguishing draft/awaiting/approved/executed/rejected."""
+        tasks = self.list_tasks(goal_id=goal_id)
+        task_ids = {t.task_id for t in tasks}
+        actions = self.list_actions(goal_id=goal_id)
+        handoffs = [
+            h for h in self.list_handoffs() if goal_id is None or h.task_id in task_ids
+        ]
+
+        counts = {s.value: 0 for s in ActionStatus}
+        unapproved_executions = 0
+        approvers_by_action: Dict[str, Optional[str]] = {}
+        for act in actions:
+            counts[act.status.value] += 1
+            if act.unapproved_execution:
+                unapproved_executions += 1
+            aps = self.list_approvals(action_id=act.action_id)
+            approvers_by_action[act.action_id] = (
+                aps[-1].approver_id if aps else None
+            )
+
+        chain_ok, event_count, chain_error = self.verify_chain()
+        return {
+            "goal_id": goal_id,
+            "gate_mode": self.policy.gate_mode.value,
+            "tasks_total": len(tasks),
+            "handoffs_total": len(handoffs),
+            "duplicate_handoffs_prevented": sum(1 for h in handoffs if h.is_duplicate),
+            "actions_by_status": counts,
+            "unapproved_executions": unapproved_executions,
+            "approvers_by_action": approvers_by_action,
+            "chain_verified": chain_ok,
+            "events_total": event_count,
+            "chain_error": chain_error,
+        }
+
+    def list_events(self, *, task_id: Optional[str] = None) -> List[LedgerEvent]:
+        if task_id is not None:
+            rows = self.storage.conn.execute(
+                "SELECT * FROM events WHERE task_id = ? ORDER BY seq ASC", (task_id,)
+            ).fetchall()
+        else:
+            rows = self.storage.conn.execute(
+                "SELECT * FROM events ORDER BY seq ASC"
+            ).fetchall()
+        return [
+            LedgerEvent(
+                event_id=r["event_id"],
+                seq=int(r["seq"]),
+                entity_type=r["entity_type"],
+                entity_id=r["entity_id"],
+                event_type=r["event_type"],
+                task_id=r["task_id"],
+                goal_id=r["goal_id"],
+                payload=json.loads(r["payload_json"]),
+                occurred_at=_parse_dt(r["occurred_at"]) or utc_now(),
+                recorded_at=_parse_dt(r["recorded_at"]) or utc_now(),
+                prev_hash=r["prev_hash"],
+                event_hash=r["event_hash"],
+            )
+            for r in rows
+        ]
+
+    def verify_chain(self) -> Tuple[bool, int, Optional[str]]:
+        return self.storage.verify_chain()
+
+    def export_otel(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+        service_name: str = "flowtroupe",
+    ) -> Dict[str, Any]:
+        return export_otlp_json(
+            self, goal_id=goal_id, task_id=task_id, service_name=service_name
+        )
+
+    # ------------------------------------------------------------------
+    # Internal row mappers
+    # ------------------------------------------------------------------
+
+    def _row_to_task(self, r: Any) -> Task:
+        return Task(
+            task_id=r["task_id"],
+            goal_id=r["goal_id"],
+            parent_task_id=r["parent_task_id"],
+            from_principal_id=r["from_principal_id"],
+            to_principal_id=r["to_principal_id"],
+            idempotency_key=r["idempotency_key"],
+            title=r["title"],
+            payload=json.loads(r["payload_json"]),
+            status=TaskStatus(r["status"]),
+            trace_id=r["trace_id"],
+            span_id=r["span_id"],
+            created_at=_parse_dt(r["created_at"]) or utc_now(),
+            updated_at=_parse_dt(r["updated_at"]) or utc_now(),
+        )
+
+    def _row_to_action(self, r: Any) -> Action:
+        return Action(
+            action_id=r["action_id"],
+            task_id=r["task_id"],
+            goal_id=r["goal_id"],
+            action_type=ActionType(r["action_type"]),
+            target=r["target"],
+            content=json.loads(r["content_json"]),
+            content_hash=r["content_hash"],
+            status=ActionStatus(r["status"]),
+            created_by=r["created_by"],
+            receipt=json.loads(r["receipt_json"]) if r["receipt_json"] else None,
+            unapproved_execution=bool(r["unapproved_execution"]),
+            created_at=_parse_dt(r["created_at"]) or utc_now(),
+            updated_at=_parse_dt(r["updated_at"]) or utc_now(),
+        )
