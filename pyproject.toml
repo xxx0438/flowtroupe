@@ -11,13 +11,29 @@ requires-python = ">=3.11"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "MachineryAEO" }]
-keywords = ["multi-agent", "orchestration", "mcp", "opentelemetry", "approval-gate", "run-ledger"]
+keywords = [
+    "multi-agent",
+    "orchestration",
+    "mcp",
+    "opentelemetry",
+    "approval-gate",
+    "run-ledger",
+    "audit-log",
+    "agent-permissions",
+    "a2a",
+    "siem",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries",
+    "Topic :: System :: Logging",
 ]
 dependencies = [
     "pydantic>=2.0",
@@ -25,6 +41,12 @@ dependencies = [
     "click>=8.1",
     "cryptography>=42.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/xxx0438/flowtroupe"
+Repository = "https://github.com/xxx0438/flowtroupe"
+Issues = "https://github.com/xxx0438/flowtroupe/issues"
+Changelog = "https://github.com/xxx0438/flowtroupe/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 otel = ["opentelemetry-api>=1.20", "opentelemetry-sdk>=1.20"]

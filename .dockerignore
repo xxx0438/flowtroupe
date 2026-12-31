@@ -1,0 +1,13 @@
+.git
+.venv
+venv
+dist
+build
+*.egg-info
+.pytest_cache
+.hypothesis
+.coverage
+__pycache__
+*.db
+*.sqlite
+*.sqlite3

@@ -1,0 +1,54 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.xxx0438/flowtroupe",
+  "title": "FlowTroupe",
+  "description": "Ed25519-signed, hash-chained run ledger for multi-agent handoffs, permissions and approvals.",
+  "version": "0.4.2",
+  "websiteUrl": "https://github.com/xxx0438/flowtroupe",
+  "repository": {
+    "url": "https://github.com/xxx0438/flowtroupe",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "flowtroupe",
+      "version": "0.4.2",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "FLOWTROUPE_PRINCIPAL_ID",
+          "description": "Registered principal ID bound to this agent MCP session.",
+          "isRequired": true
+        },
+        {
+          "name": "FLOWTROUPE_KEY_FILE",
+          "description": "Path to that principal's Ed25519 PKCS#8 PEM private key (created with `flowtroupe keygen`).",
+          "isRequired": true,
+          "format": "filepath"
+        },
+        {
+          "name": "FLOWTROUPE_DB",
+          "description": "SQLite ledger path. Defaults to ./flowtroupe.db.",
+          "isRequired": false,
+          "format": "filepath"
+        },
+        {
+          "name": "FLOWTROUPE_OTLP_ENDPOINT",
+          "description": "Optional operator-configured OTLP/HTTP collector endpoint (http or https) used by ledger_push_otel.",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}

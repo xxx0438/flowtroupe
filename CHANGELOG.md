@@ -1,0 +1,186 @@
+# Changelog
+
+All notable changes to FlowTroupe are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/). Dates are the merge dates in UTC+8.
+
+FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
+
+## [Unreleased]
+
+- Listing preparation: PyPI Trusted Publishing release workflow, official MCP
+  Registry `server.json`, Glama `glama.json` and Dockerfile, changelog, and
+  packaging metadata. No runtime behaviour changes.
+
+## [0.4.2] - 2027-01-01
+
+Pull request: [#12](https://github.com/xxx0438/flowtroupe/pull/12)
+
+- Principal-level taint: once an agent records or reads untrusted or tainted
+  material, the agent principal itself is marked tainted (signed
+  `principal.tainted` event). Later memory writes, action drafts, executions,
+  and task or A2A handoffs by that agent stay tainted regardless of `task_id`.
+- Tainted agent handoffs taint the receiving task even without `parent_task_id`.
+- Agent shared-memory writes require `task_id`, and the agent must be assigned
+  to that task.
+- Human-only `clear_principal_taint` (signed `principal.taint_cleared` event,
+  reason required), available as `flowtroupe clear-principal-taint` and the
+  admin MCP tool `admin_clear_principal_taint`. Admin MCP surface is now 11
+  tools; agent MCP surface stays at 23 tools.
+- Human approvals bind to the taint state at approval time. If that state
+  changes before execution, the approval is invalidated, the action returns to
+  `awaiting_approval`, and execution is blocked.
+- Default-deny exports: SIEM OCSF, OTLP, incident timeline, and counterfactual
+  exports emit a fixed structural allowlist (URL targets reduced to host only)
+  and replace free-text, content, receipt, metadata, reason, and scope fields
+  with a SHA-256 fingerprint and length unless raw output is explicitly
+  requested. This is redaction of selected fields, not a claim of full
+  de-identification.
+- Stricter credential references: `scheme:name` from a fixed allowlist of eight
+  schemes, limited charset and length, rejection of high-entropy values,
+  passphrases, and known vendor token formats, plus a strict scope pattern.
+- Fixed stale MCP tool counts and added a test that checks documented counts
+  against the real tool lists.
+
+## [0.4.1] - 2027-01-01
+
+Pull request: [#11](https://github.com/xxx0438/flowtroupe/pull/11)
+
+- Shared taint engine (`flowtroupe/taint.py`) used by both the live gate and
+  read-only counterfactual replay, with taint recomputed at execution time.
+- Shared-memory taint follows the current head write. Agents cannot write from
+  a non-head parent, and task and goal taint are included in memory writes.
+- Strict credential reference, metadata, and scope scanning in
+  `flowtroupe/redaction.py`, shared by SIEM, OTLP, timeline, and counterfactual
+  output.
+- Closed HTTP response sockets so the test suite runs with zero warnings.
+- README tool lists updated for the 23 agent tools and the admin tools.
+
+## [0.4.0] - 2027-01-01
+
+Pull request: [#10](https://github.com/xxx0438/flowtroupe/pull/10)
+
+- Shared-memory rollback (`flowtroupe memory-rollback`,
+  `ledger_rollback_memory`, `admin_rollback_memory`). Registered humans may
+  roll back any key. Agents may roll back only their own earlier writes, and
+  only within an active human-granted permission; taint stays sticky for
+  non-human principals. Lineage is preserved and checked by `verify_chain()`.
+- Read-only counterfactual gate replay (`flowtroupe counterfactual`,
+  `ledger_counterfactual_replay`): re-evaluates recorded gate decisions under
+  hypothetical permission, action, input, or memory changes and reports which
+  actions would have been blocked or sent for human approval. It executes
+  nothing.
+
+## [0.3.1] - 2027-01-01
+
+Pull request: [#9](https://github.com/xxx0438/flowtroupe/pull/9)
+
+- Agents can no longer mark inputs as trusted. Action drafts inherit taint from
+  the task and its ancestor tasks.
+- Shared-memory overwrites keep parent taint until a human clears it.
+- Stricter credential-reference validation rejects raw secret formats.
+- SIEM OCSF export redacts URL userinfo, query values, and secret-like keys.
+- MCP schemas expose `input_ids` on `ledger_register_action` and
+  `credential_refs` on `ledger_execute_action`.
+- Incident timeline replay verifies each event's Ed25519 signature.
+
+## [0.3.0] - 2027-01-01
+
+Pull request: [#8](https://github.com/xxx0438/flowtroupe/pull/8)
+
+- Untrusted-input taint tracking (`record_input`, `ledger_record_input`).
+  Permissions can set `require_untainted=True`, so tainted agent actions fall
+  back to human approval. Humans and CI/automation remain ungated.
+- Credential-use logging by reference only (`ledger_record_credential_use`);
+  raw secret values are rejected and never stored.
+- Shared-memory write/read provenance with content hashes and parent lineage.
+- SIEM export in OCSF v1.1-style JSON Lines (`flowtroupe export-siem`,
+  `ledger_export_siem`).
+- Incident timeline replay with causal links and chain verification
+  (`flowtroupe timeline`, `ledger_replay_timeline`).
+- Agent MCP surface grew to 21 tools.
+
+## [0.3.0.dev2] - 2027-01-01
+
+Pull request: [#7](https://github.com/xxx0438/flowtroupe/pull/7)
+
+- Restored 27 regression test cases that an earlier rewrite had removed.
+- Fixed seven low-severity review findings, including non-ASCII Bearer tokens,
+  glob matching against email and URL targets, edit/cancel rights limited to
+  the action creator or a registered human, reconciliation of the remaining
+  state tables, refusal of symlinked database paths, bounded A2A nonce caches,
+  and protection of the last remaining human principal.
+
+## [0.3.0.dev1] - 2027-01-01
+
+Pull request: [#6](https://github.com/xxx0438/flowtroupe/pull/6)
+
+- Every ledger append requires an authenticated Ed25519 signing key, and
+  `verify_chain()` rejects unsigned events.
+- Full state-table reconciliation, and execution re-checks the action hash.
+- Targets containing backslashes, control characters, whitespace, or URL
+  userinfo are rejected.
+- A2A Ed25519 requests enforce a timestamp window and nonce replay protection.
+- Glob target patterns match parsed host components only.
+- Every ledger write is Ed25519-signed.
+- Private keys refuse symlinks; new ledger databases are created with mode
+  `0o600`; checkpoints must be signed by a registered human.
+
+## [0.3.0.dev0] - 2027-01-01
+
+Pull request: [#5](https://github.com/xxx0438/flowtroupe/pull/5)
+
+- Ed25519 principal authentication on ledger writes.
+- Human-only operations moved off the agent MCP server onto the CLI and a
+  separate human/admin MCP server (`flowtroupe-admin-mcp`).
+- Permissions match the real `action_type`; `action_label` can only narrow.
+- Approvals bind a canonical hash of action type, target, and content.
+- Principal kind is immutable except through an audited human change.
+- Append-only SQLite triggers, signed checkpoints, and state reconciliation.
+- OTLP push restricted to http/https and, on MCP, to an operator-configured
+  endpoint. A2A HTTP requires authentication and bounds request size.
+
+## [0.2.0] - 2027-01-01
+
+Pull requests: [#2](https://github.com/xxx0438/flowtroupe/pull/2),
+[#3](https://github.com/xxx0438/flowtroupe/pull/3),
+[#4](https://github.com/xxx0438/flowtroupe/pull/4)
+
+- Coordination-fault detectors for duplicate side effects, duplicate
+  assignments, handoff loops, deadlocks, stalled approvals, conflicting
+  instructions, and stale tasks.
+- Per-goal cost and usage rollups with budget alerts, including BoxRouter
+  sandbox costs.
+- A2A 1.0 HTTP adapter with AgentCard discovery and W3C `traceparent`
+  propagation.
+- Live OTLP/HTTP push with retries and secret-header redaction.
+- Permission-based approval gate: a registered human grants each agent
+  permissions of the form (agent, action, optional target pattern, optional
+  expiry). Agent actions outside grants are intercepted; humans and
+  CI/automation are recorded but not gated.
+- Hardening tests for hash-chain integrity, concurrency, and MCP/CLI paths.
+
+## [0.1.0] - 2027-01-01
+
+Pull request: [#1](https://github.com/xxx0438/flowtroupe/pull/1)
+
+- Initial MVP: append-only SQLite run ledger with a SHA-256 hash chain.
+- Cross-agent handoffs with `goal_id`, `parent_task_id`, and W3C
+  `traceparent`, plus idempotent assignment deduplication.
+- Side-effect ledger separating drafts from executed actions, with a
+  human-only approval gate bound to a content hash.
+- BoxRouter execution import, Jev decision references, Jev outcome labels, and
+  OpenTelemetry OTLP/JSON export.
+- MCP stdio server, Click CLI, and a fictional multi-agent demo.
+
+[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/xxx0438/flowtroupe/releases/tag/v0.4.2
+[0.4.1]: https://github.com/xxx0438/flowtroupe/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/xxx0438/flowtroupe/compare/v0.3.1...v0.4.0
+[0.3.1]: https://github.com/xxx0438/flowtroupe/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/xxx0438/flowtroupe/compare/v0.2.0...v0.3.0
+[0.3.0.dev2]: https://github.com/xxx0438/flowtroupe/releases
+[0.3.0.dev1]: https://github.com/xxx0438/flowtroupe/releases
+[0.3.0.dev0]: https://github.com/xxx0438/flowtroupe/releases
+[0.2.0]: https://github.com/xxx0438/flowtroupe/releases
+[0.1.0]: https://github.com/xxx0438/flowtroupe/releases

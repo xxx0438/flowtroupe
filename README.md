@@ -1,5 +1,7 @@
 # FlowTroupe
 
+<!-- mcp-name: io.github.xxx0438/flowtroupe -->
+
 **Cross-framework multi-agent orchestration control layer with an append-only, Ed25519-signed Run Ledger.**
 
 FlowTroupe sits above existing agent frameworks (LangGraph, CrewAI, OpenAI Agents SDK, A2A, MCP) and records every cross-agent handoff, draft, permission grant, human approval, external side effect, BoxRouter sandbox execution, and downstream outcome on one verifiable causal chain.
@@ -73,7 +75,7 @@ Bound to an authenticated principal's Ed25519 key; contains **no** human-only gr
 
 ### Human/Admin MCP Server ('flowtroupe-admin-mcp', 11 tools)
 Bound to a registered **human** principal's Ed25519 key:
-'admin_register_principal', 'admin_change_principal_kind', 'admin_grant_permission', 'admin_revoke_permission', 'admin_list_permissions', 'admin_record_approval', 'admin_list_pending_approvals', 'admin_create_checkpoint', 'admin_rollback_memory', 'admin_verify_ledger'.
+'admin_register_principal', 'admin_change_principal_kind', 'admin_grant_permission', 'admin_revoke_permission', 'admin_list_permissions', 'admin_record_approval', 'admin_list_pending_approvals', 'admin_create_checkpoint', 'admin_rollback_memory', 'admin_verify_ledger', 'admin_clear_principal_taint'.
 
 ## 中文简介
 
@@ -84,6 +86,13 @@ Bound to a registered **human** principal's Ed25519 key:
 - **基于权限的审批门禁**：门禁只区分人类/非 agent 自动化（如 CI）与 agent。人类为 agent 授予 '(agent, action, 可选目标模式, 可选过期时间)' 权限；权限严格匹配真实 'action_type'，'action_label' 只能收窄而不能替代其他动作类型。权限内放行并记账，权限外在默认 'block' 模式下等待已登记人类对处于 'awaiting_approval' 状态的动作进行审批（审批绑定覆盖 'action_type'、'target' 和 'content' 的规范 SHA-256 哈希；修改内容或目标后原批准失效；已驳回/已取消/已失败动作永不执行）。
 - **防篡改账本与外部锚定校验点**：SQLite 'BEFORE UPDATE/DELETE' 触发器保护 'events' 与 'checkpoints' 表；'flowtroupe verify' 强制要求**每一条**事件携带合法 Ed25519 签名并校验角色权限（人类专属操作与校验点仅接受已登记人类签名），对全部状态表与审计列（'principals'/'permissions'/'actions' 含 'content_json'/'receipt_json'、'approvals' 含 'reason'/'expires_at'、'tasks'/'handoffs'/'decisions'/'outcomes'/'usage_costs'/'goal_budgets'）做全字段回放一致性校验，配合外部锚定的人类签名校验点防回滚/截断。
 - **安全边界与路线图说明**：私钥由 'flowtroupe keygen' 以 '0o600' 权限保存（拒绝符号链接）且永不写入日志，新建 SQLite 账本文件默认权限为 '0o600' 且拒绝符号链接数据库路径；单机 SQLite 触发器与 'sqlite_sequence' 仅作为本地自检，无法单独阻止拥有宿主机写权限的攻击者整库替换或重置序列，需将人类签名校验点导出到外部不可变存储并配合 'flowtroupe verify --checkpoint-file' 验证。'0.4.2' 已包含不可信输入/提示注入污点追踪（可配置权限要求未受污染输入，受污染动作回退至人类审批）、凭证引用使用日志（绝不记录明文密钥）、共享内存写入/读取溯源（内容哈希与父级血缘）、SIEM OCSF JSONL 导出（'flowtroupe export-siem'）、带因果链及验链状态的事件时间线重放、共享内存签名回滚（`flowtroupe memory-rollback` / `ledger_rollback_memory` / `admin_rollback_memory`, `admin_clear_principal_taint`，人类可回滚并恢复干净状态，agent 仅可在授权范围内回滚自身写入且保持污点粘性）以及只读反事实闸门推演（`flowtroupe counterfactual` / `ledger_counterfactual_replay`，与实时闸门共用同一污点引擎，不执行任何副作用）（'flowtroupe timeline'）。
+
+## MCP directories
+
+- Official MCP Registry name: `io.github.xxx0438/flowtroupe` (see [server.json](server.json)).
+- Glama listing: [glama.ai/mcp/servers/xxx0438/flowtroupe](https://glama.ai/mcp/servers/xxx0438/flowtroupe). Once Glama has indexed this repository, that page lists the server's tools, its quality score, and an online [MCP Inspector](https://glama.ai/mcp/inspector) you can use to try the server before installing it.
+
+The agent-facing server is `flowtroupe-mcp` (23 tools). The human/admin server is `flowtroupe-admin-mcp` (11 tools) and must be bound to a registered human principal's Ed25519 key. Both speak MCP over stdio and require `--principal-id` and `--key-file` (or `FLOWTROUPE_PRINCIPAL_ID` and `FLOWTROUPE_KEY_FILE`).
 
 ## License
 
