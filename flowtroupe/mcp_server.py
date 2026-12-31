@@ -26,7 +26,7 @@ from flowtroupe.ledger import RunLedger
 from flowtroupe.models import GateMode, PrincipalKind
 from flowtroupe.policy import Policy
 
-__version__ = "0.3.0.dev2"
+__version__ = "0.3.0"
 SERVER_NAME = "flowtroupe"
 ADMIN_SERVER_NAME = "flowtroupe-admin"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -432,6 +432,120 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
             "openWorldHint": False,
         },
     },
+    {
+        "name": "ledger_record_input",
+        "title": "Record Input Provenance",
+        "description": "Record trusted or untrusted input provenance linked to a task for prompt-injection taint tracking.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string"},
+                "source_type": {"type": "string", "enum": ["trusted", "untrusted"]},
+                "source_label": {"type": "string"},
+                "content": {},
+                "metadata": {"type": "object"},
+            },
+            "required": ["task_id", "source_type", "content"],
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "ledger_record_credential_use",
+        "title": "Record Credential Reference Use",
+        "description": "Record a signed audit event naming a credential or secret reference used by an action (never raw secret values).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "credential_ref": {"type": "string"},
+                "action_id": {"type": "string"},
+                "task_id": {"type": "string"},
+                "scope": {"type": "string"},
+                "permission_id": {"type": "string"},
+                "metadata": {"type": "object"},
+            },
+            "required": ["credential_ref"],
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "ledger_record_memory_event",
+        "title": "Record Shared Memory Write or Read",
+        "description": "Record a signed shared-memory write or read with content hash, parent lineage, and taint propagation.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "operation": {"type": "string", "enum": ["write", "read"]},
+                "memory_key": {"type": "string"},
+                "content": {},
+                "task_id": {"type": "string"},
+                "goal_id": {"type": "string"},
+                "parent_memory_event_id": {"type": "string"},
+                "memory_event_id": {"type": "string"},
+                "input_ids": {"type": "array", "items": {"type": "string"}},
+                "metadata": {"type": "object"},
+            },
+            "required": ["operation", "memory_key"],
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "ledger_export_siem",
+        "title": "Export SIEM OCSF JSONL",
+        "description": "Export matching ledger events as OCSF v1.1-style JSON Lines for external SIEM ingestion and auditing.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "goal_id": {"type": "string"},
+                "task_id": {"type": "string"},
+                "actor_id": {"type": "string"},
+                "since": {"type": "string"},
+                "until": {"type": "string"},
+            },
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "ledger_replay_timeline",
+        "title": "Replay Incident Timeline",
+        "description": "Reconstruct an ordered incident timeline for a goal, task, actor, or time window with causal links and verification status.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "goal_id": {"type": "string"},
+                "task_id": {"type": "string"},
+                "actor_id": {"type": "string"},
+                "since": {"type": "string"},
+                "until": {"type": "string"},
+                "verify": {"type": "boolean"},
+            },
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
 ]
 
 # Keep TOOLS alias pointing to AGENT_TOOLS for callers inspecting default MCP tools.
@@ -513,6 +627,7 @@ ADMIN_TOOLS: List[Dict[str, Any]] = [
                 },
                 "target_pattern": {"type": "string"},
                 "expires_in_seconds": {"type": "integer", "minimum": 1},
+                "require_untainted": {"type": "boolean"},
             },
             "required": ["agent_id", "action"],
         },
@@ -826,6 +941,7 @@ class LedgerMCPServer(_BaseMCPServer):
                 target=args.get("target", ""),
                 submit_for_approval=bool(args.get("submit_for_approval", False)),
                 action_label=args.get("action_label"),
+                input_ids=args.get("input_ids"),
             )
             return {"action": act.model_dump(mode="json")}
 
@@ -838,6 +954,7 @@ class LedgerMCPServer(_BaseMCPServer):
                 args["action_id"],
                 actor=self.actor_key,
                 receipt=args.get("receipt"),
+                credential_refs=args.get("credential_refs"),
             )
             return {"action": act.model_dump(mode="json")}
 
@@ -951,6 +1068,75 @@ class LedgerMCPServer(_BaseMCPServer):
             )
             return {"permissions": [p.model_dump(mode="json") for p in perms]}
 
+        if tool_name == "ledger_record_input":
+            rec = self.ledger.record_input(
+                task_id=args["task_id"],
+                source_type=args["source_type"],
+                source_label=args.get("source_label", ""),
+                content=args["content"],
+                actor=self.actor_key,
+                metadata=args.get("metadata"),
+            )
+            return {"input": rec.model_dump(mode="json")}
+
+        if tool_name == "ledger_record_credential_use":
+            rec = self.ledger.record_credential_use(
+                credential_ref=args["credential_ref"],
+                actor=self.actor_key,
+                action_id=args.get("action_id"),
+                task_id=args.get("task_id"),
+                scope=args.get("scope", ""),
+                permission_id=args.get("permission_id"),
+                metadata=args.get("metadata"),
+            )
+            return {"credential_use": rec.model_dump(mode="json")}
+
+        if tool_name == "ledger_record_memory_event":
+            op = str(args["operation"]).lower()
+            if op == "write":
+                ev = self.ledger.record_memory_write(
+                    memory_key=args["memory_key"],
+                    content=args.get("content"),
+                    actor=self.actor_key,
+                    task_id=args.get("task_id"),
+                    goal_id=args.get("goal_id"),
+                    parent_memory_event_id=args.get("parent_memory_event_id"),
+                    input_ids=args.get("input_ids"),
+                    metadata=args.get("metadata"),
+                )
+            elif op == "read":
+                ev = self.ledger.record_memory_read(
+                    memory_key=args["memory_key"],
+                    actor=self.actor_key,
+                    memory_event_id=args.get("memory_event_id"),
+                    task_id=args.get("task_id"),
+                    goal_id=args.get("goal_id"),
+                    metadata=args.get("metadata"),
+                )
+            else:
+                raise ValueError(f"Unsupported memory operation: {op!r}")
+            return {"memory_event": ev.model_dump(mode="json")}
+
+        if tool_name == "ledger_export_siem":
+            jsonl = self.ledger.export_siem_ocsf(
+                goal_id=args.get("goal_id"),
+                task_id=args.get("task_id"),
+                actor_id=args.get("actor_id"),
+                since=args.get("since"),
+                until=args.get("until"),
+            )
+            return {"format": "ocsf-1.1-jsonl", "event_count": len(jsonl.splitlines()) if jsonl else 0, "jsonl": jsonl}
+
+        if tool_name == "ledger_replay_timeline":
+            return self.ledger.replay_timeline(
+                goal_id=args.get("goal_id"),
+                task_id=args.get("task_id"),
+                actor_id=args.get("actor_id"),
+                since=args.get("since"),
+                until=args.get("until"),
+                verify=bool(args.get("verify", True)),
+            )
+
         if tool_name == "ledger_push_otel":
             if not self.otlp_endpoint:
                 raise ValueError(
@@ -1018,6 +1204,7 @@ class AdminMCPServer(_BaseMCPServer):
                 actor=self.actor_key,
                 target_pattern=args.get("target_pattern"),
                 expires_in_seconds=args.get("expires_in_seconds"),
+                require_untainted=bool(args.get("require_untainted", False)),
             )
             return {"permission": perm.model_dump(mode="json")}
 

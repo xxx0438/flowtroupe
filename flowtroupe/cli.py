@@ -545,6 +545,7 @@ def a2a_serve_cmd(
 @click.option("--key-file", envvar="FLOWTROUPE_KEY_FILE", required=True, help="Human principal's Ed25519 PEM key.")
 @click.option("--target-pattern", default=None, help="Optional target, bare domain, or glob.")
 @click.option("--expires-in", "expires_in_seconds", default=None, type=int, help="Optional lifetime in seconds.")
+@click.option("--require-untainted", is_flag=True, default=False, help="Require untainted inputs; tainted actions fall back to human approval.")
 @click.pass_context
 def grant_permission_cmd(
     ctx: click.Context,
@@ -554,6 +555,7 @@ def grant_permission_cmd(
     key_file: str,
     target_pattern: Optional[str],
     expires_in_seconds: Optional[int],
+    require_untainted: bool,
 ) -> None:
     """Grant an agent a permission (authenticated registered human only)."""
     key = _load_signing_key(granted_by, key_file)
@@ -565,6 +567,7 @@ def grant_permission_cmd(
                 actor=key,
                 target_pattern=target_pattern,
                 expires_in_seconds=expires_in_seconds,
+                require_untainted=require_untainted,
             )
     except (LedgerError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
@@ -601,3 +604,70 @@ def permissions_cmd(ctx: click.Context, agent_id: Optional[str], active_only: bo
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
         perms = ledger.list_permissions(agent_id=agent_id, include_inactive=not active_only)
     click.echo(json.dumps([p.model_dump(mode="json") for p in perms], indent=2))
+
+
+@main.command("export-siem")
+@click.option("--goal-id", default=None)
+@click.option("--task-id", default=None)
+@click.option("--actor-id", default=None)
+@click.option("--since", default=None, help="ISO-8601 start timestamp filter.")
+@click.option("--until", default=None, help="ISO-8601 end timestamp filter.")
+@click.option("--out", "out_path", default=None, help="Optional output JSONL file path.")
+@click.pass_context
+def export_siem_cmd(
+    ctx: click.Context,
+    goal_id: Optional[str],
+    task_id: Optional[str],
+    actor_id: Optional[str],
+    since: Optional[str],
+    until: Optional[str],
+    out_path: Optional[str],
+) -> None:
+    """Export ledger events as OCSF v1.1-style JSON Lines for SIEM ingestion."""
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        jsonl = ledger.export_siem_ocsf(
+            goal_id=goal_id,
+            task_id=task_id,
+            actor_id=actor_id,
+            since=since,
+            until=until,
+        )
+    if out_path:
+        Path(out_path).write_text(jsonl + ("\n" if jsonl else ""), encoding="utf-8")
+        click.echo(json.dumps({"exported_to": out_path, "events": len(jsonl.splitlines()) if jsonl else 0}))
+    else:
+        click.echo(jsonl)
+
+
+@main.command("timeline")
+@click.option("--goal-id", default=None)
+@click.option("--task-id", default=None)
+@click.option("--actor-id", default=None)
+@click.option("--since", default=None, help="ISO-8601 start timestamp filter.")
+@click.option("--until", default=None, help="ISO-8601 end timestamp filter.")
+@click.option("--checkpoint-file", default=None, help="Optional exported human-signed checkpoint JSON.")
+@click.pass_context
+def timeline_cmd(
+    ctx: click.Context,
+    goal_id: Optional[str],
+    task_id: Optional[str],
+    actor_id: Optional[str],
+    since: Optional[str],
+    until: Optional[str],
+    checkpoint_file: Optional[str],
+) -> None:
+    """Reconstruct an ordered incident timeline with causal links and chain verification status."""
+    anchor = None
+    if checkpoint_file:
+        anchor = Checkpoint.model_validate_json(Path(checkpoint_file).read_text(encoding="utf-8"))
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        report = ledger.replay_timeline(
+            goal_id=goal_id,
+            task_id=task_id,
+            actor_id=actor_id,
+            since=since,
+            until=until,
+            verify=True,
+            anchor_checkpoint=anchor,
+        )
+    click.echo(json.dumps(report, indent=2))
