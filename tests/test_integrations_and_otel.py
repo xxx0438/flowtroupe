@@ -12,15 +12,18 @@ from tests.helpers import register_keys
 
 def test_boxrouter_import_and_egress_detection() -> None:
     with RunLedger(":memory:") as ledger:
-        goal = ledger.create_goal(name="Sandbox Integration")
+        keys = register_keys(ledger)
+        goal = ledger.create_goal(name="Sandbox Integration", actor=keys["human_alex"])
         task, _, _ = ledger.assign_task(
             goal_id=goal.goal_id,
             from_principal_id="agent_lead",
             to_principal_id="agent_coder",
             idempotency_key="code-1",
             title="Run unit tests",
+            actor=keys["agent_lead"],
         )
         ex = ledger.import_boxrouter_execution(
+            actor=keys["agent_lead"],
             task_id=task.task_id,
             record={
                 "task_id": "br_task_1",
@@ -43,15 +46,18 @@ def test_boxrouter_import_and_egress_detection() -> None:
 
 def test_jev_decision_and_label_export_import() -> None:
     with RunLedger(":memory:") as ledger:
-        goal = ledger.create_goal(name="Jev Integration")
+        keys = register_keys(ledger)
+        goal = ledger.create_goal(name="Jev Integration", actor=keys["human_alex"])
         task, _, _ = ledger.assign_task(
             goal_id=goal.goal_id,
             from_principal_id="agent_lead",
             to_principal_id="agent_mail",
             idempotency_key="jev-1",
             title="Triage inquiry",
+            actor=keys["agent_lead"],
         )
         dec = ledger.import_jev_decision(
+            actor=keys["agent_mail"],
             task_id=task.task_id,
             classification={
                 "inquiry_intent": "rfq",
@@ -68,6 +74,7 @@ def test_jev_decision_and_label_export_import() -> None:
 
         outcomes = ledger.import_jev_labels(
             task_id=task.task_id,
+            actor=keys["human_alex"],
             consented=True,
             export_payload={
                 "format": "jev-app-human-review-labels-v1",

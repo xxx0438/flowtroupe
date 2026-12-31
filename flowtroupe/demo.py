@@ -109,6 +109,7 @@ def run_demo() -> Dict[str, Any]:
                 "engine_name": "jev",
                 "model_version": "jev-demo-v0.1",
             },
+            actor=k_outreach,
         )
 
         # 4. Register external email draft -> request approval -> block unapproved execution
@@ -182,6 +183,7 @@ def run_demo() -> Dict[str, Any]:
                 "failure_category": "egress_policy_blocked",
                 "estimated_cost_usd": 0.002,
             },
+            actor=k_coder,
         )
 
         # 8. Record a Jev-compatible outcome label on the sent email
@@ -191,6 +193,7 @@ def run_demo() -> Dict[str, Any]:
             source="human_review_in_app",
             labels={"reply_sentiment": "positive", "qualified_lead": True},
             consented=True,
+            actor=k_alex,
         )
 
         # 9. Create signed checkpoint and verify agent + admin MCP surfaces

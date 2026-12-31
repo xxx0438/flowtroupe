@@ -26,7 +26,7 @@ from flowtroupe.ledger import RunLedger
 from flowtroupe.models import GateMode, PrincipalKind
 from flowtroupe.policy import Policy
 
-__version__ = "0.3.0.dev0"
+__version__ = "0.3.0.dev1"
 SERVER_NAME = "flowtroupe"
 ADMIN_SERVER_NAME = "flowtroupe-admin"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -344,12 +344,11 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
     {
         "name": "ledger_record_cost",
         "title": "Record Token or Compute Cost",
-        "description": "Record LLM token or compute/API cost linked to a task, goal, and principal.",
+        "description": "Record LLM token or compute/API cost attributed to the authenticated caller principal and linked to a task and goal.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "task_id": {"type": "string"},
-                "principal_id": {"type": "string"},
                 "cost_usd": {"type": "number", "minimum": 0},
                 "category": {
                     "type": "string",
@@ -361,7 +360,7 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
                 "source": {"type": "string", "default": "agent"},
                 "metadata": {"type": "object"},
             },
-            "required": ["task_id", "principal_id", "cost_usd"],
+            "required": ["task_id", "cost_usd"],
         },
         "annotations": {
             "readOnlyHint": False,
@@ -406,7 +405,7 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
             },
         },
         "annotations": {
-            "readOnlyHint": True,
+            "readOnlyHint": False,
             "destructiveHint": False,
             "idempotentHint": False,
             "openWorldHint": True,
@@ -859,6 +858,7 @@ class LedgerMCPServer(_BaseMCPServer):
                 dec = self.ledger.import_jev_decision(
                     task_id=args["task_id"],
                     classification=args["jev_classification"],
+                    actor=self.actor_key,
                 )
             else:
                 dec = self.ledger.attach_decision_ref(
@@ -868,6 +868,7 @@ class LedgerMCPServer(_BaseMCPServer):
                     source=args.get("source", "jev"),
                     alternatives_summary=args.get("alternatives_summary"),
                     model_version=args.get("model_version", ""),
+                    actor=self.actor_key,
                 )
             return {"decision": dec.model_dump(mode="json")}
 
@@ -875,6 +876,7 @@ class LedgerMCPServer(_BaseMCPServer):
             ex = self.ledger.import_boxrouter_execution(
                 task_id=args["task_id"],
                 record=args["record"],
+                actor=self.actor_key,
             )
             return {"execution": ex.model_dump(mode="json")}
 
@@ -882,6 +884,7 @@ class LedgerMCPServer(_BaseMCPServer):
             if "jev_labels_export" in args and args["jev_labels_export"] is not None:
                 outs = self.ledger.import_jev_labels(
                     export_payload=args["jev_labels_export"],
+                    actor=self.actor_key,
                     task_id=args.get("task_id"),
                     action_id=args.get("action_id"),
                     consented=bool(args.get("consented", False)),
@@ -892,6 +895,7 @@ class LedgerMCPServer(_BaseMCPServer):
                 }
             out = self.ledger.record_outcome(
                 outcome_type=args["outcome_type"],
+                actor=self.actor_key,
                 action_id=args.get("action_id"),
                 task_id=args.get("task_id"),
                 source=args.get("source", "human"),
@@ -926,8 +930,9 @@ class LedgerMCPServer(_BaseMCPServer):
         if tool_name == "ledger_record_cost":
             entry = self.ledger.record_cost(
                 task_id=args["task_id"],
-                principal_id=args["principal_id"],
+                principal_id=self.actor_key.principal_id,
                 cost_usd=float(args["cost_usd"]),
+                actor=self.actor_key,
                 category=args.get("category", "llm_tokens"),
                 input_tokens=int(args.get("input_tokens", 0)),
                 output_tokens=int(args.get("output_tokens", 0)),

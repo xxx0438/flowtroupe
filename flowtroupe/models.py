@@ -18,14 +18,49 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def compute_content_hash(content: Any) -> str:
-    """Compute a deterministic SHA-256 hash over canonical JSON, prefixed with 'sha256:'.
+def _canonicalize_for_hash(value: Any) -> Any:
+    """Recursively canonicalize values with strict type separation.
 
-    Always JSON-serializes the value (including str) so strings like '{"a":1}'
-    never collide with dicts like {"a": 1}.
+    - Distinguishes tuples from lists, str from dict/int/bool, and rejects non-str dict keys
+      so {1: 'a'} vs {'1': 'a'} or mixed bool/str keys never collide or raise inconsistently.
     """
+    if value is None:
+        return ["null"]
+    if isinstance(value, bool):
+        return ["bool", value]
+    if isinstance(value, int):
+        return ["int", value]
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError("Non-finite float is not allowed in canonical content hash")
+        return ["float", repr(value)]
+    if isinstance(value, str):
+        return ["str", value]
+    if isinstance(value, tuple):
+        return ["tuple", [_canonicalize_for_hash(v) for v in value]]
+    if isinstance(value, list):
+        return ["list", [_canonicalize_for_hash(v) for v in value]]
+    if isinstance(value, dict):
+        items = []
+        for k, v in value.items():
+            if not isinstance(k, str):
+                raise TypeError(
+                    f"Canonical content hash requires string dict keys, got {type(k).__name__}"
+                )
+            items.append((k, _canonicalize_for_hash(v)))
+        items.sort(key=lambda kv: kv[0])
+        return ["dict", items]
+    raise TypeError(f"Unsupported type for canonical content hash: {type(value).__name__}")
+
+
+def compute_content_hash(content: Any) -> str:
+    """Compute a deterministic, type-tagged SHA-256 hash prefixed with 'sha256:'.
+
+    Prevents str/dict, tuple/list, bool/int, and int-key/str-key collisions.
+    """
+    tagged = _canonicalize_for_hash(content)
     canonical = json.dumps(
-        content, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+        tagged, ensure_ascii=False, separators=(",", ":")
     ).encode("utf-8")
     return "sha256:" + hashlib.sha256(canonical).hexdigest()
 
@@ -53,8 +88,6 @@ class PrincipalKind(str, Enum):
     AUTOMATION = "automation"
 
 
-# Actor kinds the approval gate never blocks: humans and non-agent automation
-# (CI pipelines, schedulers, system jobs). Only agents are gated.
 UNGATED_ACTOR_KINDS = frozenset(
     {PrincipalKind.HUMAN, PrincipalKind.AUTOMATION, PrincipalKind.SYSTEM}
 )

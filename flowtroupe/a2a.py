@@ -1,13 +1,16 @@
 # Copyright (C) 2027 MachineryAEO.
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""A2A (Agent2Agent) 1.0 HTTP transport adapter for FlowTroupe with W3C traceparent propagation."""
+"""A2A (Agent2Agent) 1.0 HTTP transport adapter for FlowTroupe with Ed25519 replay protection."""
 
 from __future__ import annotations
 
 import hmac
 import json
+import threading
+import time
 import urllib.request
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional, Tuple
 
@@ -19,6 +22,7 @@ from flowtroupe.otel import format_traceparent
 
 A2A_PROTOCOL_VERSION = "1.0"
 DEFAULT_MAX_BODY_BYTES = 1_048_576  # 1 MiB
+DEFAULT_MAX_CLOCK_SKEW_SECONDS = 300  # +/- 5 minutes
 
 _TASK_TO_A2A_STATE: Dict[TaskStatus, str] = {
     TaskStatus.ASSIGNED: "submitted",
@@ -61,33 +65,46 @@ def task_to_a2a_dict(
 
 
 class A2AHttpAdapter:
-    """Handles authenticated A2A 1.0 JSON-RPC 2.0 requests and AgentCard discovery."""
+    """Handles authenticated, replay-protected A2A 1.0 JSON-RPC 2.0 requests."""
 
     def __init__(
         self,
         ledger: RunLedger,
         *,
+        server_signing_key: Optional[SigningKey] = None,
         agent_name: str = "FlowTroupe Control Layer",
         agent_url: str = "http://127.0.0.1:8787",
         default_recipient: str = "agent_worker",
         auth_token: Optional[str] = None,
         bearer_signing_key: Optional[SigningKey] = None,
         max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+        max_clock_skew_seconds: int = DEFAULT_MAX_CLOCK_SKEW_SECONDS,
     ) -> None:
+        effective_key = server_signing_key or bearer_signing_key
+        if effective_key is None:
+            raise AuthenticationError(
+                "A2AHttpAdapter requires server_signing_key (or bearer_signing_key) so all A2A ledger writes are Ed25519-signed"
+            )
+        ledger._authenticate_actor(effective_key, verb="initialize A2AHttpAdapter")
         self.ledger = ledger
+        self.server_signing_key = effective_key
         self.agent_name = agent_name
         self.agent_url = agent_url
         self.default_recipient = default_recipient
         self.auth_token = auth_token
-        self.bearer_signing_key = bearer_signing_key
+        self.bearer_signing_key = bearer_signing_key or effective_key
         self.max_body_bytes = max(1024, int(max_body_bytes))
+        self.max_clock_skew_seconds = max(1, int(max_clock_skew_seconds))
+        self._nonce_lock = threading.Lock()
+        self._seen_nonces: Dict[Tuple[str, str], float] = {}
 
     def agent_card(self) -> Dict[str, Any]:
         return {
             "name": self.agent_name,
             "description": (
                 "FlowTroupe multi-agent orchestration control layer exposing authenticated, "
-                "idempotent A2A handoffs, permission-based approval gating, and W3C traceparent causal chains."
+                "replay-protected, idempotent A2A handoffs, permission-based approval gating, "
+                "and W3C traceparent causal chains."
             ),
             "url": self.agent_url,
             "protocolVersion": A2A_PROTOCOL_VERSION,
@@ -108,12 +125,39 @@ class A2AHttpAdapter:
             ],
         }
 
+    def _check_timestamp_and_nonce(self, principal_id: str, ts_str: str, nonce: str) -> None:
+        try:
+            ts = datetime.fromisoformat(ts_str)
+            if ts.tzinfo is None:
+                raise ValueError("Timestamp must include timezone offset")
+        except ValueError as exc:
+            raise AuthenticationError(f"Invalid X-FlowTroupe-Timestamp: {exc}") from exc
+
+        now_dt = datetime.now(timezone.utc)
+        skew = abs((now_dt - ts.astimezone(timezone.utc)).total_seconds())
+        if skew > self.max_clock_skew_seconds:
+            raise AuthenticationError(
+                f"A2A request timestamp outside allowed window (+/-{self.max_clock_skew_seconds}s)"
+            )
+
+        now_mono = time.monotonic()
+        cutoff = now_mono - (self.max_clock_skew_seconds * 2)
+        cache_key = (principal_id, nonce)
+        with self._nonce_lock:
+            # Prune expired nonces
+            expired = [k for k, seen_at in self._seen_nonces.items() if seen_at < cutoff]
+            for k in expired:
+                del self._seen_nonces[k]
+            if cache_key in self._seen_nonces:
+                raise AuthenticationError("A2A request replay detected (duplicate nonce)")
+            self._seen_nonces[cache_key] = now_mono
+
     def authenticate(
         self,
         headers: Dict[str, str],
         raw_body: bytes,
-    ) -> Tuple[str, Optional[SigningKey]]:
-        """Authenticate an A2A POST request via Ed25519 headers or Bearer token."""
+    ) -> Tuple[str, SigningKey]:
+        """Authenticate an A2A POST request via Ed25519 headers (with replay protection) or Bearer token."""
         norm = {k.lower(): v for k, v in (headers or {}).items()}
 
         # 1. Per-principal Ed25519 request signature
@@ -139,16 +183,17 @@ class A2AHttpAdapter:
             )
             if not ok:
                 raise AuthenticationError(f"Invalid Ed25519 request signature for {pid!r}")
-            return pid, None
+            self._check_timestamp_and_nonce(pid, ts, nonce)
+            return pid, self.server_signing_key
 
-        # 2. Bearer token
+        # 2. Bearer token (UTF-8 bytes comparison so non-ASCII tokens never raise TypeError)
         auth_header = norm.get("authorization", "").strip()
         if self.auth_token and auth_header.lower().startswith("bearer "):
             presented = auth_header[7:].strip()
-            if hmac.compare_digest(presented, self.auth_token):
-                if self.bearer_signing_key is not None:
-                    return self.bearer_signing_key.principal_id, self.bearer_signing_key
-                return "a2a_bearer_caller", None
+            if hmac.compare_digest(
+                presented.encode("utf-8"), self.auth_token.encode("utf-8")
+            ):
+                return self.bearer_signing_key.principal_id, self.bearer_signing_key
             raise AuthenticationError("Invalid bearer token")
 
         raise AuthenticationError(
@@ -194,6 +239,7 @@ class A2AHttpAdapter:
                 "error": {"code": -32001, "message": "Authentication required"},
             }
 
+        signer = actor_key or self.server_signing_key
         norm_headers = {k.lower(): v for k, v in (headers or {}).items()}
 
         try:
@@ -239,7 +285,7 @@ class A2AHttpAdapter:
                     channel=HandoffChannel.A2A,
                     traceparent=tp,
                     tracestate=ts,
-                    actor=actor_key,
+                    actor=signer,
                     _verified_principal_id=authenticated_principal_id,
                 )
                 return {
@@ -291,7 +337,7 @@ class A2AHttpAdapter:
                     task_id,
                     TaskStatus.CANCELLED,
                     note=f"Canceled via A2A by {authenticated_principal_id}",
-                    actor=actor_key,
+                    actor=signer,
                 )
                 return {"jsonrpc": "2.0", "id": req_id, "result": task_to_a2a_dict(task)}
 
@@ -334,7 +380,7 @@ def build_a2a_http_server(
 
     class _Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            return  # keep quiet in tests/CLI
+            return
 
         def _send_json(
             self,
@@ -455,7 +501,7 @@ def build_a2a_http_server(
                     if isinstance(meta_obj, dict) and meta_obj.get("traceparent"):
                         extra["traceparent"] = str(meta_obj["traceparent"])
                 self._send_json(200, resp, extra_headers=extra)
-            except Exception as exc:  # pragma: no cover - defensive guard
+            except Exception as exc:  # pragma: no cover
                 self._send_json(
                     500,
                     {
