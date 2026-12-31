@@ -52,7 +52,7 @@ def test_idempotent_task_assignment_and_dedup() -> None:
         assert not dup3
         assert t3.task_id != t1.task_id
 
-        ledger.update_task_status(t1.task_id, TaskStatus.COMPLETED, actor=keys["agent_mail"])
+        ledger.update_task_status(t1.task_id, TaskStatus.COMPLETED, actor=keys["human_alex"])
         t4, _, dup4 = ledger.assign_task(
             goal_id=goal.goal_id,
             from_principal_id="agent_lead",

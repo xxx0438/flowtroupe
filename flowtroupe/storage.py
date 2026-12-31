@@ -34,6 +34,7 @@ HUMAN_ONLY_EVENT_TYPES = frozenset(
         "action.rejected",
         "checkpoint.created",
         "principal.taint_cleared",
+        "budget.updated",
     }
 )
 
@@ -63,7 +64,7 @@ EVENT_ALLOWED_SIGNER_KINDS: Dict[str, frozenset[str]] = {
     "action.draft_updated": _ALL_REGISTERED_KINDS,
     "action.content_updated": _ALL_REGISTERED_KINDS,
     "action.status_updated": _ALL_REGISTERED_KINDS,
-    "budget.updated": _ALL_REGISTERED_KINDS,
+    "budget.updated": frozenset({"human"}),
     "action.approval_requested": _ALL_REGISTERED_KINDS,
     "action.approval_invalidated_by_taint": _ALL_REGISTERED_KINDS,
     "action.execution_blocked": _ALL_REGISTERED_KINDS,
@@ -850,6 +851,12 @@ class SQLiteStorage:
                     )
                     replayed_actions[eid]["target"] = payload.get("new_target", "")
                     replayed_actions[eid]["status"] = payload.get("status")
+                    if "tainted" in payload:
+                        replayed_actions[eid]["tainted"] = 1 if payload.get("tainted") else 0
+                    if "taint_source_ids" in payload:
+                        replayed_actions[eid]["taint_source_ids"] = list(
+                            payload.get("taint_source_ids") or []
+                        )
                 if payload.get("approval_invalidated"):
                     for apr in replayed_approvals.values():
                         if apr["action_id"] == eid:

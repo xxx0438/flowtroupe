@@ -8,9 +8,15 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 
 ## [Unreleased]
 
-- Listing preparation: PyPI Trusted Publishing release workflow, official MCP
-  Registry `server.json`, Glama `glama.json` and Dockerfile, changelog, and
-  packaging metadata. No runtime behaviour changes.
+- _No unreleased changes yet._
+
+## [0.4.4] - 2027-01-01
+
+- **Single-implementation counterfactual replay**: Reimplemented `replay_counterfactual` to replay the signed event log into an isolated in-memory scratch `RunLedger` and evaluate every gate decision through the exact same live `RunLedger.evaluate_action_gate` + `TaintEngine` code path, deleting the parallel taint re-implementation from `siem.py`.
+- **Full-chain ancestor taint (no `LIMIT` before filtering)**: Removed `LIMIT` before taint filtering on `task.assigned` ancestor lookups in `_resolve_taint_sources` (filtering `tainted = 1` in SQL across the full ancestor chain with cycle guard; verified on depth-100+ chains).
+- **Draft-update taint reconciliation**: `update_action_draft` now emits `tainted`, `taint_source_ids`, and `taint_summary` on `action.content_updated`; `verify_chain()` reconciles them against the `actions` table.
+- **Full taint check on memory rollback**: `rollback_memory` computes full `TaintEngine` taint (principal + task + head + target) before evaluating `require_untainted=True` permissions.
+- **Assignment & budget hardening**: `record_memory_read` and `update_task_status` enforce agent task assignment; `set_goal_budget` requires a registered human signer (`budget.updated` added to `HUMAN_ONLY_EVENT_TYPES`).
 
 ## [0.4.3] - 2027-01-01
 

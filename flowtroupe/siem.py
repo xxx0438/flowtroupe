@@ -66,7 +66,6 @@ def _sanitize_export_payload(
         else:
             out[k] = _hash_text_summary(v)
     return out
-from flowtroupe.taint import compute_action_taint, compute_memory_write_taint
 
 _OCSF_MAPPING: Dict[str, Dict[str, Any]] = {
     "principal.registered": {
@@ -542,11 +541,15 @@ def replay_counterfactual(
     mark_memory_tainted: Optional[List[str]] = None,
     include_raw: bool = False,
 ) -> Dict[str, Any]:
-    """Read-only counterfactual replay of recorded gate decisions using the shared taint engine.
+    """Read-only counterfactual replay driven by an in-memory scratch RunLedger.
 
-    Never executes any action and never modifies the ledger database.
-    Humans and CI/system principals remain ungated, matching FlowTroupe's live gate rules.
+    Replays the recorded signed event log into an isolated in-memory scratch RunLedger
+    and evaluates every gate decision through the exact same live code path
+    (RunLedger.evaluate_action_gate + TaintEngine). Never executes any action
+    and never modifies the source ledger database.
     """
+    from flowtroupe.ledger import RunLedger as _ScratchRunLedger
+
     deny_set = _validate_id_list(deny_action_ids, field_name="deny_action_ids")
     revoke_set = _validate_id_list(revoke_permission_ids, field_name="revoke_permission_ids")
     overrides = _validate_grant_overrides(grant_overrides)
@@ -557,322 +560,510 @@ def replay_counterfactual(
     until_dt = _parse_iso_filter(until, field_name="until")
 
     all_events = ledger.list_events()
-    task_parent: Dict[str, Optional[str]] = {}
-    principals: Dict[str, str] = {}
-    perms: Dict[str, Permission] = {}
-    tainted_source_ids: set[str] = set()
-    task_tainted_sources: Dict[str, List[str]] = {}
-    tainted_principals: Dict[str, List[str]] = {}
-    latest_memory_taint: Dict[str, bool] = {}
-    actions_meta: Dict[str, Dict[str, Any]] = {}
-    valid_approvals: Dict[str, Dict[str, Any]] = {}
-    invalidated_by_taint_actions: set[str] = set()
-
     evaluations: List[Dict[str, Any]] = []
+    invalidated_by_taint_actions: set[str] = set()
+    revoked_in_cf_perms: List[Permission] = []
 
-    for e in all_events:
-        et = e.event_type
-        p = e.payload
+    scratch = _ScratchRunLedger(":memory:", policy=ledger.policy)
+    try:
+        conn = scratch.storage.conn
+        seq_counter = 0
 
-        if et == "principal.registered":
-            principals[e.entity_id] = str(p.get("kind", "agent"))
-        elif et == "principal.kind_changed":
-            principals[e.entity_id] = str(p.get("new_kind", principals.get(e.entity_id, "agent")))
-        elif et == "principal.tainted":
-            pid = e.entity_id
-            sid = str(p.get("source_id") or f"principal:{pid}")
-            tainted_principals.setdefault(pid, []).append(sid)
-        elif et == "principal.taint_cleared":
-            tainted_principals.pop(e.entity_id, None)
-        elif et == "task.assigned":
-            task_parent[e.entity_id] = p.get("parent_task_id")
-            sender_id = str(p.get("from") or e.actor_id or "")
-            sender_is_agent = principals.get(sender_id, "agent") == PrincipalKind.AGENT.value
-            _, h_taint = compute_action_taint(
-                task_id=p.get("parent_task_id"),
-                explicit_source_ids=[],
-                task_parent_map=task_parent,
-                tainted_source_ids=tainted_source_ids,
-                task_tainted_sources=task_tainted_sources,
-                actor_id=sender_id if sender_is_agent else None,
-                tainted_principals=tainted_principals,
+        def _insert_scratch_event(
+            *,
+            event_id: str,
+            event_type: str,
+            entity_type: str,
+            entity_id: str,
+            actor_id_val: str,
+            task_id_val: Optional[str],
+            goal_id_val: Optional[str],
+            payload_obj: Dict[str, Any],
+            created_at_str: str,
+        ) -> None:
+            nonlocal seq_counter
+            seq_counter += 1
+            conn.execute(
+                """
+                INSERT INTO events (
+                    seq, event_id, entity_type, entity_id, event_type,
+                    task_id, goal_id, payload_json, occurred_at, recorded_at,
+                    prev_hash, event_hash, actor_id, key_id, signature
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '')
+                """,
+                (
+                    seq_counter,
+                    event_id,
+                    entity_type,
+                    entity_id,
+                    event_type,
+                    task_id_val,
+                    goal_id_val,
+                    json.dumps(payload_obj, sort_keys=True, ensure_ascii=False),
+                    created_at_str,
+                    created_at_str,
+                    "",
+                    f"scratch_{seq_counter}",
+                    actor_id_val,
+                ),
             )
-            if p.get("tainted") or h_taint:
-                srcs = h_taint or list(p.get("taint_source_ids") or [f"handoff:{e.entity_id}"])
-                task_tainted_sources.setdefault(e.entity_id, []).extend(srcs)
-                recv_id = str(p.get("to") or "")
-                if recv_id and principals.get(recv_id, "agent") == PrincipalKind.AGENT.value:
-                    tainted_principals.setdefault(recv_id, []).append(f"handoff:{e.entity_id}")
-        elif et == "permission.granted":
-            pid = e.entity_id
-            ov = overrides.get(pid, {})
-            exp_raw = ov.get("expires_at", p.get("expires_at"))
-            exp_dt = _parse_iso_filter(exp_raw, field_name="expires_at") if exp_raw else None
-            perm = Permission(
-                permission_id=pid,
-                agent_id=str(ov.get("agent_id", p.get("agent_id", ""))),
-                action=str(ov.get("action", p.get("action", ""))),
-                target_pattern=ov.get("target_pattern", p.get("target_pattern")),
-                granted_by=str(p.get("granted_by", e.actor_id or "")),
-                require_untainted=bool(ov.get("require_untainted", p.get("require_untainted", False))),
-                expires_at=exp_dt,
-                revoked_at=None,
-            )
-            if pid in revoke_set:
-                perm.revoked_at = e.occurred_at
-            perms[pid] = perm
-        elif et == "permission.revoked":
-            if e.entity_id in perms:
-                perms[e.entity_id].revoked_at = e.occurred_at
-        elif et == "input.recorded":
-            is_tainted = bool(p.get("tainted")) or (e.entity_id in force_untrusted_inputs)
-            if is_tainted:
-                tainted_source_ids.add(e.entity_id)
-                if e.task_id:
-                    task_tainted_sources.setdefault(e.task_id, []).append(e.entity_id)
-                if e.actor_id and principals.get(e.actor_id, "agent") == PrincipalKind.AGENT.value:
-                    tainted_principals.setdefault(e.actor_id, []).append(e.entity_id)
-        elif et in {"memory.written", "memory.rolled_back"}:
-            mkey = str(p.get("memory_key", ""))
-            head_tainted = latest_memory_taint.get(mkey, False)
-            actor_kind = principals.get(e.actor_id or "", "agent")
-            is_human = actor_kind == PrincipalKind.HUMAN.value
-            writer_is_agent = actor_kind == PrincipalKind.AGENT.value
-            writer_tainted = writer_is_agent and bool(tainted_principals.get(e.actor_id or ""))
-            if et == "memory.rolled_back":
-                _, rb_src = compute_action_taint(
+
+        def _mark_scratch_principal_tainted(pid: str, source_id: str, created_at_str: str) -> None:
+            prow = conn.execute(
+                "SELECT kind FROM principals WHERE principal_id = ?", (pid,)
+            ).fetchone()
+            if prow is None or prow["kind"] != PrincipalKind.AGENT.value:
+                return
+            if not scratch._is_principal_tainted_from_events(pid):
+                conn.execute("UPDATE principals SET tainted = 1 WHERE principal_id = ?", (pid,))
+                _insert_scratch_event(
+                    event_id=f"scr_pt_{seq_counter + 1}",
+                    event_type="principal.tainted",
+                    entity_type="principal",
+                    entity_id=pid,
+                    actor_id_val=pid,
+                    task_id_val=None,
+                    goal_id_val=None,
+                    payload_obj={"principal_id": pid, "tainted": True, "source_id": source_id},
+                    created_at_str=created_at_str,
+                )
+
+        def _principal_kind(pid: str) -> str:
+            row = conn.execute(
+                "SELECT kind FROM principals WHERE principal_id = ?", (pid,)
+            ).fetchone()
+            return str(row["kind"]) if row is not None else PrincipalKind.AGENT.value
+
+        for e in all_events:
+            et = e.event_type
+            p = e.payload
+            ts_str = e.occurred_at.isoformat() if isinstance(e.occurred_at, datetime) else str(e.occurred_at)
+
+            if et == "principal.registered":
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO principals (
+                        principal_id, name, kind, platform, public_key, key_id, metadata_json, tainted, created_at
+                    ) VALUES (?, ?, ?, '', '', '', '{}', 0, ?)
+                    """,
+                    (
+                        e.entity_id,
+                        str(p.get("name", e.entity_id)),
+                        str(p.get("kind", "agent")),
+                        ts_str,
+                    ),
+                )
+            elif et == "principal.kind_changed":
+                conn.execute(
+                    "UPDATE principals SET kind = ? WHERE principal_id = ?",
+                    (str(p.get("new_kind", _principal_kind(e.entity_id))), e.entity_id),
+                )
+            elif et == "principal.tainted":
+                _mark_scratch_principal_tainted(
+                    e.entity_id, str(p.get("source_id") or f"principal:{e.entity_id}"), ts_str
+                )
+            elif et == "principal.taint_cleared":
+                conn.execute("UPDATE principals SET tainted = 0 WHERE principal_id = ?", (e.entity_id,))
+                _insert_scratch_event(
+                    event_id=e.event_id,
+                    event_type="principal.taint_cleared",
+                    entity_type="principal",
+                    entity_id=e.entity_id,
+                    actor_id_val=e.actor_id,
+                    task_id_val=None,
+                    goal_id_val=None,
+                    payload_obj=dict(p),
+                    created_at_str=ts_str,
+                )
+            elif et == "task.assigned":
+                parent_tid = p.get("parent_task_id")
+                sender_id = str(p.get("from") or e.actor_id or "")
+                sender_kind = _principal_kind(sender_id)
+                to_pid = str(p.get("to") or "")
+                h_sources = scratch._resolve_taint_sources(
+                    [],
+                    task_id=parent_tid,
+                    goal_id=e.goal_id,
+                    actor_id=sender_id if sender_kind == PrincipalKind.AGENT.value else None,
+                    prior_tainted=bool(p.get("tainted")),
+                )
+                h_tainted = bool(p.get("tainted") or h_sources)
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO tasks (
+                        task_id, goal_id, parent_task_id, from_principal_id, to_principal_id,
+                        idempotency_key, title, payload_json, status, trace_id, span_id, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, '{}', 'pending', '', '', ?, ?)
+                    """,
+                    (
+                        e.entity_id,
+                        str(e.goal_id or ""),
+                        parent_tid,
+                        sender_id,
+                        to_pid,
+                        str(p.get("idempotency_key", e.entity_id)),
+                        str(p.get("title", "")),
+                        ts_str,
+                        ts_str,
+                    ),
+                )
+                task_payload = dict(p)
+                task_payload["tainted"] = h_tainted
+                task_payload["taint_source_ids"] = list(
+                    dict.fromkeys(list(p.get("taint_source_ids") or []) + h_sources)
+                )
+                _insert_scratch_event(
+                    event_id=e.event_id,
+                    event_type="task.assigned",
+                    entity_type="task",
+                    entity_id=e.entity_id,
+                    actor_id_val=e.actor_id,
+                    task_id_val=e.entity_id,
+                    goal_id_val=e.goal_id,
+                    payload_obj=task_payload,
+                    created_at_str=ts_str,
+                )
+                if h_tainted and to_pid:
+                    _mark_scratch_principal_tainted(to_pid, f"handoff:{e.entity_id}", ts_str)
+            elif et == "permission.granted":
+                perm_id = e.entity_id
+                ov = overrides.get(perm_id, {})
+                is_revoked_in_cf = bool(perm_id in revoke_set or ov.get("revoked"))
+                revoked_at_val = ts_str if is_revoked_in_cf else None
+                exp_val = ov.get("expires_at", p.get("expires_at"))
+                if isinstance(exp_val, datetime):
+                    exp_val = exp_val.isoformat()
+                req_untainted = bool(ov.get("require_untainted", p.get("require_untainted", False)))
+                raw_pat = ov.get("target_pattern", p.get("target_pattern"))
+                target_pat = None if raw_pat is None else str(raw_pat)
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO permissions (
+                        permission_id, agent_id, action, target_pattern,
+                        granted_by, granted_at, expires_at, revoked_at, revoked_by, require_untainted
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+                    """,
+                    (
+                        perm_id,
+                        str(p.get("agent_id", "")),
+                        str(p.get("action", "other")),
+                        target_pat,
+                        str(p.get("granted_by", e.actor_id)),
+                        ts_str,
+                        exp_val,
+                        revoked_at_val,
+                        1 if req_untainted else 0,
+                    ),
+                )
+                if is_revoked_in_cf:
+                    revoked_in_cf_perms.append(
+                        Permission(
+                            permission_id=perm_id,
+                            agent_id=str(p.get("agent_id", "")),
+                            action=str(p.get("action", "other")),
+                            target_pattern=target_pat,
+                            granted_by=str(p.get("granted_by", e.actor_id)),
+                            require_untainted=req_untainted,
+                        )
+                    )
+            elif et == "permission.revoked":
+                conn.execute(
+                    "UPDATE permissions SET revoked_at = ? WHERE permission_id = ?",
+                    (ts_str, e.entity_id),
+                )
+            elif et in {"input.recorded", "input.provenance_recorded"}:
+                is_tainted = bool(p.get("tainted")) or (e.entity_id in force_untrusted_inputs)
+                src_type = "untrusted" if is_tainted else str(p.get("source_type", "trusted"))
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO input_provenance (
+                        input_id, task_id, goal_id, source_type, source_label,
+                        content_hash, tainted, recorded_by, metadata_json, recorded_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)
+                    """,
+                    (
+                        e.entity_id,
+                        e.task_id,
+                        e.goal_id,
+                        src_type,
+                        str(p.get("source_label", "")),
+                        str(p.get("content_hash", "")),
+                        1 if is_tainted else 0,
+                        e.actor_id,
+                        ts_str,
+                    ),
+                )
+                if is_tainted:
+                    _mark_scratch_principal_tainted(e.actor_id, e.entity_id, ts_str)
+            elif et in {"memory.written", "memory.read", "memory.rolled_back"}:
+                mkey = str(p.get("memory_key", ""))
+                op = {"memory.written": "write", "memory.read": "read", "memory.rolled_back": "rollback"}[et]
+                parent_mid = p.get("parent_memory_event_id")
+                actor_kind_m = _principal_kind(e.actor_id)
+                if op == "read":
+                    parent_tainted = False
+                    if parent_mid:
+                        pr = conn.execute(
+                            "SELECT tainted FROM memory_events WHERE memory_event_id = ?",
+                            (parent_mid,),
+                        ).fetchone()
+                        parent_tainted = bool(pr["tainted"]) if pr is not None else False
+                    else:
+                        pr = conn.execute(
+                            "SELECT tainted FROM memory_events WHERE memory_key = ? AND operation IN ('write', 'rollback') ORDER BY rowid DESC LIMIT 1",
+                            (mkey,),
+                        ).fetchone()
+                        parent_tainted = bool(pr["tainted"]) if pr is not None else False
+                    is_tainted = bool(
+                        p.get("tainted")
+                        or parent_tainted
+                        or (e.entity_id in force_tainted_memory)
+                        or (mkey in force_tainted_memory)
+                    )
+                else:
+                    head_row = conn.execute(
+                        "SELECT tainted FROM memory_events WHERE memory_key = ? AND operation IN ('write', 'rollback') ORDER BY rowid DESC LIMIT 1",
+                        (mkey,),
+                    ).fetchone()
+                    head_tainted = bool(head_row["tainted"]) if head_row is not None else False
+                    if actor_kind_m == PrincipalKind.HUMAN.value:
+                        is_tainted = bool(
+                            p.get("tainted")
+                            or (e.entity_id in force_tainted_memory)
+                            or (mkey in force_tainted_memory)
+                        )
+                    else:
+                        m_sources = scratch._resolve_taint_sources(
+                            [],
+                            task_id=e.task_id,
+                            goal_id=e.goal_id,
+                            actor_id=e.actor_id if actor_kind_m == PrincipalKind.AGENT.value else None,
+                            prior_tainted=bool(p.get("tainted") or head_tainted),
+                        )
+                        is_tainted = bool(
+                            p.get("tainted")
+                            or head_tainted
+                            or m_sources
+                            or (e.entity_id in force_tainted_memory)
+                            or (mkey in force_tainted_memory)
+                        )
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO memory_events (
+                        memory_event_id, memory_key, operation, task_id, goal_id,
+                        principal_id, content_hash, parent_memory_event_id,
+                        tainted, metadata_json, recorded_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)
+                    """,
+                    (
+                        e.entity_id,
+                        mkey,
+                        op,
+                        e.task_id,
+                        e.goal_id,
+                        e.actor_id,
+                        str(p.get("content_hash", "")),
+                        parent_mid,
+                        1 if is_tainted else 0,
+                        ts_str,
+                    ),
+                )
+                if is_tainted:
+                    _mark_scratch_principal_tainted(e.actor_id, e.entity_id, ts_str)
+            elif et in {"action.draft_registered", "action.drafted"}:
+                drafter_id = str(p.get("created_by") or e.actor_id)
+                drafter_kind = str(p.get("created_by_kind") or _principal_kind(drafter_id))
+                explicit_ids = list(p.get("taint_source_ids") or [])
+                d_sources = scratch._resolve_taint_sources(
+                    explicit_ids,
                     task_id=e.task_id,
-                    explicit_source_ids=[],
-                    task_parent_map=task_parent,
-                    tainted_source_ids=tainted_source_ids,
-                    task_tainted_sources=task_tainted_sources,
-                    actor_id=e.actor_id if writer_is_agent else None,
-                    tainted_principals=tainted_principals,
+                    goal_id=e.goal_id,
+                    actor_id=drafter_id if drafter_kind == PrincipalKind.AGENT.value else None,
+                    prior_tainted=bool(p.get("tainted")),
                 )
-                base_tainted = (
-                    bool(p.get("tainted"))
-                    if is_human
-                    else (bool(p.get("tainted")) or head_tainted or writer_tainted or bool(rb_src))
+                d_tainted = bool(p.get("tainted") or d_sources)
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO actions (
+                        action_id, task_id, goal_id, action_type, action_label,
+                        target, content_json, content_hash, status,
+                        created_by, created_by_kind, tainted, taint_source_ids_json,
+                        unapproved_execution, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, '{}', ?, 'draft', ?, ?, ?, ?, 0, ?, ?)
+                    """,
+                    (
+                        e.entity_id,
+                        str(e.task_id or ""),
+                        str(e.goal_id or ""),
+                        str(p.get("action_type", "other")),
+                        p.get("action_label"),
+                        str(p.get("target", "")),
+                        str(p.get("content_hash", "")),
+                        drafter_id,
+                        drafter_kind,
+                        1 if d_tainted else 0,
+                        json.dumps(d_sources, ensure_ascii=False),
+                        ts_str,
+                        ts_str,
+                    ),
                 )
-            else:
-                src_ids = list(p.get("taint_source_ids") or [])
-                _, eff_src = compute_action_taint(
-                    task_id=e.task_id,
-                    explicit_source_ids=src_ids,
-                    task_parent_map=task_parent,
-                    tainted_source_ids=tainted_source_ids,
-                    task_tainted_sources=task_tainted_sources,
-                    actor_id=e.actor_id if writer_is_agent else None,
-                    tainted_principals=tainted_principals,
+            elif et == "action.content_updated":
+                existing = scratch.get_action(e.entity_id)
+                if existing is not None:
+                    upd_kind = _principal_kind(e.actor_id)
+                    u_sources = scratch._resolve_taint_sources(
+                        list(dict.fromkeys(list(existing.taint_source_ids) + list(p.get("taint_source_ids") or []))),
+                        task_id=existing.task_id,
+                        goal_id=existing.goal_id,
+                        actor_id=e.actor_id if upd_kind == PrincipalKind.AGENT.value else None,
+                        extra_actor_ids=(
+                            [existing.created_by]
+                            if existing.created_by_kind == PrincipalKind.AGENT.value
+                            else None
+                        ),
+                        prior_tainted=bool(existing.tainted or p.get("tainted")),
+                    )
+                    u_tainted = bool(existing.tainted or p.get("tainted") or u_sources)
+                    conn.execute(
+                        """
+                        UPDATE actions
+                        SET target = ?, content_hash = ?, status = ?, tainted = ?, taint_source_ids_json = ?, updated_at = ?
+                        WHERE action_id = ?
+                        """,
+                        (
+                            str(p.get("new_target", existing.target)),
+                            str(p.get("new_content_hash", existing.content_hash)),
+                            str(p.get("status", existing.status.value)),
+                            1 if u_tainted else 0,
+                            json.dumps(u_sources, ensure_ascii=False),
+                            ts_str,
+                            e.entity_id,
+                        ),
+                    )
+                if p.get("approval_invalidated"):
+                    conn.execute(
+                        "UPDATE approvals SET invalidated = 1 WHERE action_id = ?",
+                        (e.entity_id,),
+                    )
+            elif et == "action.approved":
+                invalidated_by_taint_actions.discard(e.entity_id)
+                apr_id = str(p.get("approval_id") or f"apr_{seq_counter + 1}")
+                existing = scratch.get_action(e.entity_id)
+                c_hash = str(p.get("content_hash") or (existing.content_hash if existing else ""))
+                tgt = str(p.get("target") or (existing.target if existing else ""))
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO approvals (
+                        approval_id, action_id, content_hash, approver_id, approver_kind,
+                        decision, reason, decided_at, expires_at, tainted_at_approval, invalidated
+                    ) VALUES (?, ?, ?, ?, 'human', 'approved', '', ?, ?, ?, 0)
+                    """,
+                    (
+                        apr_id,
+                        e.entity_id,
+                        c_hash,
+                        str(p.get("approver_id", e.actor_id)),
+                        ts_str,
+                        p.get("expires_at"),
+                        1 if (p.get("tainted_at_approval") if "tainted_at_approval" in p else p.get("tainted")) else 0,
+                    ),
                 )
-                clear_taint = is_human and (not bool(p.get("tainted")))
-                base_tainted = compute_memory_write_taint(
-                    is_human=is_human,
-                    clear_taint=clear_taint,
-                    head_tainted=head_tainted,
-                    parent_tainted=head_tainted,
-                    source_taint_ids=eff_src,
-                    writer_tainted=writer_tainted,
+            elif et == "action.rejected":
+                conn.execute(
+                    "UPDATE approvals SET invalidated = 1 WHERE action_id = ?",
+                    (e.entity_id,),
                 )
-            is_tainted = base_tainted or (e.entity_id in force_tainted_memory)
-            latest_memory_taint[mkey] = is_tainted
-            if is_tainted:
-                tainted_source_ids.add(e.entity_id)
-                if e.task_id:
-                    task_tainted_sources.setdefault(e.task_id, []).append(e.entity_id)
-                if writer_is_agent and e.actor_id:
-                    tainted_principals.setdefault(e.actor_id, []).append(e.entity_id)
-        elif et == "memory.read":
-            parent_id = p.get("parent_memory_event_id")
-            is_tainted = (
-                bool(p.get("tainted"))
-                or (parent_id in tainted_source_ids)
-                or (e.entity_id in force_tainted_memory)
-            )
-            if is_tainted:
-                tainted_source_ids.add(e.entity_id)
-                if e.task_id:
-                    task_tainted_sources.setdefault(e.task_id, []).append(e.entity_id)
-                if e.actor_id and principals.get(e.actor_id, "agent") == PrincipalKind.AGENT.value:
-                    tainted_principals.setdefault(e.actor_id, []).append(e.entity_id)
-        elif et == "action.draft_registered":
-            src_ids = list(p.get("taint_source_ids") or [])
-            actions_meta[e.entity_id] = {
-                "action_id": e.entity_id,
-                "task_id": e.task_id,
-                "goal_id": e.goal_id,
-                "action_type": str(p.get("action_type", "other")),
-                "action_label": p.get("action_label"),
-                "target": str(p.get("target", "")),
-                "content_hash": str(p.get("content_hash", "")),
-                "explicit_source_ids": src_ids,
-                "created_by": e.actor_id,
-                "created_by_kind": principals.get(e.actor_id or "", "agent"),
-                "draft_tainted": bool(p.get("tainted")),
-            }
-        elif et in {"action.draft_updated", "action.content_updated"}:
-            if e.entity_id in actions_meta:
-                if "new_target" in p:
-                    actions_meta[e.entity_id]["target"] = str(p["new_target"])
-                elif "target" in p:
-                    actions_meta[e.entity_id]["target"] = str(p["target"])
-                if "new_content_hash" in p:
-                    actions_meta[e.entity_id]["content_hash"] = str(p["new_content_hash"])
-                elif "content_hash" in p:
-                    actions_meta[e.entity_id]["content_hash"] = str(p["content_hash"])
-                if "action_label" in p:
-                    actions_meta[e.entity_id]["action_label"] = p["action_label"]
-        elif et in {"action.approved", "approval.granted"}:
-            aid = e.entity_id if et == "action.approved" else str(p.get("action_id", ""))
-            if aid:
-                ameta = actions_meta.get(aid, {})
-                cf_tainted_at_apr, _ = compute_action_taint(
-                    task_id=e.task_id or ameta.get("task_id"),
-                    explicit_source_ids=ameta.get("explicit_source_ids") or [],
-                    task_parent_map=task_parent,
-                    tainted_source_ids=tainted_source_ids,
-                    task_tainted_sources=task_tainted_sources,
-                    actor_id=ameta.get("created_by")
-                    if principals.get(ameta.get("created_by") or "", "agent") == PrincipalKind.AGENT.value
-                    else None,
-                    tainted_principals=tainted_principals,
+            elif et == "action.approval_invalidated_by_taint":
+                invalidated_by_taint_actions.add(e.entity_id)
+                conn.execute(
+                    "UPDATE approvals SET invalidated = 1 WHERE action_id = ?",
+                    (e.entity_id,),
                 )
-                valid_approvals[aid] = {
-                    "approval_id": p.get("approval_id", e.entity_id),
-                    "content_hash": str(p.get("content_hash", "")),
-                    "expires_at": _parse_iso_filter(p.get("expires_at")) if p.get("expires_at") else None,
-                    "tainted_at_approval": bool(p.get("tainted")) or cf_tainted_at_apr,
-                }
-        elif et == "action.approval_invalidated_by_taint":
-            valid_approvals.pop(e.entity_id, None)
-            invalidated_by_taint_actions.add(e.entity_id)
-        elif et in {"action.executed", "action.execution_blocked"}:
-            if goal_id is not None and e.goal_id != goal_id:
-                continue
-            if task_id is not None and e.task_id != task_id:
-                continue
-            if actor_id is not None and e.actor_id != actor_id:
-                continue
-            ev_dt = e.occurred_at if e.occurred_at.tzinfo else e.occurred_at.replace(tzinfo=timezone.utc)
-            if since_dt is not None and ev_dt < since_dt:
-                continue
-            if until_dt is not None and ev_dt > until_dt:
-                continue
+            elif et in {"action.executed", "action.execution_blocked"}:
+                if goal_id is not None and e.goal_id != goal_id:
+                    continue
+                if task_id is not None and e.task_id != task_id:
+                    continue
+                if actor_id is not None and e.actor_id != actor_id:
+                    continue
+                ev_dt = e.occurred_at if isinstance(e.occurred_at, datetime) else datetime.fromisoformat(str(e.occurred_at))
+                if ev_dt.tzinfo is None:
+                    ev_dt = ev_dt.replace(tzinfo=timezone.utc)
+                if since_dt is not None and ev_dt < since_dt:
+                    continue
+                if until_dt is not None and ev_dt > until_dt:
+                    continue
 
-            aid = e.entity_id
-            meta = actions_meta.get(aid, {})
-            exec_actor = e.actor_id or meta.get("created_by") or ""
-            exec_kind = principals.get(exec_actor, "agent")
-            actual_decision = "allowed" if et == "action.executed" else "blocked"
+                aid = e.entity_id
+                act = scratch.get_action(aid)
+                if act is None:
+                    continue
+                exec_actor = e.actor_id
+                exec_kind = _principal_kind(exec_actor)
 
-            # HIGH-1: Shared taint engine — identical to live execute_action()
-            drafter_id = meta.get("created_by")
-            drafter_kind = meta.get("created_by_kind") or principals.get(drafter_id or "", "agent")
-            extra_actors = [drafter_id] if (drafter_id and drafter_kind == PrincipalKind.AGENT.value and drafter_id != exec_actor) else []
-            cf_tainted, _ = compute_action_taint(
-                task_id=e.task_id or meta.get("task_id"),
-                explicit_source_ids=meta.get("explicit_source_ids") or [],
-                task_parent_map=task_parent,
-                tainted_source_ids=tainted_source_ids,
-                task_tainted_sources=task_tainted_sources,
-                actor_id=exec_actor if exec_kind == PrincipalKind.AGENT.value else None,
-                tainted_principals=tainted_principals,
-                extra_actor_ids=extra_actors,
-                prior_tainted=bool(meta.get("draft_tainted")),
-            )
+                gate = scratch.evaluate_action_gate(
+                    act, actor_id=exec_actor, actor_kind=exec_kind, now=ev_dt
+                )
+                cf_tainted = bool(gate["effective_tainted"])
+                cf_sources = list(gate["effective_taint_sources"])
+                matched_perm = gate["permission"].permission_id if gate["permission"] is not None else None
 
-            if aid in deny_set:
-                cf_decision = "blocked_needs_approval"
-                reason = "denied_by_counterfactual"
-                matched_perm = None
-            elif exec_kind != PrincipalKind.AGENT.value:
-                cf_decision = "allowed"
-                reason = "human_or_ci_not_gated"
-                matched_perm = None
-            else:
-                matched_perm = None
-                blocked_by_taint = False
-                for perm in perms.values():
-                    if perm.agent_id != exec_actor:
-                        continue
-                    if perm.revoked_at is not None:
-                        continue
-                    if perm.expires_at is not None and ev_dt > perm.expires_at:
-                        continue
-                    try:
-                        atype = ActionType(meta.get("action_type", "other"))
-                    except ValueError:
-                        atype = ActionType.OTHER
-                    if perm.matches(
-                        atype.value,
-                        meta.get("action_label"),
-                        meta.get("target", ""),
-                        tainted=False,
-                    ):
-                        if perm.require_untainted and cf_tainted:
-                            blocked_by_taint = True
-                            continue
-                        matched_perm = perm.permission_id
-                        break
-
-                if matched_perm is not None:
+                if aid in deny_set:
+                    cf_decision = "blocked_needs_approval"
+                    reason = "denied_by_counterfactual"
+                    matched_perm = None
+                elif gate["gate_decision"] == "not_gated_non_agent_actor":
+                    cf_decision = "allowed"
+                    reason = "human_or_ci_not_gated"
+                elif gate["gate_decision"] == "allowed_by_permission":
                     cf_decision = "allowed"
                     reason = "matched_permission"
+                elif gate["gate_decision"] == "allowed_by_human_approval":
+                    cf_decision = "allowed"
+                    reason = "matched_human_approval"
+                elif gate["gate_decision"] == "approval_invalidated_by_taint" or aid in invalidated_by_taint_actions:
+                    cf_decision = "blocked_needs_approval"
+                    reason = "approval_invalidated_by_taint"
+                elif gate["blocked_by_taint"]:
+                    cf_decision = "blocked_needs_approval"
+                    reason = "tainted_input_blocked_by_require_untainted"
                 else:
-                    appr = valid_approvals.get(aid)
-                    appr_taint_mismatch = (
-                        appr is not None
-                        and bool(appr.get("tainted_at_approval", False)) != bool(cf_tainted)
-                    )
-                    appr_ok = (
-                        appr is not None
-                        and not appr_taint_mismatch
-                        and appr["content_hash"] == meta.get("content_hash", "")
-                        and (appr["expires_at"] is None or ev_dt <= appr["expires_at"])
-                    )
-                    if appr_ok:
-                        invalidated_by_taint_actions.discard(aid)
-                        cf_decision = "allowed"
-                        reason = "matched_human_approval"
+                    cf_decision = "blocked_needs_approval"
+                    if any(
+                        rp.agent_id == exec_actor
+                        and rp.matches(act.action_type.value, act.action_label, act.target, tainted=cf_tainted)
+                        for rp in revoked_in_cf_perms
+                    ):
+                        reason = "permission_revoked_in_counterfactual"
                     else:
-                        if appr_taint_mismatch:
-                            valid_approvals.pop(aid, None)
-                            invalidated_by_taint_actions.add(aid)
-                        cf_decision = "blocked_needs_approval"
-                        if appr_taint_mismatch or aid in invalidated_by_taint_actions:
-                            reason = "approval_invalidated_by_taint"
-                        elif blocked_by_taint:
-                            reason = "tainted_input_blocked_by_require_untainted"
-                        elif any(pid in revoke_set for pid in perms):
-                            reason = "permission_revoked_in_counterfactual"
-                        else:
-                            reason = "no_matching_permission_or_approval"
+                        reason = "no_matching_permission_or_approval"
 
-            changed = (actual_decision == "allowed" and cf_decision != "allowed") or (
-                actual_decision == "blocked" and cf_decision == "allowed"
-            )
-            evaluations.append(
-                {
-                    "seq": e.seq,
-                    "action_id": aid,
-                    "task_id": e.task_id,
-                    "goal_id": e.goal_id,
-                    "actor_id": exec_actor,
-                    "actor_kind": exec_kind,
-                    "action_type": meta.get("action_type"),
-                    "target": (
-                        _redact_string(str(meta.get("target", "")))
-                        if include_raw
-                        else _redact_target_host_only(str(meta.get("target", "")))
-                    ),
-                    "counterfactual_tainted": cf_tainted,
-                    "actual_decision": actual_decision,
-                    "counterfactual_decision": cf_decision,
-                    "changed": changed,
-                    "reason": reason,
-                    "matched_permission_id": matched_perm,
-                }
-            )
+                actual_decision = "allowed" if et == "action.executed" else "blocked_needs_approval"
+                changed = cf_decision != actual_decision
+                evaluations.append(
+                    {
+                        "seq": e.seq,
+                        "action_id": aid,
+                        "task_id": e.task_id,
+                        "goal_id": e.goal_id,
+                        "actor_id": exec_actor,
+                        "actor_kind": exec_kind,
+                        "action_type": act.action_type.value,
+                        "target": (
+                            _redact_string(act.target)
+                            if include_raw
+                            else _redact_target_host_only(act.target)
+                        ),
+                        "counterfactual_tainted": cf_tainted,
+                        "actual_decision": actual_decision,
+                        "counterfactual_decision": cf_decision,
+                        "changed": changed,
+                        "reason": reason,
+                        "matched_permission_id": matched_perm,
+                    }
+                )
+    finally:
+        scratch.close()
 
     would_block = sum(1 for ev in evaluations if ev["counterfactual_decision"] != "allowed")
     would_allow = sum(1 for ev in evaluations if ev["counterfactual_decision"] == "allowed")

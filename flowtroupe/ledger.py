@@ -817,10 +817,15 @@ class RunLedger:
         *,
         actor: SigningKey,
     ) -> Task:
-        _, signer = self._authenticate_actor(actor, verb="update task status")
-        task = self.get_task(task_id)
-        if task is None:
-            raise NotFoundError(f"Task not found: {task_id}")
+        principal, signer = self._authenticate_actor(actor, verb="update task status")
+        task = TaintEngine.assert_agent_task_assignment(
+            principal,
+            task_id=task_id,
+            get_task=self.get_task,
+            kind="updating task status",
+            require_task_for_agent=True,
+        )
+        assert task is not None
         new_status = TaskStatus(status)
         now = utc_now()
         self.storage.conn.execute(
@@ -1076,6 +1081,9 @@ class RunLedger:
                 "new_target": new_target,
                 "approval_invalidated": binding_changed,
                 "status": new_status.value,
+                "tainted": tw.tainted,
+                "taint_source_ids": tw.taint_source_ids,
+                "taint_summary": tw.taint_summary,
             },
             signing_key=signer,
         )
@@ -1521,6 +1529,70 @@ class RunLedger:
                 return ap
         return None
 
+    def evaluate_action_gate(
+        self,
+        action: Action,
+        *,
+        actor_id: str,
+        actor_kind: str,
+        now: datetime,
+    ) -> Dict[str, Any]:
+        """Single live gate evaluation path used by both execute_action() and replay_counterfactual()."""
+        effective_tainted, effective_taint_sources, taint_summary = TaintEngine.for_action_eval(
+            task_id=action.task_id,
+            goal_id=action.goal_id,
+            action_tainted=action.tainted,
+            action_taint_source_ids=action.taint_source_ids,
+            drafter_id=action.created_by,
+            drafter_kind=action.created_by_kind,
+            executor_id=actor_id,
+            executor_kind=actor_kind,
+            resolve_sources=self._resolve_taint_sources,
+        )
+        eval_action = action.model_copy(
+            update={"tainted": effective_tainted, "taint_source_ids": effective_taint_sources}
+        )
+        agent_actor = self.policy.requires_approval(actor_kind)
+        permission = self._find_matching_permission(actor_id, eval_action, now) if agent_actor else None
+        blocked_by_taint = False
+        if agent_actor and permission is None and effective_tainted:
+            clean_probe = eval_action.model_copy(update={"tainted": False})
+            if self._find_matching_permission(actor_id, clean_probe, now) is not None:
+                blocked_by_taint = True
+        needs_approval = agent_actor and permission is None
+        valid_approval = self._find_valid_approval(eval_action, now) if needs_approval else None
+        approval_invalidated_by_taint = False
+        invalidated_approval = None
+        if valid_approval is not None and effective_tainted != valid_approval.tainted_at_approval:
+            approval_invalidated_by_taint = True
+            invalidated_approval = valid_approval
+            valid_approval = None
+        unapproved = needs_approval and valid_approval is None
+        if not agent_actor:
+            gate_decision = "not_gated_non_agent_actor"
+        elif permission is not None:
+            gate_decision = "allowed_by_permission"
+        elif valid_approval is not None:
+            gate_decision = "allowed_by_human_approval"
+        elif approval_invalidated_by_taint:
+            gate_decision = "approval_invalidated_by_taint"
+        else:
+            gate_decision = "outside_permissions"
+        return {
+            "action": eval_action,
+            "effective_tainted": effective_tainted,
+            "effective_taint_sources": effective_taint_sources,
+            "taint_summary": taint_summary,
+            "agent_actor": agent_actor,
+            "permission": permission,
+            "blocked_by_taint": blocked_by_taint,
+            "valid_approval": valid_approval,
+            "invalidated_approval": invalidated_approval,
+            "approval_invalidated_by_taint": approval_invalidated_by_taint,
+            "unapproved": unapproved,
+            "gate_decision": gate_decision,
+        }
+
     @_serialized_write
     def execute_action(
         self,
@@ -1563,27 +1635,18 @@ class RunLedger:
         actor_kind = principal.kind.value
         # HIGH-1: Compute taint at execution time from the draft's explicit sources plus
         # all untrusted inputs and tainted memory events currently in task + ancestor scope.
-        effective_tainted, effective_taint_sources, _ = TaintEngine.for_action_eval(
-            task_id=action.task_id,
-            goal_id=action.goal_id,
-            action_tainted=action.tainted,
-            action_taint_source_ids=action.taint_source_ids,
-            drafter_id=action.created_by,
-            drafter_kind=action.created_by_kind,
-            executor_id=actor_id,
-            executor_kind=actor_kind,
-            resolve_sources=self._resolve_taint_sources,
+        gate = self.evaluate_action_gate(
+            action, actor_id=actor_id, actor_kind=actor_kind, now=now
         )
-        action = action.model_copy(
-            update={"tainted": effective_tainted, "taint_source_ids": effective_taint_sources}
-        )
-        agent_actor = self.policy.requires_approval(actor_kind)
-        permission = self._find_matching_permission(actor_id, action, now) if agent_actor else None
-        needs_approval = agent_actor and permission is None
-        valid_approval = self._find_valid_approval(action, now) if needs_approval else None
-        approval_invalidated_by_taint = False
-        if valid_approval is not None and effective_tainted != valid_approval.tainted_at_approval:
-            approval_invalidated_by_taint = True
+        action = gate["action"]
+        effective_tainted = gate["effective_tainted"]
+        effective_taint_sources = gate["effective_taint_sources"]
+        permission = gate["permission"]
+        valid_approval = gate["valid_approval"]
+        unapproved = gate["unapproved"]
+        gate_decision = gate["gate_decision"]
+        if gate["approval_invalidated_by_taint"] and gate["invalidated_approval"] is not None:
+            inv_apr = gate["invalidated_approval"]
             self.storage.conn.execute(
                 "UPDATE approvals SET invalidated = 1 WHERE action_id = ?",
                 (action.action_id,),
@@ -1600,8 +1663,8 @@ class RunLedger:
                 task_id=action.task_id,
                 goal_id=action.goal_id,
                 payload={
-                    "approval_id": valid_approval.approval_id,
-                    "tainted_at_approval": valid_approval.tainted_at_approval,
+                    "approval_id": inv_apr.approval_id,
+                    "tainted_at_approval": inv_apr.tainted_at_approval,
                     "tainted_at_execution": effective_tainted,
                     "taint_source_ids": effective_taint_sources,
                     "status": ActionStatus.AWAITING_APPROVAL.value,
@@ -1609,18 +1672,6 @@ class RunLedger:
                 signing_key=signer,
             )
             action = action.model_copy(update={"status": ActionStatus.AWAITING_APPROVAL})
-            valid_approval = None
-        unapproved = needs_approval and valid_approval is None
-        if not agent_actor:
-            gate_decision = "not_gated_non_agent_actor"
-        elif permission is not None:
-            gate_decision = "allowed_by_permission"
-        elif valid_approval is not None:
-            gate_decision = "allowed_by_human_approval"
-        elif approval_invalidated_by_taint:
-            gate_decision = "approval_invalidated_by_taint"
-        else:
-            gate_decision = "outside_permissions"
 
         if unapproved and self.policy.gate_mode == GateMode.BLOCK:
             self.storage.append_event(
@@ -2581,7 +2632,7 @@ class RunLedger:
         warn_ratio: float = 0.8,
         max_tokens: Optional[int] = None,
     ) -> GoalBudget:
-        _, signer = self._authenticate_actor(actor, verb="set goal budget")
+        _, signer = self._authenticate_actor(actor, require_human=True, verb="set goal budget")
         budget = GoalBudget(
             goal_id=goal_id,
             max_cost_usd=float(max_cost_usd),
@@ -2839,13 +2890,12 @@ class RunLedger:
             ).fetchall():
                 task_tainted_sources.setdefault(r["task_id"], []).append(r["memory_event_id"])
             for r in self.storage.conn.execute(
-                f"SELECT entity_id, payload_json FROM events WHERE event_type = 'task.assigned' AND entity_id IN ({placeholders}) ORDER BY seq ASC LIMIT {MAX_TAINT_SUMMARY_IDS}",
+                f"SELECT entity_id, payload_json FROM events WHERE event_type = 'task.assigned' AND entity_id IN ({placeholders}) AND json_extract(payload_json, '$.tainted') = 1 ORDER BY seq ASC",
                 scope_tasks,
             ).fetchall():
                 p = json.loads(r["payload_json"])
-                if p.get("tainted"):
-                    srcs = bound_taint_source_ids(p.get("taint_source_ids") or [f"handoff:{r['entity_id']}"])
-                    task_tainted_sources.setdefault(r["entity_id"], []).extend(srcs)
+                srcs = bound_taint_source_ids(p.get("taint_source_ids") or [f"handoff:{r['entity_id']}"])
+                task_tainted_sources.setdefault(r["entity_id"], []).extend(srcs)
 
         check_pids: List[str] = []
         if actor_id:
@@ -3291,12 +3341,14 @@ class RunLedger:
         clean_key = (memory_key or "").strip()
         if not clean_key:
             raise ValueError("memory_key must be a non-empty string")
-        resolved_goal_id = goal_id
-        if task_id is not None:
-            t = self.get_task(task_id)
-            if t is None:
-                raise NotFoundError(f"Task not found: {task_id}")
-            resolved_goal_id = resolved_goal_id or t.goal_id
+        rd_task = TaintEngine.assert_agent_task_assignment(
+            principal,
+            task_id=task_id,
+            get_task=self.get_task,
+            kind="recording a shared-memory read",
+            require_task_for_agent=False,
+        )
+        resolved_goal_id = goal_id or (rd_task.goal_id if rd_task is not None else None)
 
         if memory_event_id is not None:
             src = self.storage.conn.execute(
@@ -3447,28 +3499,20 @@ class RunLedger:
         head_tainted = bool(head_row["tainted"]) if head_row is not None else False
         target_tainted = bool(target_row["tainted"])
 
-        if principal.kind == PrincipalKind.AGENT:
-            if target_row["principal_id"] != principal.principal_id:
-                raise AuthorizationError(
-                    "Agents may only roll back shared-memory writes they created; a registered human may roll back any key"
-                )
-            perm = None
-            for cand in self.list_permissions(
-                agent_id=principal.principal_id, include_inactive=False, now=utc_now()
-            ):
-                if cand.matches("other", "memory_rollback", clean_key, tainted=(head_tainted or target_tainted)):
-                    perm = cand
-                    break
-            if perm is None:
-                raise ApprovalRequiredError(
-                    f"Agent '{principal.principal_id}' lacks an active permission to roll back memory key '{clean_key}'"
-                )
+        rb_task = TaintEngine.assert_agent_task_assignment(
+            principal,
+            task_id=task_id,
+            get_task=self.get_task,
+            kind="rolling back shared memory",
+            require_task_for_agent=True,
+        )
+        resolved_goal = (rb_task.goal_id if rb_task is not None else None) or goal_id or target_row["goal_id"]
 
         rollback_taint_sources = (
             self._resolve_taint_sources(
                 [],
                 task_id=task_id,
-                goal_id=goal_id or target_row["goal_id"],
+                goal_id=resolved_goal,
                 actor_id=principal.principal_id if principal.kind == PrincipalKind.AGENT else None,
             )
             if principal.kind != PrincipalKind.HUMAN
@@ -3484,14 +3528,22 @@ class RunLedger:
                 or rollback_taint_sources
             )
 
-        rb_task = TaintEngine.assert_agent_task_assignment(
-            principal,
-            task_id=task_id,
-            get_task=self.get_task,
-            kind="rolling back shared memory",
-            require_task_for_agent=True,
-        )
-        resolved_goal = (rb_task.goal_id if rb_task is not None else None) or goal_id or target_row["goal_id"]
+        if principal.kind == PrincipalKind.AGENT:
+            if target_row["principal_id"] != principal.principal_id:
+                raise AuthorizationError(
+                    "Agents may only roll back shared-memory writes they created; a registered human may roll back any key"
+                )
+            perm = None
+            for cand in self.list_permissions(
+                agent_id=principal.principal_id, include_inactive=False, now=utc_now()
+            ):
+                if cand.matches("other", "memory_rollback", clean_key, tainted=is_tainted):
+                    perm = cand
+                    break
+            if perm is None:
+                raise ApprovalRequiredError(
+                    f"Agent '{principal.principal_id}' lacks an active permission to roll back memory key '{clean_key}'"
+                )
 
         meta = dict(metadata or {})
         meta["rolled_back_to_event_id"] = target_memory_event_id
