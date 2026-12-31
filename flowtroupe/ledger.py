@@ -1,7 +1,7 @@
 # Copyright (C) 2027 MachineryAEO.
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Core RunLedger control layer: handoffs, dedup, side-effect ledger, human approval gate."""
+"""Core RunLedger control layer: handoffs, dedup, side-effect ledger, Ed25519-authenticated permission gate."""
 
 from __future__ import annotations
 
@@ -12,16 +12,26 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from flowtroupe.auth import (
+    Checkpoint,
+    SigningKey,
+    canonical_json_bytes,
+    compute_key_id,
+    parse_public_key,
+)
 from flowtroupe.costs import BudgetAlert, CostCategory, CostEntry, GoalBudget
-from flowtroupe.faults import FaultFinding, detect_faults as _detect_faults
 from flowtroupe.errors import (
     ApprovalRequiredError,
     ApproverNotAllowedError,
+    AuthenticationError,
+    AuthorizationError,
     ContentHashMismatchError,
     HumanApprovalOnlyError,
     InvalidStateTransitionError,
     NotFoundError,
+    PrincipalKindImmutableError,
 )
+from flowtroupe.faults import FaultFinding, detect_faults as _detect_faults
 from flowtroupe.models import (
     Action,
     ActionStatus,
@@ -38,19 +48,20 @@ from flowtroupe.models import (
     Outcome,
     Principal,
     PrincipalKind,
-    normalize_principal_kind,
     Task,
     TaskStatus,
+    compute_action_hash,
     compute_content_hash,
+    normalize_principal_kind,
     utc_now,
 )
 from flowtroupe.otel import (
     export_otlp_json,
-    push_otlp_http,
     format_traceparent,
     new_span_id,
     new_trace_id,
     parse_traceparent,
+    push_otlp_http,
 )
 from flowtroupe.permissions import Permission
 from flowtroupe.policy import Policy
@@ -109,13 +120,7 @@ def _parse_dt(val: Optional[str]) -> Optional[datetime]:
 
 
 def _serialized_write(fn: Any) -> Any:
-    """Run a mutating ledger method inside one BEGIN IMMEDIATE transaction.
-
-    This makes read-check-then-insert sequences (duplicate-assignment dedup, hash-chain
-    appends, execution gate checks) atomic across threads and processes that share the
-    same SQLite database. On error the transaction is rolled back, unless the method
-    already committed (e.g. the gate records a blocked-execution event before raising).
-    """
+    """Run a mutating ledger method inside one BEGIN IMMEDIATE transaction."""
 
     @functools.wraps(fn)
     def wrapper(self: "RunLedger", *args: Any, **kwargs: Any) -> Any:
@@ -153,6 +158,42 @@ class RunLedger:
         self.close()
 
     # ------------------------------------------------------------------
+    # Authentication Helpers
+    # ------------------------------------------------------------------
+
+    def _authenticate_actor(
+        self,
+        actor: Optional[SigningKey],
+        *,
+        require_human: bool = False,
+        verb: str = "perform this operation",
+    ) -> Tuple[Principal, SigningKey]:
+        if actor is None or not isinstance(actor, SigningKey):
+            raise AuthenticationError(
+                f"Authenticated Ed25519 SigningKey required to {verb}"
+            )
+        registered = self.get_principal(actor.principal_id)
+        if registered is None:
+            raise AuthenticationError(
+                f"Principal {actor.principal_id!r} is not registered"
+            )
+        if not registered.public_key or registered.public_key != actor.public_key:
+            raise AuthenticationError(
+                f"SigningKey for {actor.principal_id!r} does not match registered public key"
+            )
+        if require_human and registered.kind != PrincipalKind.HUMAN:
+            raise HumanApprovalOnlyError(
+                f"Only a registered human principal may {verb}, got kind={registered.kind.value!r}"
+            )
+        return registered, actor
+
+    def _has_registered_human(self) -> bool:
+        row = self.storage.conn.execute(
+            "SELECT 1 FROM principals WHERE kind = 'human' LIMIT 1"
+        ).fetchone()
+        return row is not None
+
+    # ------------------------------------------------------------------
     # Principals & Goals
     # ------------------------------------------------------------------
 
@@ -164,22 +205,75 @@ class RunLedger:
         name: str,
         kind: PrincipalKind | str,
         platform: str = "generic",
+        public_key: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        actor: Optional[SigningKey] = None,
     ) -> Principal:
+        """Register a principal with an Ed25519 public key.
+
+        - The first human principal on a fresh ledger may bootstrap by self-signing with
+          its own SigningKey (actor.principal_id == principal_id).
+        - All subsequent registrations require an authenticated registered human actor.
+        - Principal kind is immutable via register_principal; use change_principal_kind()
+          for an explicit, human-audited kind change.
+        """
+        new_kind = normalize_principal_kind(kind)
+        if public_key is not None:
+            parse_public_key(public_key)
+            pub_str = public_key
+            key_id = compute_key_id(public_key)
+        elif isinstance(actor, SigningKey) and actor.principal_id == principal_id:
+            pub_str = actor.public_key
+            key_id = actor.key_id
+        else:
+            raise AuthenticationError(
+                "A valid Ed25519 public_key is required to register a principal"
+            )
+
+        existing = self.get_principal(principal_id)
+        if existing is not None:
+            if existing.kind != new_kind:
+                raise PrincipalKindImmutableError(
+                    f"Principal {principal_id!r} already exists with kind={existing.kind.value!r}; "
+                    "kind is immutable in register_principal. Use change_principal_kind()."
+                )
+            if existing.public_key and existing.public_key != pub_str:
+                raise InvalidStateTransitionError(
+                    f"Cannot silently overwrite public_key for existing principal {principal_id!r}"
+                )
+
+        # Bootstrap rule: first human principal may self-sign; otherwise require registered human.
+        if not self._has_registered_human() and new_kind == PrincipalKind.HUMAN:
+            if (
+                not isinstance(actor, SigningKey)
+                or actor.principal_id != principal_id
+                or actor.public_key != pub_str
+            ):
+                raise AuthenticationError(
+                    "Bootstrapping the first human principal requires self-signing with its SigningKey"
+                )
+            signer = actor
+        else:
+            _, signer = self._authenticate_actor(
+                actor, require_human=True, verb="register principals"
+            )
+
         p = Principal(
             principal_id=principal_id,
             name=name,
-            kind=normalize_principal_kind(kind),
+            kind=new_kind,
             platform=platform,
+            public_key=pub_str,
+            key_id=key_id,
             metadata=metadata or {},
         )
         self.storage.conn.execute(
             """
-            INSERT INTO principals (principal_id, name, kind, platform, metadata_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO principals (
+                principal_id, name, kind, platform, public_key, key_id, metadata_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(principal_id) DO UPDATE SET
                 name=excluded.name,
-                kind=excluded.kind,
                 platform=excluded.platform,
                 metadata_json=excluded.metadata_json
             """,
@@ -188,6 +282,8 @@ class RunLedger:
                 p.name,
                 p.kind.value,
                 p.platform,
+                p.public_key,
+                p.key_id,
                 json.dumps(p.metadata, sort_keys=True, ensure_ascii=False),
                 p.created_at.isoformat(),
             ),
@@ -199,10 +295,59 @@ class RunLedger:
             event_type="principal.registered",
             task_id=None,
             goal_id=None,
-            payload={"name": p.name, "kind": p.kind.value, "platform": p.platform},
+            payload={
+                "name": p.name,
+                "kind": p.kind.value,
+                "platform": p.platform,
+                "public_key": p.public_key,
+                "key_id": p.key_id,
+                "registered_by": signer.principal_id,
+            },
+            signing_key=signer,
         )
         self.storage.conn.commit()
         return p
+
+    @_serialized_write
+    def change_principal_kind(
+        self,
+        principal_id: str,
+        new_kind: PrincipalKind | str,
+        *,
+        actor: SigningKey,
+        reason: str = "",
+    ) -> Principal:
+        """Explicitly change an existing principal's kind (registered human admin only)."""
+        admin, signer = self._authenticate_actor(
+            actor, require_human=True, verb="change principal kind"
+        )
+        existing = self.get_principal(principal_id)
+        if existing is None:
+            raise NotFoundError(f"Principal not found: {principal_id}")
+        target_kind = normalize_principal_kind(new_kind)
+        if existing.kind == target_kind:
+            return existing
+        self.storage.conn.execute(
+            "UPDATE principals SET kind = ? WHERE principal_id = ?",
+            (target_kind.value, principal_id),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="principal",
+            entity_id=principal_id,
+            event_type="principal.kind_changed",
+            task_id=None,
+            goal_id=None,
+            payload={
+                "old_kind": existing.kind.value,
+                "new_kind": target_kind.value,
+                "changed_by": admin.principal_id,
+                "reason": reason,
+            },
+            signing_key=signer,
+        )
+        self.storage.conn.commit()
+        return self.get_principal(principal_id)  # type: ignore[return-value]
 
     def get_principal(self, principal_id: str) -> Optional[Principal]:
         row = self.storage.conn.execute(
@@ -215,6 +360,8 @@ class RunLedger:
             name=row["name"],
             kind=PrincipalKind(row["kind"]),
             platform=row["platform"],
+            public_key=row["public_key"] or "",
+            key_id=row["key_id"] or "",
             metadata=json.loads(row["metadata_json"]),
             created_at=_parse_dt(row["created_at"]) or utc_now(),
         )
@@ -223,17 +370,16 @@ class RunLedger:
     def create_goal(
         self,
         *,
-        goal_id: Optional[str] = None,
         name: str,
+        goal_id: Optional[str] = None,
         owner: str = "",
         metadata: Optional[Dict[str, Any]] = None,
+        actor: Optional[SigningKey] = None,
     ) -> Goal:
-        g = Goal(
-            goal_id=goal_id or _new_id("goal"),
-            name=name,
-            owner=owner,
-            metadata=metadata or {},
-        )
+        signer: Optional[SigningKey] = None
+        if actor is not None:
+            _, signer = self._authenticate_actor(actor, verb="create a goal")
+        g = Goal(goal_id=goal_id or _new_id("goal"), name=name, owner=owner, metadata=metadata or {})
         self.storage.conn.execute(
             """
             INSERT INTO goals (goal_id, name, owner, started_at, ended_at, metadata_json)
@@ -260,6 +406,7 @@ class RunLedger:
             task_id=None,
             goal_id=g.goal_id,
             payload={"name": g.name, "owner": g.owner},
+            signing_key=signer,
         )
         self.storage.conn.commit()
         return g
@@ -280,7 +427,7 @@ class RunLedger:
         )
 
     # ------------------------------------------------------------------
-    # Tasks & Idempotent Handoffs (with duplicate-assignment dedup)
+    # Tasks & Handoffs (with Duplicate-Assignment Dedup)
     # ------------------------------------------------------------------
 
     @_serialized_write
@@ -297,13 +444,22 @@ class RunLedger:
         channel: HandoffChannel | str = HandoffChannel.MCP,
         traceparent: Optional[str] = None,
         tracestate: Optional[str] = None,
+        actor: Optional[SigningKey] = None,
+        _verified_principal_id: Optional[str] = None,
     ) -> Tuple[Task, Handoff, bool]:
-        """Assign a task with duplicate-assignment dedup on (goal_id, to_principal_id, idempotency_key).
+        """Assign a task with duplicate-assignment dedup on (goal_id, to_principal_id, idempotency_key)."""
+        signer: Optional[SigningKey] = None
+        if actor is not None:
+            principal, signer = self._authenticate_actor(actor, verb="assign a task")
+            if from_principal_id and from_principal_id != principal.principal_id:
+                raise AuthorizationError(
+                    f"from_principal_id {from_principal_id!r} does not match authenticated principal "
+                    f"{principal.principal_id!r}"
+                )
+            from_principal_id = principal.principal_id
+        elif _verified_principal_id is not None:
+            from_principal_id = _verified_principal_id
 
-        If an active task (per policy.dedup_active_statuses) already exists for the same
-        (goal_id, to_principal_id, idempotency_key), returns the existing task, records a
-        duplicate handoff event, and returns is_duplicate=True without creating a second task.
-        """
         ch = HandoffChannel(channel)
         active_statuses = [s.value for s in self.policy.active_dedup_set()]
         placeholders = ",".join("?" for _ in active_statuses)
@@ -345,30 +501,30 @@ class RunLedger:
                     "to": to_principal_id,
                     "idempotency_key": idempotency_key,
                     "duplicate_of_task_id": task.task_id,
-                    "channel": ch.value,
                 },
+                signing_key=signer,
             )
             self.storage.conn.commit()
             return task, handoff, True
 
-        # Determine trace_id: parent_task > incoming traceparent > new trace
+        # Resolve trace_id from traceparent or parent task, else create a new trace.
         trace_id: Optional[str] = None
-        if parent_task_id is not None:
-            parent_task = self.get_task(parent_task_id)
-            if parent_task is None:
+        parsed = parse_traceparent(traceparent)
+        if parsed:
+            trace_id = parsed[0]
+        if trace_id is None and parent_task_id:
+            parent = self.get_task(parent_task_id)
+            if parent is None:
                 raise NotFoundError(f"Parent task not found: {parent_task_id}")
-            trace_id = parent_task.trace_id
-        if trace_id is None and traceparent:
-            parsed = parse_traceparent(traceparent)
-            if parsed:
-                trace_id = parsed[0]
+            trace_id = parent.trace_id
         if trace_id is None:
             trace_id = new_trace_id()
-
         span_id = new_span_id()
+        tp = format_traceparent(trace_id, span_id)
+
         now = utc_now()
         task = Task(
-            task_id=_new_id("task"),
+            task_id=_new_id("tsk"),
             goal_id=goal_id,
             parent_task_id=parent_task_id,
             from_principal_id=from_principal_id,
@@ -406,7 +562,6 @@ class RunLedger:
                 task.updated_at.isoformat(),
             ),
         )
-        tp = format_traceparent(task.trace_id, task.span_id)
         handoff = Handoff(
             handoff_id=_new_id("hof"),
             task_id=task.task_id,
@@ -429,14 +584,15 @@ class RunLedger:
             goal_id=task.goal_id,
             payload={
                 "handoff_id": handoff.handoff_id,
-                "parent_task_id": task.parent_task_id,
                 "from": from_principal_id,
                 "to": to_principal_id,
+                "parent_task_id": parent_task_id,
                 "idempotency_key": idempotency_key,
                 "title": title,
-                "channel": ch.value,
                 "traceparent": tp,
+                "channel": ch.value,
             },
+            signing_key=signer,
         )
         self.storage.conn.commit()
         return task, handoff, False
@@ -484,8 +640,16 @@ class RunLedger:
 
     @_serialized_write
     def update_task_status(
-        self, task_id: str, status: TaskStatus | str, note: str = ""
+        self,
+        task_id: str,
+        status: TaskStatus | str,
+        note: str = "",
+        *,
+        actor: Optional[SigningKey] = None,
     ) -> Task:
+        signer: Optional[SigningKey] = None
+        if actor is not None:
+            _, signer = self._authenticate_actor(actor, verb="update task status")
         task = self.get_task(task_id)
         if task is None:
             raise NotFoundError(f"Task not found: {task_id}")
@@ -503,6 +667,7 @@ class RunLedger:
             task_id=task_id,
             goal_id=task.goal_id,
             payload={"previous_status": task.status.value, "status": new_status.value, "note": note},
+            signing_key=signer,
         )
         self.storage.conn.commit()
         return self.get_task(task_id)  # type: ignore[return-value]
@@ -534,7 +699,7 @@ class RunLedger:
         ]
 
     # ------------------------------------------------------------------
-    # Side-Effect Action Ledger & Human-Only Approval Gate
+    # Side-Effect Ledger & Ed25519-Authenticated Permission/Approval Gate
     # ------------------------------------------------------------------
 
     @_serialized_write
@@ -544,26 +709,23 @@ class RunLedger:
         task_id: str,
         action_type: ActionType | str,
         content: Any,
-        created_by: str,
+        actor: SigningKey,
         target: str = "",
         submit_for_approval: bool = False,
-        created_by_kind: Optional[PrincipalKind | str] = None,
         action_label: Optional[str] = None,
     ) -> Action:
         """Register an external side-effect action as a draft (or immediately awaiting_approval).
 
-        The actor kind is taken from the registered principal created_by. If the principal is
-        not registered, the actor is recorded as unknown and gated like an agent, unless
-        created_by_kind='agent' is supplied. An unregistered principal cannot declare itself
-        human or automation, and a supplied kind that contradicts the registered kind is
-        rejected, so an agent cannot relabel itself to skip the gate.
+        created_by and created_by_kind are derived strictly from the authenticated Ed25519 actor.
+        content_hash binds action_type, target, and content via canonical JSON.
         """
+        principal, signer = self._authenticate_actor(actor, verb="register an action")
         task = self.get_task(task_id)
         if task is None:
             raise NotFoundError(f"Task not found: {task_id}")
-        actor_kind = self._resolve_actor_kind(created_by, created_by_kind)
+
         atype = ActionType(action_type)
-        content_hash = compute_content_hash(content)
+        content_hash = compute_action_hash(atype, target, content)
         now = utc_now()
         status = (
             ActionStatus.AWAITING_APPROVAL
@@ -579,8 +741,8 @@ class RunLedger:
             content=content,
             content_hash=content_hash,
             status=status,
-            created_by=created_by,
-            created_by_kind=actor_kind,
+            created_by=principal.principal_id,
+            created_by_kind=principal.kind.value,
             action_label=action_label.strip() if action_label and action_label.strip() else None,
             created_at=now,
             updated_at=now,
@@ -625,6 +787,7 @@ class RunLedger:
                 "action_label": action.action_label,
                 "status": action.status.value,
             },
+            signing_key=signer,
         )
         if submit_for_approval:
             self.storage.append_event(
@@ -635,6 +798,7 @@ class RunLedger:
                 task_id=action.task_id,
                 goal_id=action.goal_id,
                 payload={"content_hash": action.content_hash},
+                signing_key=signer,
             )
             self.storage.conn.execute(
                 "UPDATE tasks SET status = ?, updated_at = ? WHERE task_id = ?",
@@ -644,22 +808,32 @@ class RunLedger:
         return action
 
     @_serialized_write
-    def update_action_draft(self, action_id: str, *, content: Any, target: Optional[str] = None) -> Action:
-        """Update an action's content. If the content hash changes, any prior approval is invalidated."""
+    def update_action_draft(
+        self,
+        action_id: str,
+        *,
+        content: Any,
+        actor: SigningKey,
+        target: Optional[str] = None,
+    ) -> Action:
+        """Update an action's content/target. Any change invalidates prior approvals and resets to DRAFT."""
+        _, signer = self._authenticate_actor(actor, verb="update an action draft")
         action = self.get_action(action_id)
         if action is None:
             raise NotFoundError(f"Action not found: {action_id}")
-        if action.status == ActionStatus.EXECUTED:
-            raise InvalidStateTransitionError("Cannot edit an already executed action")
+        if action.status in {
+            ActionStatus.EXECUTED,
+            ActionStatus.CANCELLED,
+            ActionStatus.FAILED,
+        }:
+            raise InvalidStateTransitionError(
+                f"Cannot edit an action in terminal status {action.status.value!r}"
+            )
 
-        new_hash = compute_content_hash(content)
         new_target = target if target is not None else action.target
+        new_hash = compute_action_hash(action.action_type, new_target, content)
         now = utc_now()
-        hash_changed = new_hash != action.content_hash
-        target_changed = new_target != action.target
-        # Any change to what the human approved (content or recipient/target) invalidates
-        # every earlier approval for this action, even if the content is later changed back.
-        binding_changed = hash_changed or target_changed
+        binding_changed = (new_hash != action.content_hash) or (new_target != action.target)
         new_status = ActionStatus.DRAFT if binding_changed else action.status
         if binding_changed:
             self.storage.conn.execute(
@@ -696,13 +870,15 @@ class RunLedger:
                 "approval_invalidated": binding_changed,
                 "status": new_status.value,
             },
+            signing_key=signer,
         )
         self.storage.conn.commit()
         return self.get_action(action_id)  # type: ignore[return-value]
 
     @_serialized_write
-    def request_approval(self, action_id: str) -> Action:
+    def request_approval(self, action_id: str, *, actor: SigningKey) -> Action:
         """Move a draft action into awaiting_approval."""
+        _, signer = self._authenticate_actor(actor, verb="request approval")
         action = self.get_action(action_id)
         if action is None:
             raise NotFoundError(f"Action not found: {action_id}")
@@ -729,6 +905,69 @@ class RunLedger:
             task_id=action.task_id,
             goal_id=action.goal_id,
             payload={"content_hash": action.content_hash},
+            signing_key=signer,
+        )
+        self.storage.conn.commit()
+        return self.get_action(action_id)  # type: ignore[return-value]
+
+    @_serialized_write
+    def cancel_action(self, action_id: str, *, actor: SigningKey, reason: str = "") -> Action:
+        """Mark an action as cancelled (terminal; cannot subsequently be executed)."""
+        principal, signer = self._authenticate_actor(actor, verb="cancel an action")
+        action = self.get_action(action_id)
+        if action is None:
+            raise NotFoundError(f"Action not found: {action_id}")
+        if action.status == ActionStatus.EXECUTED:
+            raise InvalidStateTransitionError("Cannot cancel an already executed action")
+        now = utc_now()
+        self.storage.conn.execute(
+            "UPDATE actions SET status = ?, updated_at = ? WHERE action_id = ?",
+            (ActionStatus.CANCELLED.value, now.isoformat(), action_id),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="action",
+            entity_id=action_id,
+            event_type="action.status_updated",
+            task_id=action.task_id,
+            goal_id=action.goal_id,
+            payload={
+                "status": ActionStatus.CANCELLED.value,
+                "reason": reason,
+                "updated_by": principal.principal_id,
+            },
+            signing_key=signer,
+        )
+        self.storage.conn.commit()
+        return self.get_action(action_id)  # type: ignore[return-value]
+
+    @_serialized_write
+    def mark_action_failed(self, action_id: str, *, actor: SigningKey, reason: str = "") -> Action:
+        """Mark an action as failed (terminal; cannot subsequently be executed)."""
+        principal, signer = self._authenticate_actor(actor, verb="mark an action failed")
+        action = self.get_action(action_id)
+        if action is None:
+            raise NotFoundError(f"Action not found: {action_id}")
+        if action.status == ActionStatus.EXECUTED:
+            raise InvalidStateTransitionError("Cannot mark an already executed action as failed")
+        now = utc_now()
+        self.storage.conn.execute(
+            "UPDATE actions SET status = ?, updated_at = ? WHERE action_id = ?",
+            (ActionStatus.FAILED.value, now.isoformat(), action_id),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="action",
+            entity_id=action_id,
+            event_type="action.status_updated",
+            task_id=action.task_id,
+            goal_id=action.goal_id,
+            payload={
+                "status": ActionStatus.FAILED.value,
+                "reason": reason,
+                "updated_by": principal.principal_id,
+            },
+            signing_key=signer,
         )
         self.storage.conn.commit()
         return self.get_action(action_id)  # type: ignore[return-value]
@@ -738,39 +977,38 @@ class RunLedger:
         self,
         *,
         action_id: str,
-        approver_id: str,
-        approver_kind: PrincipalKind | str,
+        actor: SigningKey,
         decision: ApprovalDecision | str,
         content_hash: Optional[str] = None,
         reason: str = "",
         expires_in_seconds: Optional[int] = None,
     ) -> Tuple[Approval, Action]:
-        """Record a human-only approval or rejection bound to the action's content hash."""
+        """Record a human-only approval or rejection bound to the action's binding hash.
+
+        Requires:
+        - Authenticated registered HUMAN principal (Ed25519 SigningKey).
+        - Approver allowed by policy.allowed_approvers (if configured).
+        - Action currently in AWAITING_APPROVAL status (prevents TOCTOU draft-edit races).
+        - content_hash (if provided) matches action.content_hash (which covers action_type, target, content).
+        """
+        approver, signer = self._authenticate_actor(
+            actor, require_human=True, verb="approve or reject actions"
+        )
+        if not self.policy.is_approver_allowed(approver.principal_id):
+            raise ApproverNotAllowedError(
+                f"Approver {approver.principal_id!r} is not in policy.allowed_approvers"
+            )
+
         action = self.get_action(action_id)
         if action is None:
             raise NotFoundError(f"Action not found: {action_id}")
-        if action.status == ActionStatus.EXECUTED:
-            raise InvalidStateTransitionError("Action is already executed")
-
-        kind = PrincipalKind(approver_kind)
-        if kind != PrincipalKind.HUMAN:
-            raise HumanApprovalOnlyError(
-                f"Approval must come from a human principal, got kind={kind.value!r}"
+        if action.status != ActionStatus.AWAITING_APPROVAL:
+            raise InvalidStateTransitionError(
+                f"Action {action_id} must be in 'awaiting_approval' status to record approval, "
+                f"got {action.status.value!r}"
             )
 
-        # Cross-check registered principal record if present so an agent cannot spoof human kind.
-        registered = self.get_principal(approver_id)
-        if registered is not None and registered.kind != PrincipalKind.HUMAN:
-            raise HumanApprovalOnlyError(
-                f"Principal {approver_id!r} is registered as {registered.kind.value!r}, not human"
-            )
-
-        if not self.policy.is_approver_allowed(approver_id):
-            raise ApproverNotAllowedError(
-                f"Approver {approver_id!r} is not in policy.allowed_approvers"
-            )
-
-        bound_hash = content_hash or action.content_hash
+        bound_hash = content_hash if content_hash is not None else action.content_hash
         if bound_hash != action.content_hash:
             raise ContentHashMismatchError(
                 f"Approval content_hash {bound_hash!r} does not match current action hash {action.content_hash!r}"
@@ -789,7 +1027,7 @@ class RunLedger:
             approval_id=_new_id("apr"),
             action_id=action.action_id,
             content_hash=bound_hash,
-            approver_id=approver_id,
+            approver_id=approver.principal_id,
             approver_kind=PrincipalKind.HUMAN,
             decision=dec,
             reason=reason,
@@ -800,8 +1038,8 @@ class RunLedger:
             """
             INSERT INTO approvals (
                 approval_id, action_id, content_hash, approver_id,
-                approver_kind, decision, reason, decided_at, expires_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                approver_kind, decision, reason, decided_at, expires_at, invalidated
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
             """,
             (
                 approval.approval_id,
@@ -828,48 +1066,24 @@ class RunLedger:
             event_id=_new_id("evt"),
             entity_type="action",
             entity_id=action.action_id,
-            event_type=f"action.{new_status.value}",
+            event_type=f"action.{dec.value}",
             task_id=action.task_id,
             goal_id=action.goal_id,
             payload={
                 "approval_id": approval.approval_id,
-                "content_hash": bound_hash,
-                "approver": {"id": approver_id, "kind": "human"},
+                "approver_id": approver.principal_id,
+                "approver_kind": PrincipalKind.HUMAN.value,
                 "decision": dec.value,
+                "status": new_status.value,
+                "content_hash": bound_hash,
                 "reason": reason,
-                "expires_at": expires_at.isoformat() if expires_at else None,
+                "expires_at": approval.expires_at.isoformat() if approval.expires_at else None,
             },
+            signing_key=signer,
         )
         self.storage.conn.commit()
         updated_action = self.get_action(action.action_id)
         return approval, updated_action  # type: ignore[return-value]
-
-    def _resolve_actor_kind(
-        self, principal_id: str, claimed_kind: Optional[PrincipalKind | str] = None
-    ) -> str:
-        registered = self.get_principal(principal_id) if principal_id else None
-        claimed: Optional[PrincipalKind] = None
-        if claimed_kind is not None:
-            claimed = normalize_principal_kind(claimed_kind)
-        if registered is not None:
-            if claimed is not None and claimed != registered.kind:
-                raise ValueError(
-                    f"created_by_kind {claimed.value!r} contradicts registered kind "
-                    f"{registered.kind.value!r} for principal {principal_id!r}"
-                )
-            return registered.kind.value
-        if claimed is not None and claimed != PrincipalKind.AGENT:
-            # Unregistered principals cannot self-declare a non-agent kind to skip the gate.
-            return "unknown"
-        if claimed == PrincipalKind.AGENT:
-            return PrincipalKind.AGENT.value
-        return "unknown"
-
-    def _execution_actor(self, action: Action, executed_by: str) -> Tuple[str, str]:
-        """Return (actor_id, actor_kind): the executor if given, otherwise the creator."""
-        if executed_by:
-            return executed_by, self._execution_actor_kind(action, executed_by)
-        return action.created_by, action.created_by_kind
 
     def _find_matching_permission(
         self, agent_id: str, action: Action, now: datetime
@@ -879,39 +1093,20 @@ class RunLedger:
                 return perm
         return None
 
-    def _require_registered_human(
-        self, principal_id: str, claimed_kind: PrincipalKind | str, verb: str
-    ) -> None:
-        kind = normalize_principal_kind(claimed_kind)
-        if kind != PrincipalKind.HUMAN:
-            raise HumanApprovalOnlyError(
-                f"Only a human principal may {verb} permissions, got kind={kind.value!r}"
-            )
-        registered = self.get_principal(principal_id)
-        if registered is None:
-            raise HumanApprovalOnlyError(
-                f"Principal {principal_id!r} is not registered as human; "
-                f"only a registered human may {verb} permissions"
-            )
-        if registered.kind != PrincipalKind.HUMAN:
-            raise HumanApprovalOnlyError(
-                f"Principal {principal_id!r} is registered as {registered.kind.value!r}; "
-                f"only a human may {verb} permissions"
-            )
-
     @_serialized_write
     def grant_permission(
         self,
         *,
         agent_id: str,
         action: str,
-        granted_by: str,
-        granted_by_kind: PrincipalKind | str = PrincipalKind.HUMAN,
+        actor: SigningKey,
         target_pattern: Optional[str] = None,
         expires_in_seconds: Optional[int] = None,
     ) -> Permission:
-        """Grant an agent a permission. Only a registered human principal may grant."""
-        self._require_registered_human(granted_by, granted_by_kind, "grant")
+        """Grant an agent a permission. Only an authenticated registered human may grant."""
+        human, signer = self._authenticate_actor(
+            actor, require_human=True, verb="grant permissions"
+        )
         if not agent_id or not str(agent_id).strip():
             raise ValueError("agent_id must be a non-empty string")
         if not action or not str(action).strip():
@@ -919,28 +1114,36 @@ class RunLedger:
         agent = self.get_principal(agent_id)
         if agent is not None and agent.kind != PrincipalKind.AGENT:
             raise ValueError(
-                f"Permissions are granted to agents; {agent_id!r} is registered as {agent.kind.value!r}"
+                f"Permissions are granted to agents, but {agent_id!r} is registered as {agent.kind.value!r}"
             )
-        if expires_in_seconds is not None and int(expires_in_seconds) < 1:
-            raise ValueError("expires_in_seconds must be >= 1")
+        if expires_in_seconds is not None and expires_in_seconds < 1:
+            raise ValueError("expires_in_seconds must be at least 1")
+
         now = utc_now()
-        pattern = target_pattern.strip() if target_pattern and target_pattern.strip() else None
+        expires_at = (
+            now + timedelta(seconds=expires_in_seconds)
+            if expires_in_seconds is not None
+            else None
+        )
+        clean_pattern = (
+            target_pattern.strip()
+            if target_pattern is not None and target_pattern.strip()
+            else None
+        )
         perm = Permission(
-            permission_id=_new_id("perm"),
-            agent_id=agent_id,
+            permission_id=_new_id("prm"),
+            agent_id=agent_id.strip(),
             action=action.strip(),
-            target_pattern=pattern,
-            granted_by=granted_by,
+            target_pattern=clean_pattern,
+            granted_by=human.principal_id,
             granted_at=now,
-            expires_at=(
-                now + timedelta(seconds=int(expires_in_seconds)) if expires_in_seconds else None
-            ),
+            expires_at=expires_at,
         )
         self.storage.conn.execute(
             """
             INSERT INTO permissions (
-                permission_id, agent_id, action, target_pattern, granted_by,
-                granted_at, expires_at, revoked_at, revoked_by
+                permission_id, agent_id, action, target_pattern,
+                granted_by, granted_at, expires_at, revoked_at, revoked_by
             ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)
             """,
             (
@@ -964,9 +1167,10 @@ class RunLedger:
                 "agent_id": perm.agent_id,
                 "action": perm.action,
                 "target_pattern": perm.target_pattern,
-                "granted_by": {"id": granted_by, "kind": "human"},
+                "granted_by": perm.granted_by,
                 "expires_at": perm.expires_at.isoformat() if perm.expires_at else None,
             },
+            signing_key=signer,
         )
         self.storage.conn.commit()
         return perm
@@ -976,11 +1180,12 @@ class RunLedger:
         self,
         permission_id: str,
         *,
-        revoked_by: str,
-        revoked_by_kind: PrincipalKind | str = PrincipalKind.HUMAN,
+        actor: SigningKey,
     ) -> Permission:
-        """Revoke a previously granted permission. Only a registered human may revoke."""
-        self._require_registered_human(revoked_by, revoked_by_kind, "revoke")
+        """Revoke an existing permission. Only an authenticated registered human may revoke."""
+        human, signer = self._authenticate_actor(
+            actor, require_human=True, verb="revoke permissions"
+        )
         perm = self.get_permission(permission_id)
         if perm is None:
             raise NotFoundError(f"Permission not found: {permission_id}")
@@ -989,7 +1194,7 @@ class RunLedger:
         now = utc_now()
         self.storage.conn.execute(
             "UPDATE permissions SET revoked_at = ?, revoked_by = ? WHERE permission_id = ?",
-            (now.isoformat(), revoked_by, permission_id),
+            (now.isoformat(), human.principal_id, permission_id),
         )
         self.storage.append_event(
             event_id=_new_id("evt"),
@@ -1001,8 +1206,9 @@ class RunLedger:
             payload={
                 "agent_id": perm.agent_id,
                 "action": perm.action,
-                "revoked_by": {"id": revoked_by, "kind": "human"},
+                "revoked_by": human.principal_id,
             },
+            signing_key=signer,
         )
         self.storage.conn.commit()
         return self.get_permission(permission_id)  # type: ignore[return-value]
@@ -1049,21 +1255,6 @@ class RunLedger:
             revoked_by=r["revoked_by"],
         )
 
-    def _execution_actor_kind(self, action: Action, executed_by: str) -> str:
-        """Actor whose kind decides gating: the executor if given, otherwise the creator.
-
-        If an agent triggered a CI/automation run, the automation is the actor and is not
-        blocked; the upstream agent remains visible through the task causal chain.
-        """
-        if executed_by:
-            registered = self.get_principal(executed_by)
-            if registered is not None:
-                return registered.kind.value
-            if executed_by == action.created_by:
-                return action.created_by_kind
-            return "unknown"
-        return action.created_by_kind
-
     def _find_valid_approval(self, action: Action, now: datetime) -> Optional[Approval]:
         approvals = self.list_approvals(action_id=action.action_id)
         for ap in reversed(approvals):
@@ -1086,23 +1277,35 @@ class RunLedger:
         self,
         action_id: str,
         *,
+        actor: SigningKey,
         receipt: Optional[Dict[str, Any]] = None,
-        executed_by: str = "",
     ) -> Action:
-        """Gate-check and record execution of an action.
+        """Gate-check and record execution of an action by an authenticated principal.
 
-        In GateMode.BLOCK (default), unapproved, rejected, expired, or hash-mismatched
-        external actions raise ApprovalRequiredError and record an action.execution_blocked event.
-        In GateMode.RECORD_ONLY, execution is recorded with unapproved_execution=True.
+        - Terminal actions (executed, rejected, cancelled, failed) are unconditionally rejected.
+        - executed_by and actor_kind come strictly from the authenticated Ed25519 actor.
+        - Agent actions inside human-granted permissions pass and are recorded; outside permissions
+          require a valid human approval in block mode (or are flagged unapproved_execution=True
+          in record_only mode).
+        - Humans and CI/automation are never blocked, but always recorded with their signature.
         """
+        principal, signer = self._authenticate_actor(actor, verb="execute an action")
         action = self.get_action(action_id)
         if action is None:
             raise NotFoundError(f"Action not found: {action_id}")
-        if action.status == ActionStatus.EXECUTED:
-            raise InvalidStateTransitionError("Action has already been executed")
+        if action.status in {
+            ActionStatus.EXECUTED,
+            ActionStatus.REJECTED,
+            ActionStatus.CANCELLED,
+            ActionStatus.FAILED,
+        }:
+            raise InvalidStateTransitionError(
+                f"Cannot execute action {action.action_id} in terminal status {action.status.value!r}"
+            )
 
         now = utc_now()
-        actor_id, actor_kind = self._execution_actor(action, executed_by)
+        actor_id = principal.principal_id
+        actor_kind = principal.kind.value
         agent_actor = self.policy.requires_approval(actor_kind)
         permission = self._find_matching_permission(actor_id, action, now) if agent_actor else None
         needs_approval = agent_actor and permission is None
@@ -1129,7 +1332,7 @@ class RunLedger:
                     "action_type": action.action_type.value,
                     "content_hash": action.content_hash,
                     "current_status": action.status.value,
-                    "executed_by": executed_by,
+                    "executed_by": actor_id,
                     "actor_id": actor_id,
                     "actor_kind": actor_kind,
                     "action_label": action.action_label,
@@ -1137,6 +1340,7 @@ class RunLedger:
                     "gate_decision": gate_decision,
                     "gate_mode": self.policy.gate_mode.value,
                 },
+                signing_key=signer,
             )
             self.storage.conn.commit()
             raise ApprovalRequiredError(
@@ -1144,9 +1348,7 @@ class RunLedger:
                 f"approval matching content_hash {action.content_hash} before execution"
             )
 
-        receipt_payload = receipt or {}
-        if executed_by:
-            receipt_payload = {**receipt_payload, "executed_by": executed_by}
+        receipt_payload = {**(receipt or {}), "executed_by": actor_id}
         self.storage.conn.execute(
             """
             UPDATE actions
@@ -1181,6 +1383,7 @@ class RunLedger:
                 "gate_mode": self.policy.gate_mode.value,
                 "receipt": receipt_payload,
             },
+            signing_key=signer,
         )
         self.storage.conn.commit()
         return self.get_action(action.action_id)  # type: ignore[return-value]
@@ -1814,12 +2017,47 @@ class RunLedger:
                 recorded_at=_parse_dt(r["recorded_at"]) or utc_now(),
                 prev_hash=r["prev_hash"],
                 event_hash=r["event_hash"],
+                actor_id=r["actor_id"],
+                key_id=r["key_id"],
+                signature=r["signature"],
             )
             for r in rows
         ]
 
-    def verify_chain(self) -> Tuple[bool, int, Optional[str]]:
-        return self.storage.verify_chain()
+    @_serialized_write
+    def create_checkpoint(self, *, actor: SigningKey) -> Checkpoint:
+        """Create a signed head checkpoint (head_seq, event_count, head_hash) for external anchoring."""
+        human, signer = self._authenticate_actor(
+            actor, require_human=True, verb="create a ledger checkpoint"
+        )
+        head_seq, event_count, head_hash = self.storage.get_head()
+        now_iso = utc_now().isoformat()
+        cp_id = _new_id("chk")
+        unsigned = Checkpoint(
+            checkpoint_id=cp_id,
+            head_seq=head_seq,
+            event_count=event_count,
+            head_hash=head_hash,
+            created_at=now_iso,
+            signer_id=human.principal_id,
+            key_id=signer.key_id,
+            signature="",
+        )
+        sig = signer.sign_bytes(canonical_json_bytes(unsigned.signing_payload()))
+        cp = unsigned.model_copy(update={"signature": sig})
+        self.storage.save_checkpoint(cp)
+        self.storage.conn.commit()
+        return cp
+
+    def list_checkpoints(self) -> List[Checkpoint]:
+        return self.storage.list_checkpoints()
+
+    def verify_chain(
+        self,
+        *,
+        anchor_checkpoint: Optional[Checkpoint] = None,
+    ) -> Tuple[bool, int, Optional[str]]:
+        return self.storage.verify_chain(anchor_checkpoint=anchor_checkpoint)
 
     def export_otel(
         self,
@@ -1842,6 +2080,7 @@ class RunLedger:
         endpoint: str,
         *,
         headers: Optional[Dict[str, str]] = None,
+        allowed_endpoints: Optional[List[str]] = None,
         timeout_seconds: float = 10.0,
         max_retries: int = 3,
         backoff_seconds: float = 0.5,
@@ -1854,6 +2093,7 @@ class RunLedger:
             self,
             endpoint,
             headers=headers,
+            allowed_endpoints=allowed_endpoints,
             timeout_seconds=timeout_seconds,
             max_retries=max_retries,
             backoff_seconds=backoff_seconds,

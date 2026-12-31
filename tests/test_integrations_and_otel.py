@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from flowtroupe import RunLedger
 from flowtroupe.otel import format_traceparent, parse_traceparent
+from tests.helpers import register_keys
 
 
 def test_boxrouter_import_and_egress_detection() -> None:
@@ -95,7 +96,8 @@ def test_otel_traceparent_and_otlp_export() -> None:
     assert parse_traceparent("invalid") is None
 
     with RunLedger(":memory:") as ledger:
-        goal = ledger.create_goal(name="OTel Export")
+        keys = register_keys(ledger)
+        goal = ledger.create_goal(name="OTel Export", actor=keys["human_alex"])
         task, _, _ = ledger.assign_task(
             goal_id=goal.goal_id,
             from_principal_id="agent_lead",
@@ -103,13 +105,14 @@ def test_otel_traceparent_and_otlp_export() -> None:
             idempotency_key="otel-1",
             title="Traceable task",
             traceparent=tp,
+            actor=keys["agent_lead"],
         )
         assert task.trace_id == "a" * 32
         ledger.register_action_draft(
             task_id=task.task_id,
             action_type="post",
             content="Fictional post",
-            created_by="agent_mail",
+            actor=keys["agent_mail"],
         )
         otlp = ledger.export_otel(goal_id=goal.goal_id)
         spans = otlp["resourceSpans"][0]["scopeSpans"][0]["spans"]

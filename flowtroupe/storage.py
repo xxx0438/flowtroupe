@@ -13,6 +13,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from flowtroupe.auth import (
+    Checkpoint,
+    SigningKey,
+    canonical_json_bytes,
+    verify_raw_signature,
+)
+
 GENESIS_HASH = "sha256:" + ("0" * 64)
 
 SCHEMA_SQL = """
@@ -24,6 +31,8 @@ CREATE TABLE IF NOT EXISTS principals (
     name TEXT NOT NULL,
     kind TEXT NOT NULL,
     platform TEXT NOT NULL,
+    public_key TEXT NOT NULL DEFAULT '',
+    key_id TEXT NOT NULL DEFAULT '',
     metadata_json TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
@@ -164,10 +173,48 @@ CREATE TABLE IF NOT EXISTS events (
     occurred_at TEXT NOT NULL,
     recorded_at TEXT NOT NULL,
     prev_hash TEXT NOT NULL,
-    event_hash TEXT NOT NULL
+    event_hash TEXT NOT NULL,
+    actor_id TEXT,
+    key_id TEXT,
+    signature TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_events_entity ON events (entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS idx_events_task ON events (task_id);
+
+CREATE TRIGGER IF NOT EXISTS trg_events_no_update
+BEFORE UPDATE ON events
+BEGIN
+    SELECT RAISE(ABORT, 'FlowTroupe events table is append-only: UPDATE is forbidden');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_events_no_delete
+BEFORE DELETE ON events
+BEGIN
+    SELECT RAISE(ABORT, 'FlowTroupe events table is append-only: DELETE is forbidden');
+END;
+
+CREATE TABLE IF NOT EXISTS checkpoints (
+    checkpoint_id TEXT PRIMARY KEY,
+    head_seq INTEGER NOT NULL,
+    event_count INTEGER NOT NULL,
+    head_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    signer_id TEXT NOT NULL,
+    key_id TEXT NOT NULL,
+    signature TEXT NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_checkpoints_no_update
+BEFORE UPDATE ON checkpoints
+BEGIN
+    SELECT RAISE(ABORT, 'FlowTroupe checkpoints table is append-only: UPDATE is forbidden');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_checkpoints_no_delete
+BEFORE DELETE ON checkpoints
+BEGIN
+    SELECT RAISE(ABORT, 'FlowTroupe checkpoints table is append-only: DELETE is forbidden');
+END;
 
 CREATE TABLE IF NOT EXISTS usage_costs (
     cost_id TEXT PRIMARY KEY,
@@ -209,6 +256,40 @@ CREATE INDEX IF NOT EXISTS idx_permissions_agent ON permissions (agent_id);
 """
 
 
+def compute_event_signing_bytes(
+    *,
+    event_id: str,
+    entity_type: str,
+    entity_id: str,
+    event_type: str,
+    task_id: Optional[str],
+    goal_id: Optional[str],
+    payload_json: str,
+    occurred_at: str,
+    recorded_at: str,
+    prev_hash: str,
+    actor_id: Optional[str],
+    key_id: Optional[str],
+) -> bytes:
+    return canonical_json_bytes(
+        {
+            "v": 1,
+            "event_id": event_id,
+            "entity_type": entity_type,
+            "entity_id": entity_id,
+            "event_type": event_type,
+            "task_id": task_id,
+            "goal_id": goal_id,
+            "payload_json": payload_json,
+            "occurred_at": occurred_at,
+            "recorded_at": recorded_at,
+            "prev_hash": prev_hash,
+            "actor_id": actor_id,
+            "key_id": key_id,
+        }
+    )
+
+
 def compute_event_hash(
     *,
     event_id: str,
@@ -221,24 +302,27 @@ def compute_event_hash(
     occurred_at: str,
     recorded_at: str,
     prev_hash: str,
+    actor_id: Optional[str] = None,
+    key_id: Optional[str] = None,
+    signature: Optional[str] = None,
 ) -> str:
-    canonical = json.dumps(
-        {
-            "event_id": event_id,
-            "entity_type": entity_type,
-            "entity_id": entity_id,
-            "event_type": event_type,
-            "task_id": task_id,
-            "goal_id": goal_id,
-            "payload_json": payload_json,
-            "occurred_at": occurred_at,
-            "recorded_at": recorded_at,
-            "prev_hash": prev_hash,
-        },
-        sort_keys=True,
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode("utf-8")
+    body: Dict[str, Any] = {
+        "event_id": event_id,
+        "entity_type": entity_type,
+        "entity_id": entity_id,
+        "event_type": event_type,
+        "task_id": task_id,
+        "goal_id": goal_id,
+        "payload_json": payload_json,
+        "occurred_at": occurred_at,
+        "recorded_at": recorded_at,
+        "prev_hash": prev_hash,
+    }
+    if actor_id is not None or key_id is not None or signature is not None:
+        body["actor_id"] = actor_id
+        body["key_id"] = key_id
+        body["signature"] = signature
+    canonical = canonical_json_bytes(body)
     return "sha256:" + hashlib.sha256(canonical).hexdigest()
 
 
@@ -260,7 +344,7 @@ class SQLiteStorage:
         self.conn.commit()
 
     def _migrate(self) -> None:
-        """Add columns introduced after the initial schema to older database files."""
+        """Add columns and triggers introduced after the initial schema to older database files."""
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(approvals)").fetchall()}
         if "invalidated" not in cols:
             self.conn.execute(
@@ -274,6 +358,26 @@ class SQLiteStorage:
             )
         if "action_label" not in action_cols:
             self.conn.execute("ALTER TABLE actions ADD COLUMN action_label TEXT")
+
+        principal_cols = {
+            r["name"] for r in self.conn.execute("PRAGMA table_info(principals)").fetchall()
+        }
+        if "public_key" not in principal_cols:
+            self.conn.execute(
+                "ALTER TABLE principals ADD COLUMN public_key TEXT NOT NULL DEFAULT ''"
+            )
+        if "key_id" not in principal_cols:
+            self.conn.execute(
+                "ALTER TABLE principals ADD COLUMN key_id TEXT NOT NULL DEFAULT ''"
+            )
+
+        event_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(events)").fetchall()}
+        if "actor_id" not in event_cols:
+            self.conn.execute("ALTER TABLE events ADD COLUMN actor_id TEXT")
+        if "key_id" not in event_cols:
+            self.conn.execute("ALTER TABLE events ADD COLUMN key_id TEXT")
+        if "signature" not in event_cols:
+            self.conn.execute("ALTER TABLE events ADD COLUMN signature TEXT")
 
     def begin_write(self) -> None:
         """Start a write transaction (RESERVED lock) so check-then-insert sequences are atomic
@@ -295,6 +399,10 @@ class SQLiteStorage:
         goal_id: Optional[str],
         payload: Dict[str, Any],
         occurred_at: Optional[datetime] = None,
+        signing_key: Optional[SigningKey] = None,
+        actor_id: Optional[str] = None,
+        key_id: Optional[str] = None,
+        signature: Optional[str] = None,
     ) -> sqlite3.Row:
         now = datetime.now(timezone.utc)
         occ_iso = (occurred_at or now).isoformat()
@@ -305,6 +413,27 @@ class SQLiteStorage:
             "SELECT event_hash FROM events ORDER BY seq DESC LIMIT 1"
         ).fetchone()
         prev_hash = row["event_hash"] if row else GENESIS_HASH
+
+        eff_actor_id = signing_key.principal_id if signing_key is not None else actor_id
+        eff_key_id = signing_key.key_id if signing_key is not None else key_id
+        eff_signature = signature
+        if signing_key is not None:
+            sig_bytes = compute_event_signing_bytes(
+                event_id=event_id,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                event_type=event_type,
+                task_id=task_id,
+                goal_id=goal_id,
+                payload_json=payload_json,
+                occurred_at=occ_iso,
+                recorded_at=rec_iso,
+                prev_hash=prev_hash,
+                actor_id=eff_actor_id,
+                key_id=eff_key_id,
+            )
+            eff_signature = signing_key.sign_bytes(sig_bytes)
+
         event_hash = compute_event_hash(
             event_id=event_id,
             entity_type=entity_type,
@@ -316,14 +445,17 @@ class SQLiteStorage:
             occurred_at=occ_iso,
             recorded_at=rec_iso,
             prev_hash=prev_hash,
+            actor_id=eff_actor_id,
+            key_id=eff_key_id,
+            signature=eff_signature,
         )
         cur = self.conn.execute(
             """
             INSERT INTO events (
                 event_id, entity_type, entity_id, event_type,
                 task_id, goal_id, payload_json, occurred_at, recorded_at,
-                prev_hash, event_hash
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                prev_hash, event_hash, actor_id, key_id, signature
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 event_id,
@@ -337,22 +469,87 @@ class SQLiteStorage:
                 rec_iso,
                 prev_hash,
                 event_hash,
+                eff_actor_id,
+                eff_key_id,
+                eff_signature,
             ),
         )
         return self.conn.execute(
             "SELECT * FROM events WHERE seq = ?", (cur.lastrowid,)
         ).fetchone()
 
-    def verify_chain(self) -> Tuple[bool, int, Optional[str]]:
-        """Verify the append-only SHA-256 hash chain across all recorded events."""
+    def get_head(self) -> Tuple[int, int, str]:
+        """Return (head_seq, event_count, head_hash) of the events table."""
+        count_row = self.conn.execute("SELECT COUNT(*) AS c FROM events").fetchone()
+        count = int(count_row["c"]) if count_row else 0
+        row = self.conn.execute(
+            "SELECT seq, event_hash FROM events ORDER BY seq DESC LIMIT 1"
+        ).fetchone()
+        if not row:
+            return 0, 0, GENESIS_HASH
+        return int(row["seq"]), count, str(row["event_hash"])
+
+    def save_checkpoint(self, checkpoint: Checkpoint) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO checkpoints (
+                checkpoint_id, head_seq, event_count, head_hash,
+                created_at, signer_id, key_id, signature
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                checkpoint.checkpoint_id,
+                checkpoint.head_seq,
+                checkpoint.event_count,
+                checkpoint.head_hash,
+                checkpoint.created_at,
+                checkpoint.signer_id,
+                checkpoint.key_id,
+                checkpoint.signature,
+            ),
+        )
+
+    def list_checkpoints(self) -> List[Checkpoint]:
+        rows = self.conn.execute(
+            "SELECT * FROM checkpoints ORDER BY head_seq ASC, created_at ASC"
+        ).fetchall()
+        return [
+            Checkpoint(
+                checkpoint_id=r["checkpoint_id"],
+                head_seq=int(r["head_seq"]),
+                event_count=int(r["event_count"]),
+                head_hash=r["head_hash"],
+                created_at=r["created_at"],
+                signer_id=r["signer_id"],
+                key_id=r["key_id"],
+                signature=r["signature"],
+            )
+            for r in rows
+        ]
+
+    def verify_chain(
+        self,
+        *,
+        anchor_checkpoint: Optional[Checkpoint] = None,
+    ) -> Tuple[bool, int, Optional[str]]:
+        """Verify hash chain, Ed25519 event signatures, tail truncation, state tables, and checkpoints."""
         rows = self.conn.execute("SELECT * FROM events ORDER BY seq ASC").fetchall()
         expected_prev = GENESIS_HASH
+
+        # Replayed state from the append-only event log (source of truth).
+        replayed_principals: Dict[str, Dict[str, str]] = {}
+        replayed_permissions: Dict[str, Dict[str, Any]] = {}
+        replayed_actions: Dict[str, Dict[str, Any]] = {}
+        replayed_approvals: Dict[str, Dict[str, Any]] = {}
+        seq_to_hash: Dict[int, str] = {}
+
         for row in rows:
+            seq = int(row["seq"])
             if row["prev_hash"] != expected_prev:
                 return (
                     False,
                     len(rows),
-                    f"Chain break at seq={row['seq']} ({row['event_id']}): prev_hash mismatch",
+                    f"Chain break at seq={seq} ({row['event_id']}): prev_hash mismatch",
                 )
             recomputed = compute_event_hash(
                 event_id=row["event_id"],
@@ -365,12 +562,289 @@ class SQLiteStorage:
                 occurred_at=row["occurred_at"],
                 recorded_at=row["recorded_at"],
                 prev_hash=row["prev_hash"],
+                actor_id=row["actor_id"],
+                key_id=row["key_id"],
+                signature=row["signature"],
             )
             if recomputed != row["event_hash"]:
                 return (
                     False,
                     len(rows),
-                    f"Tampered event at seq={row['seq']} ({row['event_id']}): event_hash mismatch",
+                    f"Tampered event at seq={seq} ({row['event_id']}): event_hash mismatch",
                 )
+
+            payload = json.loads(row["payload_json"])
+            etype = row["event_type"]
+            eid = row["entity_id"]
+
+            # Verify Ed25519 event signature when present.
+            if row["signature"]:
+                actor_id = row["actor_id"]
+                if not actor_id:
+                    return (
+                        False,
+                        len(rows),
+                        f"Event seq={seq} ({row['event_id']}) has signature without actor_id",
+                    )
+                pub_key = ""
+                if etype == "principal.registered" and actor_id == eid and payload.get("public_key"):
+                    pub_key = str(payload["public_key"])
+                elif actor_id in replayed_principals:
+                    pub_key = replayed_principals[actor_id].get("public_key", "")
+                if not pub_key:
+                    return (
+                        False,
+                        len(rows),
+                        f"Event seq={seq} ({row['event_id']}) signed by unknown principal {actor_id!r}",
+                    )
+                sig_bytes = compute_event_signing_bytes(
+                    event_id=row["event_id"],
+                    entity_type=row["entity_type"],
+                    entity_id=row["entity_id"],
+                    event_type=row["event_type"],
+                    task_id=row["task_id"],
+                    goal_id=row["goal_id"],
+                    payload_json=row["payload_json"],
+                    occurred_at=row["occurred_at"],
+                    recorded_at=row["recorded_at"],
+                    prev_hash=row["prev_hash"],
+                    actor_id=row["actor_id"],
+                    key_id=row["key_id"],
+                )
+                if not verify_raw_signature(pub_key, sig_bytes, row["signature"]):
+                    return (
+                        False,
+                        len(rows),
+                        f"Invalid Ed25519 signature at seq={seq} ({row['event_id']}) for actor {actor_id!r}",
+                    )
+
+            # Replay security-critical state tables.
+            if etype == "principal.registered":
+                replayed_principals[eid] = {
+                    "kind": str(payload.get("kind", "")),
+                    "public_key": str(payload.get("public_key", "")),
+                    "key_id": str(payload.get("key_id", "")),
+                }
+            elif etype == "principal.kind_changed":
+                if eid in replayed_principals:
+                    replayed_principals[eid]["kind"] = str(payload.get("new_kind", ""))
+            elif etype == "permission.granted":
+                replayed_permissions[eid] = {
+                    "agent_id": payload.get("agent_id"),
+                    "action": payload.get("action"),
+                    "target_pattern": payload.get("target_pattern"),
+                    "granted_by": payload.get("granted_by"),
+                    "revoked_by": None,
+                }
+            elif etype == "permission.revoked":
+                if eid in replayed_permissions:
+                    replayed_permissions[eid]["revoked_by"] = payload.get("revoked_by")
+            elif etype == "action.draft_registered":
+                replayed_actions[eid] = {
+                    "action_type": payload.get("action_type"),
+                    "target": payload.get("target", ""),
+                    "content_hash": payload.get("content_hash"),
+                    "status": payload.get("status"),
+                    "created_by": payload.get("created_by"),
+                    "created_by_kind": payload.get("created_by_kind"),
+                    "action_label": payload.get("action_label"),
+                    "unapproved_execution": 0,
+                }
+            elif etype == "action.content_updated":
+                if eid in replayed_actions:
+                    replayed_actions[eid]["content_hash"] = payload.get("new_content_hash")
+                    replayed_actions[eid]["target"] = payload.get("new_target", "")
+                    replayed_actions[eid]["status"] = payload.get("status")
+                if payload.get("approval_invalidated"):
+                    for apr in replayed_approvals.values():
+                        if apr["action_id"] == eid:
+                            apr["invalidated"] = 1
+            elif etype == "action.approval_requested":
+                if eid in replayed_actions:
+                    replayed_actions[eid]["status"] = "awaiting_approval"
+            elif etype in {"action.approved", "action.rejected"}:
+                if eid in replayed_actions:
+                    replayed_actions[eid]["status"] = payload.get(
+                        "status", "approved" if etype == "action.approved" else "rejected"
+                    )
+                apr_id = payload.get("approval_id")
+                if apr_id:
+                    replayed_approvals[apr_id] = {
+                        "action_id": eid,
+                        "content_hash": payload.get("content_hash"),
+                        "approver_id": payload.get("approver_id"),
+                        "approver_kind": payload.get("approver_kind", "human"),
+                        "decision": payload.get(
+                            "decision", "approved" if etype == "action.approved" else "rejected"
+                        ),
+                        "invalidated": 0,
+                    }
+            elif etype == "action.executed":
+                if eid in replayed_actions:
+                    replayed_actions[eid]["status"] = "executed"
+                    replayed_actions[eid]["unapproved_execution"] = (
+                        1 if payload.get("unapproved_execution") else 0
+                    )
+            elif etype == "action.status_updated":
+                if eid in replayed_actions:
+                    replayed_actions[eid]["status"] = payload.get("status")
+
+            seq_to_hash[seq] = row["event_hash"]
             expected_prev = row["event_hash"]
+
+        # Check sqlite_sequence for tail truncation.
+        max_seq = int(rows[-1]["seq"]) if rows else 0
+        seq_row = self.conn.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'events'"
+        ).fetchone()
+        if seq_row is not None and int(seq_row["seq"]) > max_seq:
+            return (
+                False,
+                len(rows),
+                f"Tail truncation detected: sqlite_sequence={seq_row['seq']} > max(events.seq)={max_seq}",
+            )
+
+        # Reconcile materialized tables against replayed event log.
+        err = self._reconcile_tables(
+            replayed_principals=replayed_principals,
+            replayed_permissions=replayed_permissions,
+            replayed_actions=replayed_actions,
+            replayed_approvals=replayed_approvals,
+        )
+        if err is not None:
+            return False, len(rows), err
+
+        # Verify stored checkpoints and any external anchor checkpoint.
+        checkpoints_to_check = self.list_checkpoints()
+        if anchor_checkpoint is not None:
+            checkpoints_to_check.append(anchor_checkpoint)
+
+        for cp in checkpoints_to_check:
+            cp_err = self._verify_single_checkpoint(
+                cp,
+                replayed_principals=replayed_principals,
+                seq_to_hash=seq_to_hash,
+                event_count=len(rows),
+            )
+            if cp_err is not None:
+                return False, len(rows), cp_err
+
         return True, len(rows), None
+
+    def _verify_single_checkpoint(
+        self,
+        cp: Checkpoint,
+        *,
+        replayed_principals: Dict[str, Dict[str, str]],
+        seq_to_hash: Dict[int, str],
+        event_count: int,
+    ) -> Optional[str]:
+        signer = replayed_principals.get(cp.signer_id)
+        if not signer or not signer.get("public_key"):
+            return f"Checkpoint {cp.checkpoint_id}: unknown signer {cp.signer_id!r}"
+        if not verify_raw_signature(
+            signer["public_key"],
+            canonical_json_bytes(cp.signing_payload()),
+            cp.signature,
+        ):
+            return f"Checkpoint {cp.checkpoint_id}: invalid Ed25519 signature"
+        if event_count < cp.event_count:
+            return (
+                f"Tail truncation detected against checkpoint {cp.checkpoint_id}: "
+                f"ledger has {event_count} events, checkpoint requires at least {cp.event_count}"
+            )
+        if cp.head_seq == 0:
+            if cp.head_hash != GENESIS_HASH:
+                return f"Checkpoint {cp.checkpoint_id}: genesis head_hash mismatch"
+        else:
+            actual_hash = seq_to_hash.get(cp.head_seq)
+            if actual_hash != cp.head_hash:
+                return (
+                    f"Checkpoint {cp.checkpoint_id} mismatch at seq={cp.head_seq}: "
+                    f"expected {cp.head_hash}, found {actual_hash}"
+                )
+        return None
+
+    def _reconcile_tables(
+        self,
+        *,
+        replayed_principals: Dict[str, Dict[str, str]],
+        replayed_permissions: Dict[str, Dict[str, Any]],
+        replayed_actions: Dict[str, Dict[str, Any]],
+        replayed_approvals: Dict[str, Dict[str, Any]],
+    ) -> Optional[str]:
+        # Principals
+        db_principals = {
+            r["principal_id"]: {
+                "kind": r["kind"],
+                "public_key": r["public_key"],
+                "key_id": r["key_id"],
+            }
+            for r in self.conn.execute(
+                "SELECT principal_id, kind, public_key, key_id FROM principals"
+            ).fetchall()
+        }
+        if db_principals != replayed_principals:
+            return "State tamper detected: principals table diverges from hash-chained event log"
+
+        # Permissions
+        db_permissions = {
+            r["permission_id"]: {
+                "agent_id": r["agent_id"],
+                "action": r["action"],
+                "target_pattern": r["target_pattern"],
+                "granted_by": r["granted_by"],
+                "revoked_by": r["revoked_by"],
+            }
+            for r in self.conn.execute(
+                "SELECT permission_id, agent_id, action, target_pattern, granted_by, revoked_by FROM permissions"
+            ).fetchall()
+        }
+        if db_permissions != replayed_permissions:
+            return "State tamper detected: permissions table diverges from hash-chained event log"
+
+        # Actions
+        db_actions = {
+            r["action_id"]: {
+                "action_type": r["action_type"],
+                "target": r["target"],
+                "content_hash": r["content_hash"],
+                "status": r["status"],
+                "created_by": r["created_by"],
+                "created_by_kind": r["created_by_kind"],
+                "action_label": r["action_label"],
+                "unapproved_execution": int(r["unapproved_execution"]),
+            }
+            for r in self.conn.execute(
+                """
+                SELECT action_id, action_type, target, content_hash, status,
+                       created_by, created_by_kind, action_label, unapproved_execution
+                FROM actions
+                """
+            ).fetchall()
+        }
+        if db_actions != replayed_actions:
+            return "State tamper detected: actions table diverges from hash-chained event log"
+
+        # Approvals
+        db_approvals = {
+            r["approval_id"]: {
+                "action_id": r["action_id"],
+                "content_hash": r["content_hash"],
+                "approver_id": r["approver_id"],
+                "approver_kind": r["approver_kind"],
+                "decision": r["decision"],
+                "invalidated": int(r["invalidated"]),
+            }
+            for r in self.conn.execute(
+                """
+                SELECT approval_id, action_id, content_hash, approver_id,
+                       approver_kind, decision, invalidated
+                FROM approvals
+                """
+            ).fetchall()
+        }
+        if db_approvals != replayed_approvals:
+            return "State tamper detected: approvals table diverges from hash-chained event log"
+
+        return None

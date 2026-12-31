@@ -283,11 +283,46 @@ def _sanitize_endpoint(endpoint: str) -> str:
     return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
 
 
+
+def validate_otlp_endpoint(
+    endpoint: str,
+    *,
+    allowed_endpoints: Optional[List[str]] = None,
+) -> str:
+    """Validate an OTLP/HTTP endpoint URL (http/https only + optional allowlist)."""
+    from urllib.parse import urlsplit
+
+    if not isinstance(endpoint, str) or not endpoint.strip():
+        raise ValueError("OTLP endpoint must be a non-empty http:// or https:// URL")
+    cleaned = endpoint.strip()
+    parts = urlsplit(cleaned)
+    scheme = (parts.scheme or "").lower()
+    if scheme not in {"http", "https"}:
+        raise ValueError(
+            f"Unsupported OTLP endpoint scheme {scheme!r}: only 'http' and 'https' are allowed"
+        )
+    if not parts.hostname:
+        raise ValueError("OTLP endpoint must include a valid hostname")
+    if allowed_endpoints is not None:
+        normalized_target = _sanitize_endpoint(cleaned).rstrip("/")
+        normalized_allow = {
+            _sanitize_endpoint(e.strip()).rstrip("/")
+            for e in allowed_endpoints
+            if isinstance(e, str) and e.strip()
+        }
+        if normalized_target not in normalized_allow:
+            raise ValueError(
+                f"OTLP endpoint {_sanitize_endpoint(cleaned)!r} is not in the configured allowlist"
+            )
+    return cleaned
+
+
 def push_otlp_http(
     ledger: "RunLedger",
     endpoint: str,
     *,
     headers: Optional[Dict[str, str]] = None,
+    allowed_endpoints: Optional[List[str]] = None,
     timeout_seconds: float = 10.0,
     max_retries: int = 3,
     backoff_seconds: float = 0.5,
@@ -296,11 +331,15 @@ def push_otlp_http(
     service_name: str = "flowtroupe",
     include_faults: bool = True,
 ) -> Dict[str, Any]:
-    """Push OTLP/JSON spans over HTTP POST with retries and secret-safe diagnostics."""
+    """Push OTLP/JSON spans over HTTP POST with retries, scheme validation, and secret redaction."""
     import json
     import time
     import urllib.error
     import urllib.request
+
+    validated_endpoint = validate_otlp_endpoint(
+        endpoint, allowed_endpoints=allowed_endpoints
+    )
 
     payload = export_otlp_json(
         ledger,
@@ -316,7 +355,7 @@ def push_otlp_http(
     if headers:
         req_headers.update(headers)
     safe_headers = redact_headers(req_headers)
-    safe_endpoint = _sanitize_endpoint(endpoint)
+    safe_endpoint = _sanitize_endpoint(validated_endpoint)
 
     attempts = 0
     last_status: Optional[int] = None
@@ -326,7 +365,7 @@ def push_otlp_http(
     for attempt in range(1, total_tries + 1):
         attempts = attempt
         req = urllib.request.Request(
-            endpoint, data=body_bytes, headers=req_headers, method="POST"
+            validated_endpoint, data=body_bytes, headers=req_headers, method="POST"
         )
         try:
             with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
