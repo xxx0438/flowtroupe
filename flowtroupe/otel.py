@@ -246,11 +246,121 @@ def export_otlp_json(
                     {
                         "scope": {
                             "name": "flowtroupe.otel",
-                            "version": "0.1.0",
+                            "version": "0.2.0",
                         },
                         "spans": spans,
                     }
                 ],
             }
         ]
+    }
+
+
+_SENSITIVE_HEADER_MARKERS = ("auth", "token", "secret", "key", "cookie", "pass")
+
+
+def redact_headers(headers: Optional[Dict[str, str]]) -> Dict[str, str]:
+    """Return a copy of HTTP headers with any secret-bearing values replaced by '[REDACTED]'."""
+    if not headers:
+        return {}
+    out: Dict[str, str] = {}
+    for k, v in headers.items():
+        lk = k.lower()
+        if any(m in lk for m in _SENSITIVE_HEADER_MARKERS):
+            out[k] = "[REDACTED]"
+        else:
+            out[k] = v
+    return out
+
+
+def _sanitize_endpoint(endpoint: str) -> str:
+    """Strip userinfo and query parameters from an endpoint URL before logging/returning."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    parts = urlsplit(endpoint)
+    host = parts.hostname or ""
+    netloc = f"{host}:{parts.port}" if parts.port else host
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+
+
+def push_otlp_http(
+    ledger: "RunLedger",
+    endpoint: str,
+    *,
+    headers: Optional[Dict[str, str]] = None,
+    timeout_seconds: float = 10.0,
+    max_retries: int = 3,
+    backoff_seconds: float = 0.5,
+    goal_id: Optional[str] = None,
+    task_id: Optional[str] = None,
+    service_name: str = "flowtroupe",
+    include_faults: bool = True,
+) -> Dict[str, Any]:
+    """Push OTLP/JSON spans over HTTP POST with retries and secret-safe diagnostics."""
+    import json
+    import time
+    import urllib.error
+    import urllib.request
+
+    payload = export_otlp_json(
+        ledger,
+        goal_id=goal_id,
+        task_id=task_id,
+        service_name=service_name,
+        include_faults=include_faults,
+    )
+    spans_count = len(payload["resourceSpans"][0]["scopeSpans"][0]["spans"])
+    body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+    req_headers: Dict[str, str] = {"Content-Type": "application/json"}
+    if headers:
+        req_headers.update(headers)
+    safe_headers = redact_headers(req_headers)
+    safe_endpoint = _sanitize_endpoint(endpoint)
+
+    attempts = 0
+    last_status: Optional[int] = None
+    last_error: Optional[str] = None
+    total_tries = max(1, int(max_retries) + 1)
+
+    for attempt in range(1, total_tries + 1):
+        attempts = attempt
+        req = urllib.request.Request(
+            endpoint, data=body_bytes, headers=req_headers, method="POST"
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+                last_status = int(resp.status)
+                if 200 <= last_status < 300:
+                    return {
+                        "ok": True,
+                        "status_code": last_status,
+                        "attempts": attempts,
+                        "spans_exported": spans_count,
+                        "endpoint": safe_endpoint,
+                        "headers_sent": safe_headers,
+                        "error": None,
+                    }
+        except urllib.error.HTTPError as exc:
+            last_status = int(exc.code)
+            last_error = f"HTTP {exc.code}: {exc.reason}"
+            retryable = exc.code == 429 or exc.code >= 500
+            if not retryable or attempt >= total_tries:
+                break
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_status = None
+            last_error = f"{type(exc).__name__}: {getattr(exc, 'reason', exc)}"
+            if attempt >= total_tries:
+                break
+        if backoff_seconds > 0:
+            time.sleep(backoff_seconds * (2 ** (attempt - 1)))
+
+    return {
+        "ok": False,
+        "status_code": last_status,
+        "attempts": attempts,
+        "spans_exported": 0,
+        "endpoint": safe_endpoint,
+        "headers_sent": safe_headers,
+        "error": last_error or "Unknown OTLP push failure",
     }

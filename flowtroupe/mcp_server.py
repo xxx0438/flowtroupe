@@ -481,6 +481,35 @@ TOOLS: List[Dict[str, Any]] = [
             "openWorldHint": False,
         },
     },
+    {
+        "name": "ledger_push_otel",
+        "description": (
+            "Push exported OpenTelemetry OTLP/JSON spans (including coordination-fault span events) over HTTP POST "
+            "to a user-configured OTLP/HTTP collector endpoint with exponential-backoff retries on 429/5xx/network "
+            "errors. Sensitive header values (Authorization, API keys, tokens) are redacted from all returned "
+            "diagnostics and never logged. Use ledger_export_otel for local read-only JSON export without network I/O."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "endpoint": {"type": "string", "description": "Full OTLP/HTTP trace endpoint URL (e.g., http://localhost:4318/v1/traces)."},
+                "headers": {"type": "object", "description": "Optional HTTP headers (e.g., Authorization); secret values are redacted in responses."},
+                "goal_id": {"type": "string", "description": "Optional goal_id to scope pushed spans."},
+                "task_id": {"type": "string", "description": "Optional task_id to push only its causal chain."},
+                "max_retries": {"type": "integer", "minimum": 0, "maximum": 10, "description": "Retry count on transient errors (default: 3)."},
+                "timeout_seconds": {"type": "number", "minimum": 0.5, "description": "Per-request timeout in seconds (default: 10.0)."},
+            },
+            "required": ["endpoint"],
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "title": "Push OpenTelemetry Traces via OTLP/HTTP",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": True,
+        },
+    },
 ]
 
 
@@ -726,6 +755,16 @@ class LedgerMCPServer:
 
         if tool_name == "ledger_get_cost_rollup":
             return self.ledger.get_cost_rollup(goal_id=args.get("goal_id"))
+
+        if tool_name == "ledger_push_otel":
+            return self.ledger.push_otel(
+                args["endpoint"],
+                headers=args.get("headers"),
+                timeout_seconds=float(args.get("timeout_seconds", 10.0)),
+                max_retries=int(args.get("max_retries", 3)),
+                goal_id=args.get("goal_id"),
+                task_id=args.get("task_id"),
+            )
 
         raise ValueError(f"Unknown tool: {tool_name}")
 

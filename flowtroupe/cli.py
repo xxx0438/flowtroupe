@@ -239,3 +239,63 @@ def set_budget(
             max_tokens=max_tokens,
         )
         click.echo(json.dumps(b.model_dump(mode="json"), indent=2, ensure_ascii=False))
+
+
+@main.command("push-otel")
+@click.option("--endpoint", required=True, envvar="FLOWTROUPE_OTLP_ENDPOINT", help="OTLP/HTTP trace endpoint URL.")
+@click.option("--goal-id", default=None)
+@click.option("--task-id", default=None)
+@click.option("--max-retries", default=3, show_default=True, type=int)
+@click.option("--timeout", "timeout_seconds", default=10.0, show_default=True, type=float)
+@click.pass_context
+def push_otel_cmd(
+    ctx: click.Context,
+    endpoint: str,
+    goal_id: Optional[str],
+    task_id: Optional[str],
+    max_retries: int,
+    timeout_seconds: float,
+) -> None:
+    """Push OTLP/JSON traces over HTTP to an OpenTelemetry collector (secrets redacted)."""
+    import os
+
+    raw_hdrs = os.environ.get("FLOWTROUPE_OTLP_HEADERS", "")
+    headers: dict[str, str] = {}
+    if raw_hdrs.strip():
+        if raw_hdrs.strip().startswith("{"):
+            headers = json.loads(raw_hdrs)
+        else:
+            for item in raw_hdrs.split(","):
+                if "=" in item:
+                    k, v = item.split("=", 1)
+                    headers[k.strip()] = v.strip()
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        result = ledger.push_otel(
+            endpoint,
+            headers=headers or None,
+            timeout_seconds=timeout_seconds,
+            max_retries=max_retries,
+            goal_id=goal_id,
+            task_id=task_id,
+        )
+        click.echo(json.dumps(result, indent=2, ensure_ascii=False))
+        if not result["ok"]:
+            sys.exit(1)
+
+
+@main.command("a2a-serve")
+@click.option("--host", default="127.0.0.1", show_default=True)
+@click.option("--port", default=8787, show_default=True, type=int)
+@click.pass_context
+def a2a_serve_cmd(ctx: click.Context, host: str, port: int) -> None:
+    """Start the A2A 1.0 HTTP JSON-RPC transport server backed by FlowTroupe."""
+    from flowtroupe.a2a import A2AHttpAdapter, build_a2a_http_server
+
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        adapter = A2AHttpAdapter(ledger, agent_url=f"http://{host}:{port}")
+        srv = build_a2a_http_server(adapter, host=host, port=port)
+        click.echo(f"FlowTroupe A2A 1.0 HTTP server listening on http://{host}:{port}")
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            srv.shutdown()

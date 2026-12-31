@@ -15,7 +15,7 @@ from flowtroupe.mcp_server import LedgerMCPServer, TOOLS
 
 
 def test_mcp_tool_catalog_and_annotations() -> None:
-    assert len(TOOLS) == 15
+    assert len(TOOLS) == 16
     read_only_tools = {
         "ledger_list_pending_approvals",
         "ledger_get_causal_chain",
@@ -28,7 +28,10 @@ def test_mcp_tool_catalog_and_annotations() -> None:
         assert len(tool["description"]) >= 80
         ann = tool["annotations"]
         assert ann["destructiveHint"] is False
-        assert ann["openWorldHint"] is False
+        if tool["name"] == "ledger_push_otel":
+            assert ann["openWorldHint"] is True
+        else:
+            assert ann["openWorldHint"] is False
         if tool["name"] in read_only_tools:
             assert ann["readOnlyHint"] is True
         else:
@@ -159,7 +162,7 @@ def test_cli_demo_and_verify(tmp_path) -> None:
     assert demo_res.exit_code == 0
     payload = json.loads(demo_res.output)
     assert payload["summary"]["chain_verified"] is True
-    assert payload["mcp_tools_count"] == 15
+    assert payload["mcp_tools_count"] == 16
     assert payload["otel_spans_exported"] >= 4
 
     db_file = str(tmp_path / "cli_test.db")
