@@ -14,13 +14,15 @@ from tests.helpers import register_keys
 
 def test_idempotent_task_assignment_and_dedup() -> None:
     with RunLedger(":memory:") as ledger:
-        goal = ledger.create_goal(goal_id="goal_1", name="Fictional Launch", owner="human_alex")
+        keys = register_keys(ledger)
+        goal = ledger.create_goal(goal_id="goal_1", name="Fictional Launch", owner="human_alex", actor=keys["human_alex"])
         t1, h1, dup1 = ledger.assign_task(
             goal_id=goal.goal_id,
             from_principal_id="agent_lead",
             to_principal_id="agent_writer",
             idempotency_key="post-001",
             title="Write launch post",
+            actor=keys["agent_lead"],
         )
         assert not dup1
         assert not h1.is_duplicate
@@ -31,6 +33,7 @@ def test_idempotent_task_assignment_and_dedup() -> None:
             to_principal_id="agent_writer",
             idempotency_key="post-001",
             title="Write launch post (retry)",
+            actor=keys["agent_lead"],
         )
         assert dup2
         assert t2.task_id == t1.task_id
@@ -44,17 +47,19 @@ def test_idempotent_task_assignment_and_dedup() -> None:
             to_principal_id="agent_reviewer",
             idempotency_key="post-001",
             title="Review launch post",
+            actor=keys["agent_lead"],
         )
         assert not dup3
         assert t3.task_id != t1.task_id
 
-        ledger.update_task_status(t1.task_id, TaskStatus.COMPLETED)
+        ledger.update_task_status(t1.task_id, TaskStatus.COMPLETED, actor=keys["agent_mail"])
         t4, _, dup4 = ledger.assign_task(
             goal_id=goal.goal_id,
             from_principal_id="agent_lead",
             to_principal_id="agent_writer",
             idempotency_key="post-001",
             title="Write follow-up post",
+            actor=keys["agent_lead"],
         )
         assert not dup4
         assert t4.task_id != t1.task_id
@@ -99,13 +104,15 @@ def test_causal_chain_inherits_trace_id_and_walks_tree() -> None:
 
 def test_hash_chain_verification_and_tamper_detection() -> None:
     with RunLedger(":memory:") as ledger:
-        goal = ledger.create_goal(name="Integrity Test")
+        keys = register_keys(ledger)
+        goal = ledger.create_goal(name="Integrity Test", actor=keys["human_alex"])
         ledger.assign_task(
             goal_id=goal.goal_id,
-            from_principal_id="agent_a",
-            to_principal_id="agent_b",
+            from_principal_id="agent_lead",
+            to_principal_id="agent_mail",
             idempotency_key="k1",
             title="Task 1",
+            actor=keys["agent_lead"],
         )
         ok, count, err = ledger.verify_chain()
         assert ok is True

@@ -171,7 +171,7 @@ def test_per_goal_cost_rollup_boxrouter_and_budget_alerts(tmp_path) -> None:
             title="Run sandbox",
             actor=keys["agent_lead"],
         )
-        ledger.set_goal_budget(goal_id="g_cost", max_cost_usd=0.10, warn_ratio=0.8, max_tokens=5000)
+        ledger.set_goal_budget(goal_id="g_cost", max_cost_usd=0.10, warn_ratio=0.8, max_tokens=5000, actor=keys["human_alex"])
 
         mcp = LedgerMCPServer(ledger, keys["agent_lead"])
         r1 = mcp.handle_request(
@@ -203,6 +203,7 @@ def test_per_goal_cost_rollup_boxrouter_and_budget_alerts(tmp_path) -> None:
                 "estimated_cost_usd": 0.05,
                 "measured_cost_usd": 0.025,
             },
+            actor=keys["agent_lead"],
         )
 
         rollup_resp = mcp.handle_request(
@@ -217,7 +218,7 @@ def test_per_goal_cost_rollup_boxrouter_and_budget_alerts(tmp_path) -> None:
         rollup = rollup_resp["result"]["structuredContent"]
         assert abs(rollup["total_cost_usd"] - 0.11) < 1e-6
         assert rollup["by_category"]["sandbox"] == 0.025
-        assert rollup["by_principal"]["agent_writer"]["cost_usd"] == 0.085
+        assert rollup["by_principal"]["agent_lead"]["cost_usd"] == 0.085
         assert rollup["by_principal"]["agent_coder"]["cost_usd"] == 0.025
         alert_levels = {(a["metric"], a["level"]) for a in rollup["budget_alerts"]}
         assert ("cost_usd", "exceeded") in alert_levels

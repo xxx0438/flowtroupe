@@ -8,6 +8,7 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
+from tests.helpers import register_keys
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -28,7 +29,8 @@ from .helpers import seeded_ledger
 def test_empty_chain_verifies_and_first_event_links_to_genesis() -> None:
     with RunLedger(":memory:") as ledger:
         assert ledger.verify_chain() == (True, 0, None)
-        ledger.create_goal(name="g")
+        keys = register_keys(ledger)
+        ledger.create_goal(name="g", actor=keys["human_alex"])
         events = ledger.list_events()
         assert events[0].prev_hash == GENESIS_HASH
         assert events[0].seq == 1
@@ -151,12 +153,13 @@ def test_principal_upsert_ci_alias_and_immutable_kind() -> None:
 
 def test_goal_upsert_and_lookup() -> None:
     with RunLedger(":memory:") as ledger:
-        g = ledger.create_goal(goal_id="g1", name="One", owner="a", metadata={"k": "v"})
+        keys = register_keys(ledger)
+        g = ledger.create_goal(goal_id="g1", name="One", owner="a", metadata={"k": "v"}, actor=keys["human_alex"])
         assert g.goal_id == "g1"
-        ledger.create_goal(goal_id="g1", name="One renamed", owner="b")
+        ledger.create_goal(goal_id="g1", name="One renamed", owner="b", actor=keys["human_alex"])
         got = ledger.get_goal("g1")
         assert got is not None and got.name == "One renamed" and got.owner == "b"
-        auto = ledger.create_goal(name="Auto id")
+        auto = ledger.create_goal(name="Auto id", actor=keys["human_alex"])
         assert auto.goal_id.startswith("goal_")
         assert ledger.get_goal("nope") is None
 
@@ -223,47 +226,53 @@ def test_context_manager_closes_connection() -> None:
 
 def test_assign_task_errors_and_trace_sources() -> None:
     with RunLedger(":memory:") as ledger:
+        keys = register_keys(ledger)
         with pytest.raises(NotFoundError):
             ledger.assign_task(
-                goal_id="g", from_principal_id="a", to_principal_id="b",
-                idempotency_key="k", title="t", parent_task_id="missing",
+                goal_id="g", from_principal_id="agent_lead", to_principal_id="agent_mail",
+                idempotency_key="k", title="t", parent_task_id="missing", actor=keys["agent_lead"],
             )
         with pytest.raises(ValueError):
             ledger.assign_task(
-                goal_id="g", from_principal_id="a", to_principal_id="b",
-                idempotency_key="k", title="t", channel="carrier-pigeon",
+                goal_id="g", from_principal_id="agent_lead", to_principal_id="agent_mail",
+                idempotency_key="k", title="t", channel="carrier-pigeon", actor=keys["agent_lead"],
             )
         bad_tp, _, _ = ledger.assign_task(
-            goal_id="g", from_principal_id="a", to_principal_id="b",
-            idempotency_key="bad-tp", title="t", traceparent="not-a-traceparent",
+            goal_id="g", from_principal_id="agent_lead", to_principal_id="agent_mail",
+            idempotency_key="bad-tp", title="t", traceparent="not-a-traceparent", actor=keys["agent_lead"],
         )
         assert len(bad_tp.trace_id) == 32
         zero_tp, _, _ = ledger.assign_task(
-            goal_id="g", from_principal_id="a", to_principal_id="b",
+            goal_id="g", from_principal_id="agent_lead", to_principal_id="agent_mail",
             idempotency_key="zero-tp", title="t", traceparent="00-" + "0" * 32 + "-" + "1" * 16 + "-01",
+            actor=keys["agent_lead"],
         )
         assert zero_tp.trace_id != "0" * 32
 
 
 def test_dedup_is_scoped_by_goal_recipient_and_key_and_records_tracestate() -> None:
     with RunLedger(":memory:") as ledger:
+        keys = register_keys(ledger)
         t1, h1, d1 = ledger.assign_task(
-            goal_id="g1", from_principal_id="a", to_principal_id="b", idempotency_key="k",
-            title="t", tracestate="vendor=1",
+            goal_id="g1", from_principal_id="agent_lead", to_principal_id="agent_mail", idempotency_key="k",
+            title="t", tracestate="vendor=1", actor=keys["agent_lead"],
         )
         assert h1.tracestate == "vendor=1"
         _, _, d_goal = ledger.assign_task(
-            goal_id="g2", from_principal_id="a", to_principal_id="b", idempotency_key="k", title="t"
+            goal_id="g2", from_principal_id="agent_lead", to_principal_id="agent_mail", idempotency_key="k",
+            title="t", actor=keys["agent_lead"],
         )
         _, _, d_key = ledger.assign_task(
-            goal_id="g1", from_principal_id="a", to_principal_id="b", idempotency_key="k2", title="t"
+            goal_id="g1", from_principal_id="agent_lead", to_principal_id="agent_mail", idempotency_key="k2",
+            title="t", actor=keys["agent_lead"],
         )
         t_dup, h_dup, d_same = ledger.assign_task(
-            goal_id="g1", from_principal_id="other", to_principal_id="b", idempotency_key="k", title="t"
+            goal_id="g1", from_principal_id="human_alex", to_principal_id="agent_mail", idempotency_key="k",
+            title="t", actor=keys["human_alex"],
         )
         assert (d1, d_goal, d_key, d_same) == (False, False, False, True)
         assert t_dup.task_id == t1.task_id
-        assert h_dup.from_principal_id == "other"
+        assert h_dup.from_principal_id == "human_alex"
         assert len(ledger.list_handoffs(task_id=t1.task_id)) == 2
         assert len(ledger.list_handoffs()) == 4
 
@@ -273,12 +282,15 @@ def test_dedup_policy_can_treat_completed_as_active() -> None:
 
     policy = Policy(dedup_active_statuses=[TaskStatus.ASSIGNED, TaskStatus.COMPLETED])
     with RunLedger(":memory:", policy=policy) as ledger:
+        keys = register_keys(ledger)
         t1, _, _ = ledger.assign_task(
-            goal_id="g", from_principal_id="a", to_principal_id="b", idempotency_key="k", title="t"
+            goal_id="g", from_principal_id="agent_lead", to_principal_id="agent_mail", idempotency_key="k",
+            title="t", actor=keys["agent_lead"],
         )
-        ledger.update_task_status(t1.task_id, TaskStatus.COMPLETED)
+        ledger.update_task_status(t1.task_id, TaskStatus.COMPLETED, actor=keys["agent_mail"])
         t2, _, dup = ledger.assign_task(
-            goal_id="g", from_principal_id="a", to_principal_id="b", idempotency_key="k", title="t"
+            goal_id="g", from_principal_id="agent_lead", to_principal_id="agent_mail", idempotency_key="k",
+            title="t", actor=keys["agent_lead"],
         )
         assert dup is True and t2.task_id == t1.task_id
 
@@ -291,9 +303,9 @@ def test_update_task_status_records_previous_status_and_errors() -> None:
         ev = [e for e in ledger.list_events(task_id=task_id) if e.event_type == "task.in_progress"][0]
         assert ev.payload["previous_status"] == "assigned" and ev.payload["note"] == "started"
         with pytest.raises(NotFoundError):
-            ledger.update_task_status("missing", "completed")
+            ledger.update_task_status("missing", "completed", actor=keys["agent_mail"])
         with pytest.raises(ValueError):
-            ledger.update_task_status(task_id, "sleeping")
+            ledger.update_task_status(task_id, "sleeping", actor=keys["agent_mail"])
         assert ledger.get_task("missing") is None
 
 

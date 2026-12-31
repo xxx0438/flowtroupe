@@ -31,7 +31,7 @@ def test_a2a_http_server_and_client_traceparent_and_states() -> None:
     with RunLedger(":memory:") as ledger:
         keys = register_keys(ledger)
         ledger.create_goal(goal_id="g_a2a", name="A2A Goal", actor=keys["human_alex"])
-        adapter = A2AHttpAdapter(ledger, default_recipient="agent_mail")
+        adapter = A2AHttpAdapter(ledger, default_recipient="agent_mail", server_signing_key=keys["agent_lead"])
         srv = build_a2a_http_server(adapter, host="127.0.0.1", port=0)
         port = srv.server_address[1]
         adapter.agent_url = f"http://127.0.0.1:{port}"

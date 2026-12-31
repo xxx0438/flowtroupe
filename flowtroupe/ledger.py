@@ -28,6 +28,7 @@ from flowtroupe.errors import (
     ContentHashMismatchError,
     HumanApprovalOnlyError,
     InvalidStateTransitionError,
+    LedgerIntegrityError,
     NotFoundError,
     PrincipalKindImmutableError,
 )
@@ -65,7 +66,7 @@ from flowtroupe.otel import (
 )
 from flowtroupe.permissions import Permission
 from flowtroupe.policy import Policy
-from flowtroupe.storage import SQLiteStorage
+from flowtroupe.storage import SQLiteStorage, sha256_text
 
 
 def _new_id(prefix: str) -> str:
@@ -371,14 +372,12 @@ class RunLedger:
         self,
         *,
         name: str,
+        actor: SigningKey,
         goal_id: Optional[str] = None,
         owner: str = "",
         metadata: Optional[Dict[str, Any]] = None,
-        actor: Optional[SigningKey] = None,
     ) -> Goal:
-        signer: Optional[SigningKey] = None
-        if actor is not None:
-            _, signer = self._authenticate_actor(actor, verb="create a goal")
+        _, signer = self._authenticate_actor(actor, verb="create a goal")
         g = Goal(goal_id=goal_id or _new_id("goal"), name=name, owner=owner, metadata=metadata or {})
         self.storage.conn.execute(
             """
@@ -444,21 +443,20 @@ class RunLedger:
         channel: HandoffChannel | str = HandoffChannel.MCP,
         traceparent: Optional[str] = None,
         tracestate: Optional[str] = None,
-        actor: Optional[SigningKey] = None,
+        actor: SigningKey,
         _verified_principal_id: Optional[str] = None,
     ) -> Tuple[Task, Handoff, bool]:
         """Assign a task with duplicate-assignment dedup on (goal_id, to_principal_id, idempotency_key)."""
-        signer: Optional[SigningKey] = None
-        if actor is not None:
-            principal, signer = self._authenticate_actor(actor, verb="assign a task")
+        principal, signer = self._authenticate_actor(actor, verb="assign a task")
+        if _verified_principal_id is not None:
+            from_principal_id = _verified_principal_id
+        else:
             if from_principal_id and from_principal_id != principal.principal_id:
                 raise AuthorizationError(
                     f"from_principal_id {from_principal_id!r} does not match authenticated principal "
                     f"{principal.principal_id!r}"
                 )
             from_principal_id = principal.principal_id
-        elif _verified_principal_id is not None:
-            from_principal_id = _verified_principal_id
 
         ch = HandoffChannel(channel)
         active_statuses = [s.value for s in self.policy.active_dedup_set()]
@@ -645,11 +643,9 @@ class RunLedger:
         status: TaskStatus | str,
         note: str = "",
         *,
-        actor: Optional[SigningKey] = None,
+        actor: SigningKey,
     ) -> Task:
-        signer: Optional[SigningKey] = None
-        if actor is not None:
-            _, signer = self._authenticate_actor(actor, verb="update task status")
+        _, signer = self._authenticate_actor(actor, verb="update task status")
         task = self.get_task(task_id)
         if task is None:
             raise NotFoundError(f"Task not found: {task_id}")
@@ -761,7 +757,7 @@ class RunLedger:
                 action.goal_id,
                 action.action_type.value,
                 action.target,
-                json.dumps(action.content, sort_keys=True, ensure_ascii=False),
+                (content_json_str := json.dumps(action.content, sort_keys=True, ensure_ascii=False)),
                 action.content_hash,
                 action.status.value,
                 action.created_by,
@@ -782,6 +778,7 @@ class RunLedger:
                 "action_type": action.action_type.value,
                 "target": action.target,
                 "content_hash": action.content_hash,
+                "content_json_sha256": sha256_text(content_json_str),
                 "created_by": action.created_by,
                 "created_by_kind": action.created_by_kind,
                 "action_label": action.action_label,
@@ -847,7 +844,7 @@ class RunLedger:
             WHERE action_id = ?
             """,
             (
-                json.dumps(content, sort_keys=True, ensure_ascii=False),
+                (new_content_json_str := json.dumps(content, sort_keys=True, ensure_ascii=False)),
                 new_hash,
                 new_target,
                 new_status.value,
@@ -865,6 +862,7 @@ class RunLedger:
             payload={
                 "old_content_hash": action.content_hash,
                 "new_content_hash": new_hash,
+                "new_content_json_sha256": sha256_text(new_content_json_str),
                 "old_target": action.target,
                 "new_target": new_target,
                 "approval_invalidated": binding_changed,
@@ -1014,6 +1012,10 @@ class RunLedger:
                 f"Approval content_hash {bound_hash!r} does not match current action hash {action.content_hash!r}"
             )
 
+        if isinstance(expires_in_seconds, bool):
+            raise ValueError("expires_in_seconds must be an integer, not bool")
+        if expires_in_seconds is not None and expires_in_seconds < 1:
+            raise ValueError("expires_in_seconds must be at least 1")
         dec = ApprovalDecision(decision)
         now = utc_now()
         ttl = (
@@ -1116,6 +1118,8 @@ class RunLedger:
             raise ValueError(
                 f"Permissions are granted to agents, but {agent_id!r} is registered as {agent.kind.value!r}"
             )
+        if isinstance(expires_in_seconds, bool):
+            raise ValueError("expires_in_seconds must be an integer, not bool")
         if expires_in_seconds is not None and expires_in_seconds < 1:
             raise ValueError("expires_in_seconds must be at least 1")
 
@@ -1168,6 +1172,7 @@ class RunLedger:
                 "action": perm.action,
                 "target_pattern": perm.target_pattern,
                 "granted_by": perm.granted_by,
+                "granted_at": perm.granted_at.isoformat(),
                 "expires_at": perm.expires_at.isoformat() if perm.expires_at else None,
             },
             signing_key=signer,
@@ -1207,6 +1212,7 @@ class RunLedger:
                 "agent_id": perm.agent_id,
                 "action": perm.action,
                 "revoked_by": human.principal_id,
+                "revoked_at": now.isoformat(),
             },
             signing_key=signer,
         )
@@ -1301,6 +1307,11 @@ class RunLedger:
         }:
             raise InvalidStateTransitionError(
                 f"Cannot execute action {action.action_id} in terminal status {action.status.value!r}"
+            )
+
+        if compute_action_hash(action.action_type, action.target, action.content) != action.content_hash:
+            raise LedgerIntegrityError(
+                f"Action {action.action_id} content_json does not match its signed content_hash"
             )
 
         now = utc_now()
@@ -1460,11 +1471,13 @@ class RunLedger:
         task_id: str,
         choice: str,
         confidence: float,
+        actor: SigningKey,
         source: str = "jev",
         alternatives_summary: Optional[List[str]] = None,
         model_version: str = "",
         raw_ref: Optional[Dict[str, Any]] = None,
     ) -> DecisionRef:
+        _, signer = self._authenticate_actor(actor, verb="attach a decision reference")
         task = self.get_task(task_id)
         if task is None:
             raise NotFoundError(f"Task not found: {task_id}")
@@ -1510,12 +1523,13 @@ class RunLedger:
                 "confidence": dec.confidence,
                 "model_version": dec.model_version,
             },
+            signing_key=signer,
         )
         self.storage.conn.commit()
         return dec
 
     def import_jev_decision(
-        self, *, task_id: str, classification: Dict[str, Any]
+        self, *, task_id: str, classification: Dict[str, Any], actor: SigningKey
     ) -> DecisionRef:
         """Import a Jev ClassificationResult dict and attach it as a DecisionRef."""
         if not isinstance(classification, dict):
@@ -1542,6 +1556,7 @@ class RunLedger:
             alternatives_summary=reasons,
             model_version=model_version,
             raw_ref=classification,
+            actor=actor,
         )
 
     def list_decisions(self, *, task_id: Optional[str] = None) -> List[DecisionRef]:
@@ -1575,9 +1590,10 @@ class RunLedger:
 
     @_serialized_write
     def import_boxrouter_execution(
-        self, *, task_id: str, record: Dict[str, Any]
+        self, *, task_id: str, record: Dict[str, Any], actor: SigningKey
     ) -> ExecutionRecord:
         """Import a BoxRouter TaskRecord, SandboxRecord, or AuditEvent dict and link it to a task."""
+        _, signer = self._authenticate_actor(actor, verb="import a BoxRouter execution")
         task = self.get_task(task_id)
         if task is None:
             raise NotFoundError(f"Task not found: {task_id}")
@@ -1682,6 +1698,7 @@ class RunLedger:
                 "status": ex.status,
                 "exit_code": ex.exit_code,
             },
+            signing_key=signer,
         )
         self.storage.conn.commit()
         return ex
@@ -1727,6 +1744,7 @@ class RunLedger:
         self,
         *,
         outcome_type: str,
+        actor: SigningKey,
         action_id: Optional[str] = None,
         task_id: Optional[str] = None,
         source: str = "human",
@@ -1734,6 +1752,7 @@ class RunLedger:
         consented: bool = False,
         occurred_at: Optional[datetime] = None,
     ) -> Outcome:
+        _, signer = self._authenticate_actor(actor, verb="record an outcome")
         if action_id is None and task_id is None:
             raise ValueError("Either action_id or task_id must be provided")
 
@@ -1799,6 +1818,7 @@ class RunLedger:
                 "labels": out.labels,
             },
             occurred_at=out.occurred_at,
+            signing_key=signer,
         )
         self.storage.conn.commit()
         return out
@@ -1807,6 +1827,7 @@ class RunLedger:
         self,
         *,
         export_payload: Dict[str, Any],
+        actor: SigningKey,
         task_id: Optional[str] = None,
         action_id: Optional[str] = None,
         consented: bool = False,
@@ -1836,6 +1857,7 @@ class RunLedger:
                         "mismatched_fields": rec.get("mismatched_fields", []),
                         "reviewer_name": rec.get("reviewer_name"),
                     },
+                    actor=actor,
                     consented=consented,
                     occurred_at=reviewed_at,
                 )
@@ -2132,14 +2154,17 @@ class RunLedger:
         self,
         *,
         task_id: str,
-        principal_id: str,
         cost_usd: float,
+        actor: SigningKey,
+        principal_id: Optional[str] = None,
         category: CostCategory | str = CostCategory.LLM_TOKENS,
         input_tokens: int = 0,
         output_tokens: int = 0,
         source: str = "agent",
         metadata: Optional[Dict[str, Any]] = None,
     ) -> CostEntry:
+        principal, signer = self._authenticate_actor(actor, verb="record cost")
+        eff_principal_id = principal_id or principal.principal_id
         task = self.get_task(task_id)
         if task is None:
             raise NotFoundError(f"Task not found: {task_id}")
@@ -2147,7 +2172,7 @@ class RunLedger:
             cost_id=_new_id("cost"),
             task_id=task.task_id,
             goal_id=task.goal_id,
-            principal_id=principal_id,
+            principal_id=eff_principal_id,
             category=CostCategory(category),
             input_tokens=int(input_tokens),
             output_tokens=int(output_tokens),
@@ -2191,6 +2216,7 @@ class RunLedger:
                 "cost_usd": entry.cost_usd,
                 "source": entry.source,
             },
+            signing_key=signer,
         )
         self.storage.conn.commit()
         return entry
@@ -2236,9 +2262,11 @@ class RunLedger:
         *,
         goal_id: str,
         max_cost_usd: float,
+        actor: SigningKey,
         warn_ratio: float = 0.8,
         max_tokens: Optional[int] = None,
     ) -> GoalBudget:
+        _, signer = self._authenticate_actor(actor, verb="set goal budget")
         budget = GoalBudget(
             goal_id=goal_id,
             max_cost_usd=float(max_cost_usd),
@@ -2275,6 +2303,7 @@ class RunLedger:
                 "warn_ratio": budget.warn_ratio,
                 "max_tokens": budget.max_tokens,
             },
+            signing_key=signer,
         )
         self.storage.conn.commit()
         return budget

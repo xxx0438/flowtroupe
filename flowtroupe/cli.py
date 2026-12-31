@@ -439,6 +439,8 @@ def cost_rollup(ctx: click.Context, goal_id: Optional[str]) -> None:
 @main.command("set-budget")
 @click.argument("goal_id")
 @click.option("--max-usd", required=True, type=float, help="Maximum USD budget for this goal.")
+@click.option("--actor-id", envvar="FLOWTROUPE_PRINCIPAL_ID", required=True, help="Registered principal setting the budget.")
+@click.option("--key-file", envvar="FLOWTROUPE_KEY_FILE", required=True, help="Principal's Ed25519 PEM private key.")
 @click.option("--warn-ratio", default=0.8, show_default=True, type=float)
 @click.option("--max-tokens", default=None, type=int)
 @click.pass_context
@@ -446,14 +448,18 @@ def set_budget(
     ctx: click.Context,
     goal_id: str,
     max_usd: float,
+    actor_id: str,
+    key_file: str,
     warn_ratio: float,
     max_tokens: Optional[int],
 ) -> None:
     """Configure a cost/token budget for a business goal."""
+    actor_key = SigningKey.from_file(actor_id, key_file)
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
         budget = ledger.set_goal_budget(
             goal_id=goal_id,
             max_cost_usd=max_usd,
+            actor=actor_key,
             warn_ratio=warn_ratio,
             max_tokens=max_tokens,
         )
@@ -500,6 +506,8 @@ def push_otel_cmd(
 @main.command("a2a-serve")
 @click.option("--host", default="127.0.0.1", show_default=True)
 @click.option("--port", default=8787, show_default=True, type=int)
+@click.option("--principal-id", envvar="FLOWTROUPE_PRINCIPAL_ID", required=True, help="Registered server principal used to sign A2A ledger writes.")
+@click.option("--key-file", envvar="FLOWTROUPE_KEY_FILE", required=True, help="Server principal's Ed25519 PEM private key.")
 @click.option("--auth-token", envvar="FLOWTROUPE_A2A_TOKEN", default=None, help="Optional Bearer token for A2A auth.")
 @click.option("--max-body-bytes", default=DEFAULT_MAX_BODY_BYTES, show_default=True, type=int)
 @click.pass_context
@@ -507,15 +515,19 @@ def a2a_serve_cmd(
     ctx: click.Context,
     host: str,
     port: int,
+    principal_id: str,
+    key_file: str,
     auth_token: Optional[str],
     max_body_bytes: int,
 ) -> None:
     """Run the authenticated A2A 1.0 HTTP JSON-RPC server."""
+    server_key = SigningKey.from_file(principal_id, key_file)
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
         adapter = A2AHttpAdapter(
             ledger,
             agent_url=f"http://{host}:{port}",
             auth_token=auth_token,
+            server_signing_key=server_key,
             max_body_bytes=max_body_bytes,
         )
         server = build_a2a_http_server(adapter, host=host, port=port)

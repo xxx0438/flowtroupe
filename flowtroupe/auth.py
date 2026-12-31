@@ -5,6 +5,7 @@
 
 Key handling notes:
 - Private keys are stored in PKCS#8 PEM format with mode 0o600 when saved via SigningKey.save().
+- SigningKey.save() refuses symlinks (checks is_symlink and opens with O_NOFOLLOW).
 - SigningKey.__repr__ and __str__ never expose private key bytes.
 - Public keys are encoded as 'ed25519:<base64>' over the raw 32-byte Ed25519 public key.
 """
@@ -156,19 +157,22 @@ class SigningKey:
         ).decode("ascii")
 
     def save(self, path: str | Path) -> Path:
-        """Write private key in PKCS#8 PEM format with owner-only permissions (0o600)."""
+        """Write private key in PKCS#8 PEM format with mode 0o600, refusing symlinks."""
         p = Path(path)
+        if p.is_symlink():
+            raise ValueError(f"Refusing to write private key to symlink: {p}")
         p.parent.mkdir(parents=True, exist_ok=True)
         pem_bytes = self.to_pem().encode("ascii")
-        fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
         try:
+            fd = os.open(str(p), flags, 0o600)
+        except OSError as exc:
+            raise ValueError(f"Refusing to open key path {p}: {exc}") from exc
+        try:
+            os.fchmod(fd, 0o600)
             os.write(fd, pem_bytes)
         finally:
             os.close(fd)
-        try:
-            os.chmod(p, 0o600)
-        except OSError:
-            pass
         return p
 
     def sign_bytes(self, message: bytes) -> str:

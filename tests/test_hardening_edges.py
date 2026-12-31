@@ -51,33 +51,34 @@ def test_import_coercion_rejects_bad_values() -> None:
 
 
 def test_malformed_boxrouter_and_jev_imports() -> None:
-    ledger, task_id, _ = seeded_ledger()
+    ledger, task_id, keys = seeded_ledger()
     with ledger:
         with pytest.raises(ValueError):
-            ledger.import_boxrouter_execution(task_id=task_id, record=["nope"])
+            ledger.import_boxrouter_execution(task_id=task_id, record=["nope"], actor=keys["agent_mail"])
         with pytest.raises(ValueError):
-            ledger.import_boxrouter_execution(task_id=task_id, record={"route_decision": "x"})
+            ledger.import_boxrouter_execution(task_id=task_id, record={"route_decision": "x"}, actor=keys["agent_mail"])
         with pytest.raises(ValueError):
-            ledger.import_boxrouter_execution(task_id=task_id, record={"metadata": "x"})
+            ledger.import_boxrouter_execution(task_id=task_id, record={"metadata": "x"}, actor=keys["agent_mail"])
         with pytest.raises(NotFoundError):
-            ledger.import_boxrouter_execution(task_id="missing", record={})
+            ledger.import_boxrouter_execution(task_id="missing", record={}, actor=keys["agent_mail"])
         with pytest.raises(ValueError):
-            ledger.import_jev_decision(task_id=task_id, classification="nope")
+            ledger.import_jev_decision(task_id=task_id, classification="nope", actor=keys["agent_mail"])
         with pytest.raises(ValueError):
-            ledger.import_jev_decision(task_id=task_id, classification={"choice": "a", "overall_confidence": 1.5})
+            ledger.import_jev_decision(task_id=task_id, classification={"choice": "a", "overall_confidence": 1.5}, actor=keys["agent_mail"])
         with pytest.raises(ValueError):
             ledger.import_jev_decision(
                 task_id=task_id,
                 classification={"choice": "a", "overall_confidence": 0.2, "reason_codes": "x"},
+                actor=keys["agent_mail"],
             )
         with pytest.raises(NotFoundError):
-            ledger.import_jev_decision(task_id="missing", classification={"choice": "a"})
+            ledger.import_jev_decision(task_id="missing", classification={"choice": "a"}, actor=keys["agent_mail"])
         with pytest.raises(ValueError):
-            ledger.import_jev_labels(export_payload=["nope"])
+            ledger.import_jev_labels(export_payload=["nope"], actor=keys["human_alex"])
         with pytest.raises(ValueError):
-            ledger.import_jev_labels(export_payload={"records": "nope"})
+            ledger.import_jev_labels(export_payload={"records": "nope"}, actor=keys["human_alex"])
         with pytest.raises(ValueError):
-            ledger.import_jev_labels(export_payload={"records": ["nope"]})
+            ledger.import_jev_labels(export_payload={"records": ["nope"]}, actor=keys["human_alex"])
 
 
 def test_action_lifecycle_error_paths() -> None:
@@ -148,10 +149,10 @@ def test_outcome_requires_link_and_matching_task() -> None:
     ledger, task_id, keys = seeded_ledger()
     with ledger:
         with pytest.raises(ValueError):
-            ledger.record_outcome(outcome_type="reply")
+            ledger.record_outcome(outcome_type="reply", actor=keys["human_alex"])
         act = draft(ledger, task_id, keys, created_by="human_alex")
         with pytest.raises(NotFoundError):
-            ledger.record_outcome(outcome_type="reply", action_id="missing")
+            ledger.record_outcome(outcome_type="reply", action_id="missing", actor=keys["human_alex"])
         other, _, _ = ledger.assign_task(
             goal_id="goal_test",
             from_principal_id="agent_lead",
@@ -161,7 +162,7 @@ def test_outcome_requires_link_and_matching_task() -> None:
             actor=keys["agent_lead"],
         )
         with pytest.raises(ValueError):
-            ledger.record_outcome(outcome_type="reply", action_id=act.action_id, task_id=other.task_id)
+            ledger.record_outcome(outcome_type="reply", action_id=act.action_id, task_id=other.task_id, actor=keys["human_alex"])
 
 
 def test_mcp_protocol_errors_and_bad_params() -> None:
@@ -225,7 +226,7 @@ def test_cli_commands(tmp_path) -> None:
     assert runner.invoke(main, ["--db", db, "export-otel"]).exit_code == 0
     assert runner.invoke(main, ["--db", db, "faults"]).exit_code == 0
     assert runner.invoke(main, ["--db", db, "cost-rollup"]).exit_code == 0
-    budget = runner.invoke(main, ["--db", db, "set-budget", "g", "--max-usd", "10"])
+    budget = runner.invoke(main, ["--db", db, "set-budget", "g", "--max-usd", "10", "--actor-id", "human_alex", "--key-file", str(alex_key)])
     assert budget.exit_code == 0, budget.output
     cp_res = runner.invoke(
         main, ["--db", db, "checkpoint", "--actor-id", "human_alex", "--key-file", str(alex_key), "--out", str(cp_file)]
@@ -257,7 +258,10 @@ def test_cli_commands(tmp_path) -> None:
     assert rejected.exit_code == 0, rejected.output
 
 
-def _assign_worker(db: str, key: str) -> str:
+def _assign_worker(db: str, key: str, key_file: str) -> str:
+    from flowtroupe.auth import SigningKey
+
+    actor_key = SigningKey.from_file("agent_lead", key_file)
     with RunLedger(db) as ledger:
         task, _, _ = ledger.assign_task(
             goal_id="goal_conc",
@@ -265,18 +269,21 @@ def _assign_worker(db: str, key: str) -> str:
             to_principal_id="agent_mail",
             idempotency_key=key,
             title="concurrent",
+            actor=actor_key,
         )
         return task.task_id
 
 
 def test_concurrent_duplicate_assignment_across_processes(tmp_path) -> None:
     db = str(tmp_path / "conc.db")
+    lead_key_file = str(tmp_path / "lead.pem")
     with RunLedger(db) as ledger:
         keys = register_keys(ledger)
+        keys["agent_lead"].save(lead_key_file)
         ledger.create_goal(goal_id="goal_conc", name="conc", owner="human_alex", actor=keys["human_alex"])
     ctx = mp.get_context("spawn")
     with ctx.Pool(4) as pool:
-        ids = pool.starmap(_assign_worker, [(db, "same-key")] * 8)
+        ids = pool.starmap(_assign_worker, [(db, "same-key", lead_key_file)] * 8)
     assert len(set(ids)) == 1
     with RunLedger(db) as ledger:
         ok, _, _ = ledger.verify_chain()
@@ -299,6 +306,7 @@ def test_concurrent_thread_writers_keep_chain_valid(tmp_path) -> None:
                 to_principal_id="agent_lead",
                 idempotency_key=f"thr-{i}",
                 title=f"t-{i}",
+                actor=keys["agent_lead"],
             )
 
     with ThreadPoolExecutor(max_workers=6) as pool:

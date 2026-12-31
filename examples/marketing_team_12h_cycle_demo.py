@@ -80,7 +80,7 @@ def run_marketing_cycle_demo() -> Dict[str, Any]:
             actor=k_morgan,
         )
         ledger.set_goal_budget(
-            goal_id=goal.goal_id, max_cost_usd=0.50, warn_ratio=0.80, max_tokens=100_000
+            goal_id=goal.goal_id, max_cost_usd=0.50, warn_ratio=0.80, max_tokens=100_000, actor=k_morgan
         )
 
         # Coordinator kicks off the 12-hour cycle
@@ -119,6 +119,7 @@ def run_marketing_cycle_demo() -> Dict[str, Any]:
                 input_tokens=4200,
                 output_tokens=1100,
                 source="fictional-llm-v1",
+                actor=keys[pid],
             )
 
         # Simulate duplicate assignment bug: coordinator accidentally re-assigns email outreach
@@ -217,6 +218,7 @@ def run_marketing_cycle_demo() -> Dict[str, Any]:
                 "exit_code": 0,
                 "measured_cost_usd": 0.015,
             },
+            actor=keys["agent_seo_audit"],
         )
 
         faults = [f.model_dump(mode="json") for f in ledger.detect_faults(goal_id=goal.goal_id)]

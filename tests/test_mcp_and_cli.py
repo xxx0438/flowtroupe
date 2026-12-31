@@ -36,7 +36,6 @@ def test_mcp_tool_catalog_and_annotations() -> None:
         "ledger_detect_faults",
         "ledger_get_cost_rollup",
         "ledger_list_permissions",
-        "ledger_push_otel",
     }
     for tool in AGENT_TOOLS:
         assert len(tool["description"]) >= 60
