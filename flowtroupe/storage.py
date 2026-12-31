@@ -899,6 +899,7 @@ class SQLiteStorage:
                     "content_hash": payload.get("content_hash"),
                     "tainted": 1 if payload.get("tainted") else 0,
                     "recorded_by": payload.get("recorded_by"),
+                    "metadata_json_sha256": payload.get("metadata_json_sha256"),
                 }
             elif etype == "credential.used":
                 replayed_credentials[eid] = {
@@ -909,6 +910,7 @@ class SQLiteStorage:
                     "credential_ref": payload.get("credential_ref"),
                     "scope": payload.get("scope", ""),
                     "permission_id": payload.get("permission_id"),
+                    "metadata_json_sha256": payload.get("metadata_json_sha256"),
                 }
             elif etype in {"memory.written", "memory.read"}:
                 replayed_memory[eid] = {
@@ -920,6 +922,7 @@ class SQLiteStorage:
                     "content_hash": payload.get("content_hash"),
                     "parent_memory_event_id": payload.get("parent_memory_event_id"),
                     "tainted": 1 if payload.get("tainted") else 0,
+                    "metadata_json_sha256": payload.get("metadata_json_sha256"),
                 }
 
             seq_to_hash[seq] = row["event_hash"]
@@ -1250,11 +1253,12 @@ class SQLiteStorage:
                 "content_hash": r["content_hash"],
                 "tainted": int(r["tainted"]),
                 "recorded_by": r["recorded_by"],
+                "metadata_json_sha256": sha256_text(r["metadata_json"]),
             }
             for r in self.conn.execute(
                 """
                 SELECT input_id, task_id, goal_id, source_type, source_label,
-                       content_hash, tainted, recorded_by
+                       content_hash, tainted, recorded_by, metadata_json
                 FROM input_provenance
                 """
             ).fetchall()
@@ -1272,11 +1276,12 @@ class SQLiteStorage:
                 "credential_ref": r["credential_ref"],
                 "scope": r["scope"] or "",
                 "permission_id": r["permission_id"],
+                "metadata_json_sha256": sha256_text(r["metadata_json"]),
             }
             for r in self.conn.execute(
                 """
                 SELECT use_id, action_id, task_id, goal_id, principal_id,
-                       credential_ref, scope, permission_id
+                       credential_ref, scope, permission_id, metadata_json
                 FROM credential_uses
                 """
             ).fetchall()
@@ -1295,11 +1300,12 @@ class SQLiteStorage:
                 "content_hash": r["content_hash"],
                 "parent_memory_event_id": r["parent_memory_event_id"],
                 "tainted": int(r["tainted"]),
+                "metadata_json_sha256": sha256_text(r["metadata_json"]),
             }
             for r in self.conn.execute(
                 """
                 SELECT memory_event_id, memory_key, operation, task_id, goal_id,
-                       principal_id, content_hash, parent_memory_event_id, tainted
+                       principal_id, content_hash, parent_memory_event_id, tainted, metadata_json
                 FROM memory_events
                 """
             ).fetchall()
