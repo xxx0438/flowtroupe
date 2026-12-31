@@ -600,6 +600,9 @@ def replay_counterfactual(
             if p.get("tainted") or h_taint:
                 srcs = h_taint or list(p.get("taint_source_ids") or [f"handoff:{e.entity_id}"])
                 task_tainted_sources.setdefault(e.entity_id, []).extend(srcs)
+                recv_id = str(p.get("to") or "")
+                if recv_id and principals.get(recv_id, "agent") == PrincipalKind.AGENT.value:
+                    tainted_principals.setdefault(recv_id, []).append(f"handoff:{e.entity_id}")
         elif et == "permission.granted":
             pid = e.entity_id
             ov = overrides.get(pid, {})
@@ -704,6 +707,8 @@ def replay_counterfactual(
                 "content_hash": str(p.get("content_hash", "")),
                 "explicit_source_ids": src_ids,
                 "created_by": e.actor_id,
+                "created_by_kind": principals.get(e.actor_id or "", "agent"),
+                "draft_tainted": bool(p.get("tainted")),
             }
         elif et in {"action.draft_updated", "action.content_updated"}:
             if e.entity_id in actions_meta:
@@ -761,6 +766,9 @@ def replay_counterfactual(
             actual_decision = "allowed" if et == "action.executed" else "blocked"
 
             # HIGH-1: Shared taint engine — identical to live execute_action()
+            drafter_id = meta.get("created_by")
+            drafter_kind = meta.get("created_by_kind") or principals.get(drafter_id or "", "agent")
+            extra_actors = [drafter_id] if (drafter_id and drafter_kind == PrincipalKind.AGENT.value and drafter_id != exec_actor) else []
             cf_tainted, _ = compute_action_taint(
                 task_id=e.task_id or meta.get("task_id"),
                 explicit_source_ids=meta.get("explicit_source_ids") or [],
@@ -769,6 +777,8 @@ def replay_counterfactual(
                 task_tainted_sources=task_tainted_sources,
                 actor_id=exec_actor if exec_kind == PrincipalKind.AGENT.value else None,
                 tainted_principals=tainted_principals,
+                extra_actor_ids=extra_actors,
+                prior_tainted=bool(meta.get("draft_tainted")),
             )
 
             if aid in deny_set:
@@ -850,7 +860,11 @@ def replay_counterfactual(
                     "actor_id": exec_actor,
                     "actor_kind": exec_kind,
                     "action_type": meta.get("action_type"),
-                    "target": _redact_string(str(meta.get("target", ""))),
+                    "target": (
+                        _redact_string(str(meta.get("target", "")))
+                        if include_raw
+                        else _redact_target_host_only(str(meta.get("target", "")))
+                    ),
                     "counterfactual_tainted": cf_tainted,
                     "actual_decision": actual_decision,
                     "counterfactual_decision": cf_decision,

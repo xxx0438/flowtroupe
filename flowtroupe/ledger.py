@@ -68,7 +68,14 @@ from flowtroupe.redaction import (
     validate_credential_ref,
 )
 from flowtroupe.siem import export_ocsf_jsonl, replay_counterfactual, replay_incident_timeline
-from flowtroupe.taint import compute_action_taint, compute_memory_write_taint
+from flowtroupe.taint import (
+    MAX_TAINT_SUMMARY_IDS,
+    TaintEngine,
+    bound_taint_source_ids,
+    compute_action_taint,
+    compute_memory_write_taint,
+    summarize_taint_sources,
+)
 from flowtroupe.otel import (
     export_otlp_json,
     format_traceparent,
@@ -391,9 +398,31 @@ class RunLedger:
             public_key=row["public_key"] or "",
             key_id=row["key_id"] or "",
             metadata=json.loads(row["metadata_json"]),
-            tainted=bool(row["tainted"]) if "tainted" in row.keys() else False,
+            tainted=self._is_principal_tainted_from_events(row["principal_id"]),
             created_at=_parse_dt(row["created_at"]) or utc_now(),
         )
+
+    def _latest_principal_taint_event(self, principal_id: str) -> Optional[Tuple[str, str]]:
+        """O(1) indexed lookup of the latest signed principal taint event (never trusts principals.tainted)."""
+        row = self.storage.conn.execute(
+            """
+            SELECT event_type, payload_json
+            FROM events
+            WHERE entity_type = 'principal'
+              AND entity_id = ?
+              AND event_type IN ('principal.tainted', 'principal.taint_cleared')
+            ORDER BY seq DESC LIMIT 1
+            """,
+            (principal_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return str(row["event_type"]), str(row["payload_json"])
+
+    def _is_principal_tainted_from_events(self, principal_id: str) -> bool:
+        """Derive principal taint purely from signed principal.tainted / principal.taint_cleared events."""
+        latest = self._latest_principal_taint_event(principal_id)
+        return latest is not None and latest[0] == "principal.tainted"
 
     def _mark_principal_tainted(
         self,
@@ -404,12 +433,14 @@ class RunLedger:
         task_id: Optional[str] = None,
         goal_id: Optional[str] = None,
     ) -> None:
-        """Mark an agent principal as tainted (session-level taint until human clears)."""
+        """Mark an agent principal as tainted on clean -> tainted transition only (O(1), prevents O(N^2) DoS)."""
         row = self.storage.conn.execute(
-            "SELECT kind, tainted FROM principals WHERE principal_id = ?",
+            "SELECT kind FROM principals WHERE principal_id = ?",
             (principal_id,),
         ).fetchone()
         if row is None or row["kind"] != PrincipalKind.AGENT.value:
+            return
+        if self._is_principal_tainted_from_events(principal_id):
             return
         self.storage.conn.execute(
             "UPDATE principals SET tainted = 1 WHERE principal_id = ?",
@@ -430,41 +461,18 @@ class RunLedger:
             signing_key=signer,
         )
 
-    def _get_tainted_principals_map(self) -> Dict[str, List[str]]:
-        """Return {principal_id: [source_id, ...]} for all currently tainted principals."""
-        tainted_pids = [
-            r["principal_id"]
-            for r in self.storage.conn.execute(
-                "SELECT principal_id FROM principals WHERE tainted = 1"
-            ).fetchall()
-        ]
-        if not tainted_pids:
-            return {}
-        out: Dict[str, List[str]] = {pid: [] for pid in tainted_pids}
-        placeholders = ",".join("?" for _ in tainted_pids)
-        rows = self.storage.conn.execute(
-            f"""
-            SELECT entity_id, event_type, payload_json
-            FROM events
-            WHERE entity_type = 'principal'
-              AND entity_id IN ({placeholders})
-              AND event_type IN ('principal.tainted', 'principal.taint_cleared')
-            ORDER BY seq ASC
-            """,
-            tainted_pids,
-        ).fetchall()
-        for r in rows:
-            pid = r["entity_id"]
-            if r["event_type"] == "principal.taint_cleared":
-                out[pid] = []
-            else:
-                p = json.loads(r["payload_json"])
+    def _get_tainted_principals_map(
+        self, principal_ids: Optional[List[str]] = None
+    ) -> Dict[str, List[str]]:
+        """Derive {principal_id: [source_id]} purely from signed events via O(1) indexed lookup."""
+        out: Dict[str, List[str]] = {}
+        pids = [p for p in (principal_ids or []) if p]
+        for pid in pids:
+            latest = self._latest_principal_taint_event(pid)
+            if latest is not None and latest[0] == "principal.tainted":
+                p = json.loads(latest[1])
                 sid = str(p.get("source_id") or f"principal:{pid}")
-                if sid not in out[pid]:
-                    out[pid].append(sid)
-        for pid in tainted_pids:
-            if not out[pid]:
-                out[pid] = [f"principal:{pid}"]
+                out[pid] = [sid]
         return out
 
     @_serialized_write
@@ -714,11 +722,17 @@ class RunLedger:
             created_at=now,
         )
         self._insert_handoff(handoff)
-        handoff_taint_sources = self._resolve_taint_sources(
-            [],
+        tw = TaintEngine.for_write(
+            principal,
             task_id=parent_task_id,
             goal_id=task.goal_id,
-            actor_id=from_principal_id if principal.kind == PrincipalKind.AGENT else None,
+            input_ids=(),
+            memory_refs=(),
+            kind="task handoff",
+            get_task=self.get_task,
+            resolve_sources=self._resolve_taint_sources,
+            require_task_for_agent=False,
+            check_assignment=False,
         )
         self.storage.append_event(
             event_id=_new_id("evt"),
@@ -736,11 +750,20 @@ class RunLedger:
                 "title": title,
                 "traceparent": tp,
                 "channel": ch.value,
-                "tainted": bool(handoff_taint_sources),
-                "taint_source_ids": handoff_taint_sources,
+                "tainted": tw.tainted,
+                "taint_source_ids": tw.taint_source_ids,
+                "taint_summary": tw.taint_summary,
             },
             signing_key=signer,
         )
+        if tw.tainted:
+            self._mark_principal_tainted(
+                to_principal_id,
+                source_id=f"handoff:{task.task_id}",
+                signer=signer,
+                task_id=task.task_id,
+                goal_id=task.goal_id,
+            )
         self.storage.conn.commit()
         return task, handoff, False
 
@@ -866,18 +889,23 @@ class RunLedger:
         content_hash binds action_type, target, and content via canonical JSON.
         """
         principal, signer = self._authenticate_actor(actor, verb="register an action")
-        task = self.get_task(task_id)
-        if task is None:
-            raise NotFoundError(f"Task not found: {task_id}")
-
+        tw = TaintEngine.for_write(
+            principal,
+            task_id=task_id,
+            goal_id=None,
+            input_ids=input_ids or (),
+            memory_refs=(),
+            kind="registering an action draft",
+            get_task=self.get_task,
+            resolve_sources=self._resolve_taint_sources,
+            require_task_for_agent=True,
+        )
+        task = tw.task
+        assert task is not None
         atype = ActionType(action_type)
         content_hash = compute_action_hash(atype, target, content)
-        taint_sources = self._resolve_taint_sources(
-            input_ids or [],
-            task_id=task.task_id,
-            goal_id=task.goal_id,
-        )
-        is_tainted = bool(taint_sources)
+        taint_sources = tw.taint_source_ids
+        is_tainted = tw.tainted
         now = utc_now()
         status = (
             ActionStatus.AWAITING_APPROVAL
@@ -994,6 +1022,18 @@ class RunLedger:
                 f"Cannot edit an action in terminal status {action.status.value!r}"
             )
 
+        tw = TaintEngine.for_write(
+            principal,
+            task_id=action.task_id,
+            goal_id=action.goal_id,
+            input_ids=list(action.taint_source_ids),
+            memory_refs=(),
+            kind="updating an action draft",
+            get_task=self.get_task,
+            resolve_sources=self._resolve_taint_sources,
+            require_task_for_agent=True,
+            prior_tainted=action.tainted,
+        )
         new_target = target if target is not None else action.target
         new_hash = compute_action_hash(action.action_type, new_target, content)
         now = utc_now()
@@ -1007,7 +1047,7 @@ class RunLedger:
         self.storage.conn.execute(
             """
             UPDATE actions
-            SET content_json = ?, content_hash = ?, target = ?, status = ?, updated_at = ?
+            SET content_json = ?, content_hash = ?, target = ?, status = ?, tainted = ?, taint_source_ids_json = ?, updated_at = ?
             WHERE action_id = ?
             """,
             (
@@ -1015,6 +1055,8 @@ class RunLedger:
                 new_hash,
                 new_target,
                 new_status.value,
+                1 if tw.tainted else 0,
+                json.dumps(tw.taint_source_ids, ensure_ascii=False),
                 now.isoformat(),
                 action_id,
             ),
@@ -1202,13 +1244,16 @@ class RunLedger:
         )
         expires_at = now + timedelta(seconds=ttl) if ttl is not None else None
 
-        tainted_at_approval = bool(
-            self._resolve_taint_sources(
-                list(action.taint_source_ids),
-                task_id=action.task_id,
-                goal_id=action.goal_id,
-                actor_id=action.created_by,
-            )
+        tainted_at_approval, _, _ = TaintEngine.for_action_eval(
+            task_id=action.task_id,
+            goal_id=action.goal_id,
+            action_tainted=action.tainted,
+            action_taint_source_ids=action.taint_source_ids,
+            drafter_id=action.created_by,
+            drafter_kind=action.created_by_kind,
+            executor_id=None,
+            executor_kind=None,
+            resolve_sources=self._resolve_taint_sources,
         )
         approval = Approval(
             approval_id=_new_id("apr"),
@@ -1518,13 +1563,17 @@ class RunLedger:
         actor_kind = principal.kind.value
         # HIGH-1: Compute taint at execution time from the draft's explicit sources plus
         # all untrusted inputs and tainted memory events currently in task + ancestor scope.
-        effective_taint_sources = self._resolve_taint_sources(
-            list(action.taint_source_ids),
+        effective_tainted, effective_taint_sources, _ = TaintEngine.for_action_eval(
             task_id=action.task_id,
             goal_id=action.goal_id,
-            actor_id=actor_id if principal.kind == PrincipalKind.AGENT else None,
+            action_tainted=action.tainted,
+            action_taint_source_ids=action.taint_source_ids,
+            drafter_id=action.created_by,
+            drafter_kind=action.created_by_kind,
+            executor_id=actor_id,
+            executor_kind=actor_kind,
+            resolve_sources=self._resolve_taint_sources,
         )
-        effective_tainted = bool(effective_taint_sources)
         action = action.model_copy(
             update={"tainted": effective_tainted, "taint_source_ids": effective_taint_sources}
         )
@@ -2352,6 +2401,7 @@ class RunLedger:
         task_id: Optional[str] = None,
         service_name: str = "flowtroupe",
         include_faults: bool = True,
+        include_raw: bool = False,
     ) -> Dict[str, Any]:
         return export_otlp_json(
             self,
@@ -2359,6 +2409,7 @@ class RunLedger:
             task_id=task_id,
             service_name=service_name,
             include_faults=include_faults,
+            include_raw=include_raw,
         )
 
     def push_otel(
@@ -2743,12 +2794,17 @@ class RunLedger:
         task_id: Optional[str] = None,
         goal_id: Optional[str] = None,
         actor_id: Optional[str] = None,
+        extra_actor_ids: Optional[List[str]] = None,
+        prior_tainted: bool = False,
     ) -> List[str]:
-        """Resolve tainted provenance IDs using the shared taint engine (fail closed on unknown IDs)."""
+        """Resolve bounded tainted provenance IDs using the shared taint engine (fail closed on unknown IDs)."""
         tainted_source_ids: set[str] = set()
         for sid in source_ids:
             if not sid:
                 raise NotFoundError("Empty provenance source id")
+            if sid.startswith(("principal:", "handoff:", "draft:")):
+                tainted_source_ids.add(sid)
+                continue
             row_in = self.storage.conn.execute(
                 "SELECT tainted FROM input_provenance WHERE input_id = ?", (sid,)
             ).fetchone()
@@ -2773,25 +2829,31 @@ class RunLedger:
                 task_parent_map[tid] = scope_tasks[idx + 1] if idx + 1 < len(scope_tasks) else None
             placeholders = ",".join("?" for _ in scope_tasks)
             for r in self.storage.conn.execute(
-                f"SELECT task_id, input_id FROM input_provenance WHERE task_id IN ({placeholders}) AND tainted = 1 ORDER BY rowid ASC",
+                f"SELECT task_id, input_id FROM input_provenance WHERE task_id IN ({placeholders}) AND tainted = 1 ORDER BY rowid ASC LIMIT {MAX_TAINT_SUMMARY_IDS}",
                 scope_tasks,
             ).fetchall():
                 task_tainted_sources.setdefault(r["task_id"], []).append(r["input_id"])
             for r in self.storage.conn.execute(
-                f"SELECT task_id, memory_event_id FROM memory_events WHERE task_id IN ({placeholders}) AND tainted = 1 ORDER BY rowid ASC",
+                f"SELECT task_id, memory_event_id FROM memory_events WHERE task_id IN ({placeholders}) AND tainted = 1 ORDER BY rowid ASC LIMIT {MAX_TAINT_SUMMARY_IDS}",
                 scope_tasks,
             ).fetchall():
                 task_tainted_sources.setdefault(r["task_id"], []).append(r["memory_event_id"])
             for r in self.storage.conn.execute(
-                f"SELECT entity_id, payload_json FROM events WHERE event_type = 'task.assigned' AND entity_id IN ({placeholders}) ORDER BY seq ASC",
+                f"SELECT entity_id, payload_json FROM events WHERE event_type = 'task.assigned' AND entity_id IN ({placeholders}) ORDER BY seq ASC LIMIT {MAX_TAINT_SUMMARY_IDS}",
                 scope_tasks,
             ).fetchall():
                 p = json.loads(r["payload_json"])
                 if p.get("tainted"):
-                    srcs = p.get("taint_source_ids") or [f"handoff:{r['entity_id']}"]
+                    srcs = bound_taint_source_ids(p.get("taint_source_ids") or [f"handoff:{r['entity_id']}"])
                     task_tainted_sources.setdefault(r["entity_id"], []).extend(srcs)
 
-        tainted_principals = self._get_tainted_principals_map() if actor_id else None
+        check_pids: List[str] = []
+        if actor_id:
+            check_pids.append(actor_id)
+        for ea in (extra_actor_ids or []):
+            if ea and ea not in check_pids:
+                check_pids.append(ea)
+        tainted_principals = self._get_tainted_principals_map(check_pids) if check_pids else None
         _, ordered = compute_action_taint(
             task_id=task_id,
             explicit_source_ids=source_ids,
@@ -2800,6 +2862,8 @@ class RunLedger:
             task_tainted_sources=task_tainted_sources,
             actor_id=actor_id,
             tainted_principals=tainted_principals,
+            extra_actor_ids=extra_actor_ids or (),
+            prior_tainted=prior_tainted,
         )
         return ordered
 
@@ -2816,9 +2880,14 @@ class RunLedger:
     ) -> InputProvenance:
         """Record input provenance (trusted vs untrusted) for prompt-injection taint tracking."""
         principal, signer = self._authenticate_actor(actor, verb="record input provenance")
-        task = self.get_task(task_id)
-        if task is None:
-            raise NotFoundError(f"Task not found: {task_id}")
+        task = TaintEngine.assert_agent_task_assignment(
+            principal,
+            task_id=task_id,
+            get_task=self.get_task,
+            kind="recording input provenance",
+            require_task_for_agent=True,
+        )
+        assert task is not None
         stype = InputSourceType(source_type)
         if stype == InputSourceType.TRUSTED and principal.kind == PrincipalKind.AGENT:
             raise AuthorizationError(
@@ -3089,23 +3158,14 @@ class RunLedger:
         clean_key = (memory_key or "").strip()
         if not clean_key:
             raise ValueError("memory_key must be a non-empty string")
-        resolved_goal_id = goal_id
-        if principal.kind == PrincipalKind.AGENT and not (task_id and str(task_id).strip()):
-            raise ValueError(
-                "Agent principals must specify task_id when writing shared memory"
-            )
-        if task_id is not None:
-            t = self.get_task(task_id)
-            if t is None:
-                raise NotFoundError(f"Task not found: {task_id}")
-            if principal.kind == PrincipalKind.AGENT and (
-                t.to_principal_id != principal.principal_id
-                and t.from_principal_id != principal.principal_id
-            ):
-                raise AuthorizationError(
-                    f"Agent {principal.principal_id!r} is not assigned to task {task_id!r} and may not write shared memory on its behalf"
-                )
-            resolved_goal_id = resolved_goal_id or t.goal_id
+        tw_task = TaintEngine.assert_agent_task_assignment(
+            principal,
+            task_id=task_id,
+            get_task=self.get_task,
+            kind="writing shared memory",
+            require_task_for_agent=True,
+        )
+        resolved_goal_id = goal_id or (tw_task.goal_id if tw_task is not None else None)
 
         if clear_taint and principal.kind != PrincipalKind.HUMAN:
             raise HumanApprovalOnlyError(
@@ -3424,12 +3484,14 @@ class RunLedger:
                 or rollback_taint_sources
             )
 
-        resolved_goal = goal_id or target_row["goal_id"]
-        if task_id is not None:
-            t = self.get_task(task_id)
-            if t is None:
-                raise NotFoundError(f"Task not found: {task_id}")
-            resolved_goal = t.goal_id
+        rb_task = TaintEngine.assert_agent_task_assignment(
+            principal,
+            task_id=task_id,
+            get_task=self.get_task,
+            kind="rolling back shared memory",
+            require_task_for_agent=True,
+        )
+        resolved_goal = (rb_task.goal_id if rb_task is not None else None) or goal_id or target_row["goal_id"]
 
         meta = dict(metadata or {})
         meta["rolled_back_to_event_id"] = target_memory_event_id
