@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from flowtroupe.auth import verify_raw_signature
+from flowtroupe.models import ActionType, PrincipalKind
+from flowtroupe.permissions import Permission
 from flowtroupe.storage import compute_event_signing_bytes
 
 if TYPE_CHECKING:
@@ -154,6 +156,14 @@ _OCSF_MAPPING: Dict[str, Dict[str, Any]] = {
         "class_name": "API Activity",
         "activity_id": 2,
         "severity_id": 1,
+    },
+    "memory.rolled_back": {
+        "category_uid": 6,
+        "category_name": "Application Activity",
+        "class_uid": 6003,
+        "class_name": "API Activity",
+        "activity_id": 4,
+        "severity_id": 2,
     },
 }
 
@@ -420,7 +430,7 @@ def replay_incident_timeline(
             tainted_count += 1
         if e.event_type == "credential.used":
             credential_use_count += 1
-        if e.event_type in {"memory.written", "memory.read"}:
+        if e.event_type in {"memory.written", "memory.read", "memory.rolled_back"}:
             memory_event_count += 1
 
         is_sig_valid = bool(sig_verified.get(e.seq, False))
@@ -470,4 +480,285 @@ def replay_incident_timeline(
             "memory_events": memory_event_count,
         },
         "timeline": entries,
+    }
+
+
+def replay_counterfactual(
+    ledger: RunLedger,
+    *,
+    goal_id: Optional[str] = None,
+    task_id: Optional[str] = None,
+    actor_id: Optional[str] = None,
+    since: Optional[str | datetime] = None,
+    until: Optional[str | datetime] = None,
+    deny_action_ids: Optional[List[str]] = None,
+    revoke_permission_ids: Optional[List[str]] = None,
+    grant_overrides: Optional[Dict[str, Dict[str, Any]]] = None,
+    mark_inputs_untrusted: Optional[List[str]] = None,
+    mark_memory_tainted: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Read-only counterfactual replay of recorded gate decisions under hypothetical policy/taint changes.
+
+    Never executes any action and never modifies the ledger database.
+    Humans and CI/system principals remain ungated, matching FlowTroupe's live gate rules.
+    """
+    deny_set = set(deny_action_ids or [])
+    revoke_set = set(revoke_permission_ids or [])
+    overrides = dict(grant_overrides or {})
+    force_untrusted_inputs = set(mark_inputs_untrusted or [])
+    force_tainted_memory = set(mark_memory_tainted or [])
+
+    since_dt = _parse_iso_filter(since)
+    until_dt = _parse_iso_filter(until)
+
+    all_events = ledger.list_events()
+    task_parent: Dict[str, Optional[str]] = {}
+    principals: Dict[str, str] = {}
+    perms: Dict[str, Permission] = {}
+    tainted_inputs: set[str] = set()
+    tainted_tasks: set[str] = set()
+    tainted_memory_events: set[str] = set()
+    latest_memory_taint: Dict[str, bool] = {}
+    actions_meta: Dict[str, Dict[str, Any]] = {}
+    valid_approvals: Dict[str, Dict[str, Any]] = {}
+
+    def _task_ancestors(tid: Optional[str]) -> List[str]:
+        chain: List[str] = []
+        seen: set[str] = set()
+        cur = tid
+        while cur and cur not in seen:
+            seen.add(cur)
+            chain.append(cur)
+            cur = task_parent.get(cur)
+        return chain
+
+    evaluations: List[Dict[str, Any]] = []
+
+    for e in all_events:
+        et = e.event_type
+        p = e.payload
+
+        if et == "principal.registered":
+            principals[e.entity_id] = str(p.get("kind", "agent"))
+        elif et == "principal.kind_changed":
+            principals[e.entity_id] = str(p.get("new_kind", principals.get(e.entity_id, "agent")))
+        elif et == "task.assigned":
+            task_parent[e.entity_id] = p.get("parent_task_id")
+        elif et == "permission.granted":
+            pid = e.entity_id
+            ov = overrides.get(pid, {})
+            exp_raw = ov.get("expires_at", p.get("expires_at"))
+            exp_dt = _parse_iso_filter(exp_raw) if exp_raw else None
+            perm = Permission(
+                permission_id=pid,
+                agent_id=str(ov.get("agent_id", p.get("agent_id", ""))),
+                action=str(ov.get("action", p.get("action", ""))),
+                target_pattern=ov.get("target_pattern", p.get("target_pattern")),
+                granted_by=str(p.get("granted_by", e.actor_id or "")),
+                require_untainted=bool(ov.get("require_untainted", p.get("require_untainted", False))),
+                expires_at=exp_dt,
+                revoked_at=None,
+            )
+            if pid in revoke_set:
+                perm.revoked_at = e.occurred_at
+            perms[pid] = perm
+        elif et == "permission.revoked":
+            if e.entity_id in perms:
+                perms[e.entity_id].revoked_at = e.occurred_at
+        elif et == "input.recorded":
+            is_tainted = bool(p.get("tainted")) or (e.entity_id in force_untrusted_inputs)
+            if is_tainted:
+                tainted_inputs.add(e.entity_id)
+                if e.task_id:
+                    tainted_tasks.add(e.task_id)
+        elif et in {"memory.written", "memory.rolled_back"}:
+            mkey = str(p.get("memory_key", ""))
+            parent_tainted = latest_memory_taint.get(mkey, False)
+            actor_kind = principals.get(e.actor_id or "", "agent")
+            if et == "memory.rolled_back":
+                if actor_kind == PrincipalKind.HUMAN.value:
+                    base_tainted = bool(p.get("tainted"))
+                else:
+                    base_tainted = bool(p.get("tainted")) or parent_tainted
+            else:
+                src_ids = p.get("taint_source_ids") or []
+                src_tainted = any(s in tainted_inputs or s in tainted_memory_events for s in src_ids)
+                base_tainted = bool(p.get("tainted")) or src_tainted or (
+                    parent_tainted and actor_kind != PrincipalKind.HUMAN.value
+                )
+            is_tainted = base_tainted or (e.entity_id in force_tainted_memory)
+            latest_memory_taint[mkey] = is_tainted
+            if is_tainted:
+                tainted_memory_events.add(e.entity_id)
+                if e.task_id:
+                    tainted_tasks.add(e.task_id)
+        elif et == "memory.read":
+            parent_id = p.get("parent_memory_event_id")
+            is_tainted = (
+                bool(p.get("tainted"))
+                or (parent_id in tainted_memory_events)
+                or (e.entity_id in force_tainted_memory)
+            )
+            if is_tainted:
+                tainted_memory_events.add(e.entity_id)
+                if e.task_id:
+                    tainted_tasks.add(e.task_id)
+        elif et == "action.draft_registered":
+            src_ids = list(p.get("taint_source_ids") or [])
+            anc = _task_ancestors(e.task_id)
+            cf_tainted = (
+                bool(p.get("tainted"))
+                or any(s in tainted_inputs or s in tainted_memory_events for s in src_ids)
+                or any(t in tainted_tasks for t in anc)
+            )
+            actions_meta[e.entity_id] = {
+                "action_id": e.entity_id,
+                "task_id": e.task_id,
+                "goal_id": e.goal_id,
+                "action_type": str(p.get("action_type", "other")),
+                "action_label": p.get("action_label"),
+                "target": str(p.get("target", "")),
+                "content_hash": str(p.get("content_hash", "")),
+                "tainted": cf_tainted,
+                "created_by": e.actor_id,
+            }
+        elif et == "action.draft_updated":
+            if e.entity_id in actions_meta:
+                if "target" in p:
+                    actions_meta[e.entity_id]["target"] = str(p["target"])
+                if "content_hash" in p:
+                    actions_meta[e.entity_id]["content_hash"] = str(p["content_hash"])
+                if "action_label" in p:
+                    actions_meta[e.entity_id]["action_label"] = p["action_label"]
+        elif et == "approval.granted":
+            aid = str(p.get("action_id", ""))
+            if aid:
+                valid_approvals[aid] = {
+                    "approval_id": e.entity_id,
+                    "content_hash": str(p.get("content_hash", "")),
+                    "expires_at": _parse_iso_filter(p.get("expires_at")) if p.get("expires_at") else None,
+                }
+        elif et in {"action.executed", "action.execution_blocked"}:
+            if goal_id is not None and e.goal_id != goal_id:
+                continue
+            if task_id is not None and e.task_id != task_id:
+                continue
+            if actor_id is not None and e.actor_id != actor_id:
+                continue
+            ev_dt = e.occurred_at if e.occurred_at.tzinfo else e.occurred_at.replace(tzinfo=timezone.utc)
+            if since_dt is not None and ev_dt < since_dt:
+                continue
+            if until_dt is not None and ev_dt > until_dt:
+                continue
+
+            aid = e.entity_id
+            meta = actions_meta.get(aid, {})
+            exec_actor = e.actor_id or meta.get("created_by") or ""
+            exec_kind = principals.get(exec_actor, "agent")
+            actual_decision = "allowed" if et == "action.executed" else "blocked"
+
+            # Re-evaluate taint at execution time (including any untrusted inputs recorded after draft)
+            anc = _task_ancestors(e.task_id or meta.get("task_id"))
+            cf_tainted = bool(meta.get("tainted")) or any(t in tainted_tasks for t in anc)
+
+            if aid in deny_set:
+                cf_decision = "blocked_needs_approval"
+                reason = "denied_by_counterfactual"
+                matched_perm = None
+            elif exec_kind != PrincipalKind.AGENT.value:
+                cf_decision = "allowed"
+                reason = "human_or_ci_not_gated"
+                matched_perm = None
+            else:
+                # Check active human-granted permissions first
+                matched_perm = None
+                blocked_by_taint = False
+                for perm in perms.values():
+                    if perm.agent_id != exec_actor:
+                        continue
+                    if perm.revoked_at is not None:
+                        continue
+                    if perm.expires_at is not None and ev_dt > perm.expires_at:
+                        continue
+                    try:
+                        atype = ActionType(meta.get("action_type", "other"))
+                    except ValueError:
+                        atype = ActionType.OTHER
+                    if perm.matches(
+                        atype.value,
+                        meta.get("action_label"),
+                        meta.get("target", ""),
+                        tainted=False,
+                    ):
+                        if perm.require_untainted and cf_tainted:
+                            blocked_by_taint = True
+                            continue
+                        matched_perm = perm.permission_id
+                        break
+
+                if matched_perm is not None:
+                    cf_decision = "allowed"
+                    reason = "matched_permission"
+                else:
+                    appr = valid_approvals.get(aid)
+                    appr_ok = (
+                        appr is not None
+                        and appr["content_hash"] == meta.get("content_hash", "")
+                        and (appr["expires_at"] is None or ev_dt <= appr["expires_at"])
+                    )
+                    if appr_ok:
+                        cf_decision = "allowed"
+                        reason = "matched_human_approval"
+                    else:
+                        cf_decision = "blocked_needs_approval"
+                        if blocked_by_taint:
+                            reason = "tainted_input_blocked_by_require_untainted"
+                        elif any(pid in revoke_set for pid in perms):
+                            reason = "permission_revoked_in_counterfactual"
+                        else:
+                            reason = "no_matching_permission_or_approval"
+
+            changed = (actual_decision == "allowed" and cf_decision != "allowed") or (
+                actual_decision == "blocked" and cf_decision == "allowed"
+            )
+            evaluations.append(
+                {
+                    "seq": e.seq,
+                    "action_id": aid,
+                    "task_id": e.task_id,
+                    "goal_id": e.goal_id,
+                    "actor_id": exec_actor,
+                    "actor_kind": exec_kind,
+                    "action_type": meta.get("action_type"),
+                    "target": _redact_string(str(meta.get("target", ""))),
+                    "counterfactual_tainted": cf_tainted,
+                    "actual_decision": actual_decision,
+                    "counterfactual_decision": cf_decision,
+                    "changed": changed,
+                    "reason": reason,
+                    "matched_permission_id": matched_perm,
+                }
+            )
+
+    would_block = sum(1 for ev in evaluations if ev["counterfactual_decision"] != "allowed")
+    would_allow = sum(1 for ev in evaluations if ev["counterfactual_decision"] == "allowed")
+    changed_count = sum(1 for ev in evaluations if ev["changed"])
+
+    return {
+        "read_only": True,
+        "hypothetical_changes": {
+            "deny_action_ids": sorted(deny_set),
+            "revoke_permission_ids": sorted(revoke_set),
+            "grant_overrides": overrides,
+            "mark_inputs_untrusted": sorted(force_untrusted_inputs),
+            "mark_memory_tainted": sorted(force_tainted_memory),
+        },
+        "summary": {
+            "actions_evaluated": len(evaluations),
+            "would_have_been_blocked": would_block,
+            "would_have_been_allowed": would_allow,
+            "changed_count": changed_count,
+            "unchanged": len(evaluations) - changed_count,
+        },
+        "evaluations": evaluations,
     }

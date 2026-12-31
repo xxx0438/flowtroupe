@@ -671,3 +671,72 @@ def timeline_cmd(
             anchor_checkpoint=anchor,
         )
     click.echo(json.dumps(report, indent=2))
+
+
+@main.command("memory-rollback")
+@click.argument("memory_key")
+@click.argument("target_memory_event_id")
+@click.option("--actor-id", envvar="FLOWTROUPE_PRINCIPAL_ID", required=True, help="Authenticated principal ID.")
+@click.option("--key-file", envvar="FLOWTROUPE_KEY_FILE", required=True, help="Actor's Ed25519 PEM key.")
+@click.option("--task-id", default=None)
+@click.option("--goal-id", default=None)
+@click.option("--reason", default="", help="Optional audit reason for rollback.")
+@click.pass_context
+def memory_rollback_cmd(
+    ctx: click.Context,
+    memory_key: str,
+    target_memory_event_id: str,
+    actor_id: str,
+    key_file: str,
+    task_id: Optional[str],
+    goal_id: Optional[str],
+    reason: str,
+) -> None:
+    """Roll a shared-memory key back to a prior write (signed, lineage-preserving)."""
+    key = _load_signing_key(actor_id, key_file)
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+            ev = ledger.rollback_memory(
+                memory_key=memory_key,
+                target_memory_event_id=target_memory_event_id,
+                actor=key,
+                task_id=task_id,
+                goal_id=goal_id,
+                reason=reason,
+            )
+    except (LedgerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(ev.model_dump(mode="json"), indent=2))
+
+
+@main.command("counterfactual")
+@click.option("--goal-id", default=None)
+@click.option("--task-id", default=None)
+@click.option("--actor-id", default=None)
+@click.option("--deny-action", "deny_actions", multiple=True, help="Action ID to hypothetically deny (repeatable).")
+@click.option("--revoke-permission", "revoke_permissions", multiple=True, help="Permission ID to hypothetically revoke (repeatable).")
+@click.option("--mark-untrusted", "mark_untrusted", multiple=True, help="Input ID to hypothetically mark untrusted (repeatable).")
+@click.option("--mark-memory-tainted", "mark_memory_tainted", multiple=True, help="Memory event ID to hypothetically mark tainted (repeatable).")
+@click.pass_context
+def counterfactual_cmd(
+    ctx: click.Context,
+    goal_id: Optional[str],
+    task_id: Optional[str],
+    actor_id: Optional[str],
+    deny_actions: tuple[str, ...],
+    revoke_permissions: tuple[str, ...],
+    mark_untrusted: tuple[str, ...],
+    mark_memory_tainted: tuple[str, ...],
+) -> None:
+    """Read-only counterfactual replay of recorded gate decisions under hypothetical changes."""
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        report = ledger.replay_counterfactual(
+            goal_id=goal_id,
+            task_id=task_id,
+            actor_id=actor_id,
+            deny_action_ids=list(deny_actions) or None,
+            revoke_permission_ids=list(revoke_permissions) or None,
+            mark_inputs_untrusted=list(mark_untrusted) or None,
+            mark_memory_tainted=list(mark_memory_tainted) or None,
+        )
+    click.echo(json.dumps(report, indent=2))

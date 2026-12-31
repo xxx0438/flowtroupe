@@ -26,7 +26,7 @@ from flowtroupe.ledger import RunLedger
 from flowtroupe.models import GateMode, PrincipalKind
 from flowtroupe.policy import Policy
 
-__version__ = "0.3.1"
+__version__ = "0.4.0"
 SERVER_NAME = "flowtroupe"
 ADMIN_SERVER_NAME = "flowtroupe-admin"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -556,6 +556,63 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
             "openWorldHint": False,
         },
     },
+    {
+        "name": "ledger_rollback_memory",
+        "title": "Roll Back Shared-Memory Key",
+        "description": (
+            "Roll a shared-memory key back to a prior write, recording a signed lineage-preserving "
+            "rollback event. Agents may roll back only their own prior writes within an active human-granted "
+            "permission (other:memory_rollback); taint stays sticky for non-human principals."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "memory_key": {"type": "string"},
+                "target_memory_event_id": {"type": "string"},
+                "task_id": {"type": "string"},
+                "goal_id": {"type": "string"},
+                "reason": {"type": "string"},
+                "metadata": {"type": "object"},
+            },
+            "required": ["memory_key", "target_memory_event_id"],
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "ledger_counterfactual_replay",
+        "title": "Counterfactual Gate Replay (Read-Only)",
+        "description": (
+            "Re-evaluate recorded gate decisions read-only under hypothetical changes (denying actions, "
+            "revoking or overriding permissions, marking inputs untrusted or memory tainted) and report "
+            "which actions would have been blocked or required human approval. Never executes anything."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "goal_id": {"type": "string"},
+                "task_id": {"type": "string"},
+                "actor_id": {"type": "string"},
+                "since": {"type": "string"},
+                "until": {"type": "string"},
+                "deny_action_ids": {"type": "array", "items": {"type": "string"}},
+                "revoke_permission_ids": {"type": "array", "items": {"type": "string"}},
+                "grant_overrides": {"type": "object"},
+                "mark_inputs_untrusted": {"type": "array", "items": {"type": "string"}},
+                "mark_memory_tainted": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
 ]
 
 # Keep TOOLS alias pointing to AGENT_TOOLS for callers inspecting default MCP tools.
@@ -733,6 +790,32 @@ ADMIN_TOOLS: List[Dict[str, Any]] = [
             "human administrator's Ed25519 key for export and external anchoring."
         ),
         "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "admin_rollback_memory",
+        "title": "Roll Back Shared-Memory Key (Human Admin)",
+        "description": (
+            "Human administrator rollback of any shared-memory key to a prior write, preserving signed "
+            "lineage and restoring the target write's taint status."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "memory_key": {"type": "string"},
+                "target_memory_event_id": {"type": "string"},
+                "task_id": {"type": "string"},
+                "goal_id": {"type": "string"},
+                "reason": {"type": "string"},
+                "metadata": {"type": "object"},
+            },
+            "required": ["memory_key", "target_memory_event_id"],
+        },
         "annotations": {
             "readOnlyHint": False,
             "destructiveHint": False,
@@ -1147,6 +1230,32 @@ class LedgerMCPServer(_BaseMCPServer):
                 verify=bool(args.get("verify", True)),
             )
 
+        if tool_name == "ledger_rollback_memory":
+            ev = self.ledger.rollback_memory(
+                memory_key=args["memory_key"],
+                target_memory_event_id=args["target_memory_event_id"],
+                actor=self.actor_key,
+                task_id=args.get("task_id"),
+                goal_id=args.get("goal_id"),
+                reason=args.get("reason", ""),
+                metadata=args.get("metadata"),
+            )
+            return {"memory_event": ev.model_dump(mode="json")}
+
+        if tool_name == "ledger_counterfactual_replay":
+            return self.ledger.replay_counterfactual(
+                goal_id=args.get("goal_id"),
+                task_id=args.get("task_id"),
+                actor_id=args.get("actor_id"),
+                since=args.get("since"),
+                until=args.get("until"),
+                deny_action_ids=args.get("deny_action_ids"),
+                revoke_permission_ids=args.get("revoke_permission_ids"),
+                grant_overrides=args.get("grant_overrides"),
+                mark_inputs_untrusted=args.get("mark_inputs_untrusted"),
+                mark_memory_tainted=args.get("mark_memory_tainted"),
+            )
+
         if tool_name == "ledger_push_otel":
             if not self.otlp_endpoint:
                 raise ValueError(
@@ -1167,7 +1276,7 @@ class LedgerMCPServer(_BaseMCPServer):
 
 
 class AdminMCPServer(_BaseMCPServer):
-    """Human/Admin-only JSON-RPC 2.0 MCP server (9 tools).
+    """Human/Admin-only JSON-RPC 2.0 MCP server (10 tools).
 
     Refuses to initialize unless actor_key belongs to a registered HUMAN principal.
     """
@@ -1256,6 +1365,18 @@ class AdminMCPServer(_BaseMCPServer):
         if tool_name == "admin_create_checkpoint":
             cp = self.ledger.create_checkpoint(actor=self.actor_key)
             return {"checkpoint": cp.model_dump(mode="json")}
+
+        if tool_name == "admin_rollback_memory":
+            ev = self.ledger.rollback_memory(
+                memory_key=args["memory_key"],
+                target_memory_event_id=args["target_memory_event_id"],
+                actor=self.actor_key,
+                task_id=args.get("task_id"),
+                goal_id=args.get("goal_id"),
+                reason=args.get("reason", ""),
+                metadata=args.get("metadata"),
+            )
+            return {"memory_event": ev.model_dump(mode="json")}
 
         if tool_name == "admin_verify_ledger":
             raw_cp = args.get("anchor_checkpoint")

@@ -145,7 +145,7 @@ def target_matches(pattern: Optional[str], target: str) -> bool:
             return False
         return fnmatch.fnmatchcase(t, p)
 
-    if "@" not in p and "://" not in p and "/" not in p:
+    if "." in p and "@" not in p and "://" not in p and "/" not in p:
         host = _extract_host_or_domain(t)
         return host == p if host is not None else False
 

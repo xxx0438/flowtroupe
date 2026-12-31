@@ -18,9 +18,9 @@ from tests.helpers import register_keys
 
 
 def test_mcp_tool_catalog_and_annotations() -> None:
-    assert len(AGENT_TOOLS) == 21
-    assert len(TOOLS) == 21
-    assert len(ADMIN_TOOLS) == 9
+    assert len(AGENT_TOOLS) == 23
+    assert len(TOOLS) == 23
+    assert len(ADMIN_TOOLS) == 10
 
     agent_names = {t["name"] for t in AGENT_TOOLS}
     # Human-only tools MUST NOT be on the agent MCP server
@@ -38,6 +38,7 @@ def test_mcp_tool_catalog_and_annotations() -> None:
         "ledger_list_permissions",
         "ledger_export_siem",
         "ledger_replay_timeline",
+        "ledger_counterfactual_replay",
     }
     for tool in AGENT_TOOLS:
         assert len(tool["description"]) >= 60
@@ -216,8 +217,8 @@ def test_cli_demo_and_verify(tmp_path) -> None:
     assert demo_res.exit_code == 0
     payload = json.loads(demo_res.output)
     assert payload["summary"]["chain_verified"] is True
-    assert payload["agent_mcp_tools_count"] == 21
-    assert payload["admin_mcp_tools_count"] == 9
+    assert payload["agent_mcp_tools_count"] == 23
+    assert payload["admin_mcp_tools_count"] == 10
     assert payload["otel_spans_exported"] >= 4
 
     db_file = str(tmp_path / "cli_test.db")
