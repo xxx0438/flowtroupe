@@ -601,6 +601,7 @@ def test_readme_commands_and_hmac_docs_match() -> None:
     assert "report-serve" in zh
     changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## [0.8.0]" in changelog
+    assert "## [0.9.0]" in changelog
     runner = CliRunner()
     help_out = runner.invoke(cli_main, ["--help"])
     assert help_out.exit_code == 0

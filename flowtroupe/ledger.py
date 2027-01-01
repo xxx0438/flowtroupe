@@ -1623,18 +1623,27 @@ class RunLedger:
     def _find_policy_auto_approve(self, action: Action) -> Optional[Dict[str, Any]]:
         """Return the latest signed policy auto-approve for this action hash, if any."""
         latest: Optional[Dict[str, Any]] = None
-        for ev in self.list_events():
-            if ev.event_type != "policy.auto_approved":
+        rows = self.storage.conn.execute(
+            """
+            SELECT event_id, actor_id, payload_json
+            FROM events
+            WHERE event_type = 'policy.auto_approved' AND entity_id = ?
+            ORDER BY seq ASC
+            """,
+            (action.action_id,),
+        ).fetchall()
+        for row in rows:
+            try:
+                payload = json.loads(row["payload_json"] or "{}")
+            except (TypeError, ValueError):
                 continue
-            if ev.entity_id != action.action_id:
-                continue
-            if ev.payload.get("content_hash") != action.content_hash:
+            if payload.get("content_hash") != action.content_hash:
                 continue
             latest = {
-                "event_id": ev.event_id,
-                "actor_id": ev.actor_id,
-                "content_hash": ev.payload.get("content_hash"),
-                "tool_key": ev.payload.get("tool_key"),
+                "event_id": row["event_id"],
+                "actor_id": row["actor_id"],
+                "content_hash": payload.get("content_hash"),
+                "tool_key": payload.get("tool_key"),
             }
         return latest
 

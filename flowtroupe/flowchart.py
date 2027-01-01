@@ -445,12 +445,13 @@ def build_flow_model(
     all_principal_ids = list(ctx.principals.keys())
     run_metrics = build_run_metrics(ledger, goal_id=goal_id, lang=lang)
 
-    tl = build_timeline_payload(ledger, goal_id=goal_id, include_raw=include_raw).get("timeline", [])
-    flags = {item.get("event_id"): item for item in tl}
-    if goal_id is not None:
-        for item in build_timeline_payload(ledger, goal_id=None, include_raw=include_raw).get("timeline", []):
-            if item.get("event_type") == "principal.registered" and item.get("event_id") not in flags:
-                flags[item.get("event_id")] = item
+    # One timeline replay is enough: goal filtering happens below, and setup
+    # principal.registered rows are kept even when they have no goal_id.
+    tl = build_timeline_payload(ledger, goal_id=None, include_raw=include_raw).get("timeline", [])
+    flags = {}
+    for item in tl:
+        if goal_id is None or item.get("goal_id") == goal_id or item.get("event_type") == "principal.registered":
+            flags[item.get("event_id")] = item
 
     events = []
     for e in ledger.list_events():

@@ -249,11 +249,24 @@ class FileHandoffWatcher:
         self._seen[key] = content_hash
         return result
 
-    def watch(self, *, once: bool = False, max_cycles: Optional[int] = None) -> None:
+    def watch(
+        self,
+        *,
+        once: bool = False,
+        max_cycles: Optional[int] = None,
+        stop_event: Optional[Any] = None,
+    ) -> None:
         cycles = 0
         while True:
+            if stop_event is not None and stop_event.is_set():
+                return
             self.scan_once()
             cycles += 1
             if once or (max_cycles is not None and cycles >= max_cycles):
                 return
-            time.sleep(self.config.poll_seconds)
+            wait_s = self.config.poll_seconds
+            if stop_event is not None:
+                if stop_event.wait(wait_s):
+                    return
+            else:
+                time.sleep(wait_s)

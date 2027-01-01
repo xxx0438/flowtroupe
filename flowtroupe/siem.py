@@ -14,7 +14,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from flowtroupe.auth import verify_raw_signature
 from flowtroupe.models import ActionType, PrincipalKind
 from flowtroupe.permissions import Permission
-from flowtroupe.storage import compute_event_signing_bytes
+from flowtroupe.storage import compute_event_hash, compute_event_signing_bytes
 
 if TYPE_CHECKING:
     from flowtroupe.auth import Checkpoint
@@ -297,7 +297,7 @@ def _verify_event_signatures(ledger: RunLedger) -> Dict[int, bool]:
                 continue
             pub_key = pinfo["public_key"]
 
-        sig_bytes = compute_event_signing_bytes(
+        recomputed = compute_event_hash(
             event_id=row["event_id"],
             entity_type=row["entity_type"],
             entity_id=row["entity_id"],
@@ -310,8 +310,33 @@ def _verify_event_signatures(ledger: RunLedger) -> Dict[int, bool]:
             prev_hash=row["prev_hash"],
             actor_id=actor_id,
             key_id=key_id,
+            signature=sig,
         )
-        ok = verify_raw_signature(pub_key, sig_bytes, sig)
+        stored_hash = str(row["event_hash"] or "")
+        cache = getattr(ledger.storage, "_sig_ok_cache", None)
+        if recomputed == stored_hash and cache is not None and cache.get(seq) == (stored_hash, pub_key):
+            ok = True
+        else:
+            sig_bytes = compute_event_signing_bytes(
+                event_id=row["event_id"],
+                entity_type=row["entity_type"],
+                entity_id=row["entity_id"],
+                event_type=row["event_type"],
+                task_id=row["task_id"],
+                goal_id=row["goal_id"],
+                payload_json=row["payload_json"],
+                occurred_at=row["occurred_at"],
+                recorded_at=row["recorded_at"],
+                prev_hash=row["prev_hash"],
+                actor_id=actor_id,
+                key_id=key_id,
+            )
+            ok = bool(recomputed == stored_hash and verify_raw_signature(pub_key, sig_bytes, sig))
+            if ok:
+                if cache is None:
+                    cache = {}
+                    ledger.storage._sig_ok_cache = cache
+                cache[seq] = (stored_hash, pub_key)
         verified_by_seq[seq] = ok
         if ok and etype == "principal.registered":
             if str(payload.get("kind", "")) == "human":

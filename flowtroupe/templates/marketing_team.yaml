@@ -1,0 +1,49 @@
+# Fictional marketing-team onboarding template. All names and mailboxes are fictional.
+team_name: Northwind Kiln Co. marketing (fictional)
+console_port: 8765
+handoff_dir: ./handoffs
+notifier: stdout
+outbound_approval:
+  - email
+  - x
+  - publish
+humans:
+  - id: human_riley
+    display_name: Riley Okonkwo (fictional approver)
+    email: riley@northwind-kiln.example
+    role: admin
+  - id: human_samira
+    display_name: Samira Holt (fictional backup approver)
+    email: samira@northwind-kiln.example
+    role: approver
+agents:
+  - id: agent_director
+    display_name: Cycle Director (fictional)
+    capabilities: [draft, research]
+  - id: agent_prospecting
+    display_name: Prospecting assistant (fictional)
+    capabilities: [draft, research]
+  - id: agent_cold_email
+    display_name: Cold email assistant (fictional)
+    capabilities: [draft, research]
+  - id: agent_x_company
+    display_name: Company X assistant (fictional)
+    capabilities: [draft]
+  - id: agent_x_personal
+    display_name: Personal X assistant (fictional)
+    capabilities: [draft]
+  - id: agent_linkedin
+    display_name: LinkedIn assistant (fictional)
+    capabilities: [draft]
+  - id: agent_youtube
+    display_name: YouTube assistant (fictional)
+    capabilities: [draft]
+  - id: agent_cn_platforms
+    display_name: Chinese platforms assistant (fictional)
+    capabilities: [draft]
+  - id: agent_copy
+    display_name: Creative copy assistant (fictional)
+    capabilities: [draft]
+  - id: agent_analytics
+    display_name: Analytics assistant (fictional)
+    capabilities: [research]

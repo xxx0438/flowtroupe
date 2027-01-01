@@ -1,0 +1,20 @@
+# Fictional research-desk onboarding template. All names are fictional.
+team_name: Fictional research desk
+console_port: 8765
+handoff_dir: ./handoffs
+notifier: stdout
+outbound_approval:
+  - publish
+  - email
+humans:
+  - id: human_editor
+    display_name: Morgan Patel (fictional managing editor)
+    email: morgan.patel@research.example
+    role: admin
+agents:
+  - id: agent_researcher
+    display_name: ResearcherBot (fictional)
+    capabilities: [research, draft]
+  - id: agent_writer
+    display_name: WriterBot (fictional)
+    capabilities: [draft]

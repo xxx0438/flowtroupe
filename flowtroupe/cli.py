@@ -24,6 +24,35 @@ from flowtroupe.models import ApprovalDecision, GateMode
 from flowtroupe.policy import Policy
 
 
+def _parse_human_flag(raw: str) -> dict:
+    parts = [part.strip() for part in str(raw).split(":")]
+    if len(parts) < 2 or not parts[0]:
+        raise click.ClickException("Each --human must be id:display_name[:email[:role]]")
+    return {
+        "id": parts[0],
+        "display_name": parts[1],
+        "email": parts[2] if len(parts) > 2 else "",
+        "role": parts[3] if len(parts) > 3 and parts[3] else "approver",
+    }
+
+
+def _parse_agent_flag(raw: str) -> dict:
+    parts = [part.strip() for part in str(raw).split(":")]
+    if len(parts) < 2 or not parts[0]:
+        raise click.ClickException("Each --agent must be id:display_name[:cap1,cap2]")
+    caps = [c.strip() for c in (parts[2] if len(parts) > 2 else "draft,research").split(",") if c.strip()]
+    return {"id": parts[0], "display_name": parts[1], "capabilities": caps}
+
+
+def merge_template_and_overrides_from(data: dict, overrides: dict) -> dict:
+    merged = dict(data)
+    for key, value in overrides.items():
+        if value is None or value == "" or value == []:
+            continue
+        merged[key] = value
+    return merged
+
+
 def _parse_otlp_headers(raw: Optional[str]) -> Optional[dict]:
     if not raw or not raw.strip():
         return None
@@ -101,12 +130,204 @@ def main(
 
 
 @main.command()
+@click.option("--db-only", is_flag=True, default=False, help="Legacy: only create the SQLite ledger at --db.")
+@click.option("--project-dir", default=".", show_default=True, help="Directory to initialize.")
+@click.option("--template", type=click.Choice(["marketing-team", "support", "research", "blank"]), default=None)
+@click.option("--answers", "answers_path", default=None, type=click.Path(exists=True, dir_okay=False), help="YAML answers for non-interactive init.")
+@click.option("--non-interactive", is_flag=True, default=False, help="Do not prompt; use flags, --answers, or template defaults.")
+@click.option("--team-name", default=None)
+@click.option("--notifier", type=click.Choice(["stdout", "smtp", "webhook"]), default=None)
+@click.option("--handoff-dir", default=None)
+@click.option("--console-port", default=None, type=int)
+@click.option("--smtp-host", default=None)
+@click.option("--smtp-from", default=None)
+@click.option("--smtp-username", default=None)
+@click.option("--smtp-password-env", default=None, help="Env var NAME for the SMTP password, never the value.")
+@click.option("--webhook-url", default=None)
+@click.option("--webhook-secret-env", default=None, help="Env var NAME for the webhook HMAC secret, never the value.")
+@click.option("--admin-username", default=None)
+@click.option("--admin-password-env", default=None, help="Read the console admin password from this env var.")
+@click.option("--generate-admin-password", is_flag=True, default=False, help="Generate the admin password and print it once.")
+@click.option("--human", "humans", multiple=True, help="Non-interactive human as id:display_name:email:role (repeatable).")
+@click.option("--agent", "agents", multiple=True, help="Non-interactive agent as id:display_name:cap1,cap2 (repeatable).")
+@click.option("--outbound", default=None, help="Comma-separated outbound actions that need approval (email,x,publish,custom).")
+@click.option("--db-path", "init_db_path", default=None, help="Ledger path relative to the project dir (default ./flowtroupe.db).")
+@click.option("--force", is_flag=True, default=False, help="Overwrite existing project files after writing backups.")
 @click.pass_context
-def init(ctx: click.Context) -> None:
-    """Initialize a new FlowTroupe SQLite database."""
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")):
-        pass
-    click.echo(f"Initialized FlowTroupe ledger at {ctx.obj['db']}")
+def init(
+    ctx: click.Context,
+    db_only: bool,
+    project_dir: str,
+    template: Optional[str],
+    answers_path: Optional[str],
+    non_interactive: bool,
+    team_name: Optional[str],
+    notifier: Optional[str],
+    handoff_dir: Optional[str],
+    console_port: Optional[int],
+    smtp_host: Optional[str],
+    smtp_from: Optional[str],
+    smtp_username: Optional[str],
+    smtp_password_env: Optional[str],
+    webhook_url: Optional[str],
+    webhook_secret_env: Optional[str],
+    admin_username: Optional[str],
+    admin_password_env: Optional[str],
+    generate_admin_password: bool,
+    humans: tuple,
+    agents: tuple,
+    outbound: Optional[str],
+    init_db_path: Optional[str],
+    force: bool,
+) -> None:
+    """Initialize a team project (wizard) or, with --db-only, create an empty ledger."""
+    if db_only:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")):
+            pass
+        click.echo(f"Initialized FlowTroupe ledger at {ctx.obj['db']}")
+        return
+
+    from flowtroupe.onboarding import (
+        InitError,
+        answers_from_mapping,
+        collect_interactive_answers,
+        format_next_steps,
+        load_answers_file,
+        merge_template_and_overrides,
+        run_init,
+    )
+
+    interactive = (not non_interactive) and sys.stdin.isatty() and not answers_path
+    try:
+        flag_overrides = {
+            "team_name": team_name,
+            "notifier": notifier,
+            "handoff_dir": handoff_dir,
+            "console_port": console_port,
+            "smtp_host": smtp_host,
+            "smtp_from": smtp_from,
+            "smtp_username": smtp_username,
+            "smtp_password_env": smtp_password_env,
+            "webhook_url": webhook_url,
+            "webhook_secret_env": webhook_secret_env,
+            "admin_username": admin_username,
+            "db_path": init_db_path,
+        }
+        if humans:
+            flag_overrides["humans"] = [_parse_human_flag(item) for item in humans]
+        if agents:
+            flag_overrides["agents"] = [_parse_agent_flag(item) for item in agents]
+        if outbound:
+            flag_overrides["outbound_approval"] = [part.strip() for part in outbound.split(",") if part.strip()]
+        if project_dir and project_dir != ".":
+            flag_overrides["project_dir"] = project_dir
+
+        if answers_path:
+            data = load_answers_file(answers_path)
+            if template:
+                data = merge_template_and_overrides(template, data)
+            data = merge_template_and_overrides_from(data, flag_overrides)
+            data.setdefault("project_dir", project_dir)
+            answers = answers_from_mapping(data)
+        elif interactive:
+            chosen = template or click.prompt(
+                "Template (marketing-team/support/research/blank)",
+                default="blank",
+                type=click.Choice(["marketing-team", "support", "research", "blank"]),
+            )
+            answers = collect_interactive_answers(
+                template=chosen,
+                project_dir=project_dir,
+                prompt_fn=lambda label, default: click.prompt(label, default=default if default is not None else "", show_default=default is not None),
+                stdout=sys.stdout,
+            )
+        else:
+            if not non_interactive and not template and not humans:
+                raise click.ClickException(
+                    "flowtroupe init needs a TTY, or pass --non-interactive / --answers / --template / --human."
+                )
+            data = merge_template_and_overrides(template or "blank", flag_overrides)
+            data.setdefault("project_dir", project_dir)
+            answers = answers_from_mapping(data)
+        password = None
+        if admin_password_env:
+            password = os.environ.get(admin_password_env)
+            if not password:
+                raise click.ClickException(f"Environment variable {admin_password_env!r} is not set or empty.")
+        elif interactive and not generate_admin_password:
+            if click.confirm("Generate the console admin password?", default=True):
+                password = None
+            else:
+                password = click.prompt("Console admin password", hide_input=True, confirmation_prompt=True)
+        result = run_init(answers, force=force, admin_password=password, show_password=True)
+    except InitError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(format_next_steps(result))
+
+
+@main.command("up")
+@click.option("--project-dir", default=".", show_default=True)
+@click.option("--only", default=None, help="Comma-separated components: console,notifier,handoffs,report")
+@click.option("--skip", default=None, help="Comma-separated components to skip.")
+@click.pass_context
+def up_cmd(ctx: click.Context, project_dir: str, only: Optional[str], skip: Optional[str]) -> None:
+    """Start console, notifier, handoff watcher, and report server in one supervised process."""
+    from flowtroupe.runtime import ProjectRuntimeError, resolve_project, run_up
+
+    try:
+        paths = resolve_project(
+            project_dir=project_dir,
+            db=ctx.obj.get("db"),
+            policy=ctx.obj.get("policy_path"),
+            config=ctx.obj.get("config_path"),
+        )
+        run_up(paths, only=only, skip=skip)
+    except ProjectRuntimeError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@main.command("status")
+@click.option("--project-dir", default=".", show_default=True)
+@click.pass_context
+def status_cmd(ctx: click.Context, project_dir: str) -> None:
+    """Show a short health summary for an initialized project."""
+    from flowtroupe.runtime import ProjectRuntimeError, format_doctor, resolve_project, run_doctor
+
+    try:
+        paths = resolve_project(
+            project_dir=project_dir,
+            db=ctx.obj.get("db"),
+            policy=ctx.obj.get("policy_path"),
+            config=ctx.obj.get("config_path"),
+        )
+        report = run_doctor(paths, check_ports=True)
+    except ProjectRuntimeError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(format_doctor(report))
+    if not report.ok:
+        raise SystemExit(1)
+
+
+@main.command("doctor")
+@click.option("--project-dir", default=".", show_default=True)
+@click.pass_context
+def doctor_cmd(ctx: click.Context, project_dir: str) -> None:
+    """Check config, key permissions, env var names, ledger chain, and ports."""
+    from flowtroupe.runtime import ProjectRuntimeError, format_doctor, resolve_project, run_doctor
+
+    try:
+        paths = resolve_project(
+            project_dir=project_dir,
+            db=ctx.obj.get("db"),
+            policy=ctx.obj.get("policy_path"),
+            config=ctx.obj.get("config_path"),
+        )
+        report = run_doctor(paths, check_ports=True)
+    except ProjectRuntimeError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(format_doctor(report))
+    if not report.ok:
+        raise SystemExit(1)
 
 
 @main.command()

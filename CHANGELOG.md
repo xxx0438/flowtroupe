@@ -8,6 +8,19 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 
 ## [Unreleased]
 
+## [0.9.0] - 2027-01-01
+
+### Added
+- Team onboarding: `flowtroupe init` interactive wizard and non-interactive `--non-interactive` / `--answers` / flag mode. Templates: `marketing-team`, `support`, `research`, `blank` (fictional data). Init generates Ed25519 keys (`0600` files, `0700` keys directory), registers principals, writes `policy.yaml`, `permissions.yaml`, and `flowtroupe.yaml`, creates console accounts, writes `.env.example` with env var names only, and prints next steps. Existing files are refused unless `--force`, which writes backups first. Console passwords are prompted or generated and shown once; they are never stored in plaintext.
+- `flowtroupe up` starts the multi-user console, notifier, handoff watcher, and agent-report server in one supervised process, with unified component-prefixed logs, crash restart with backoff, and clean shutdown on SIGINT/SIGTERM. `--only` and `--skip` select components. `flowtroupe status` and `flowtroupe doctor` check config, key permissions, required env var names without printing values, ledger reachability, hash-chain verification, and ports.
+
+### Changed
+- README EN+ZH quickstart is now `pip install`, `flowtroupe init`, `flowtroupe up`. `flowtroupe init --db-only` keeps the legacy empty-ledger initializer.
+- Large-run ledger verification reuses a fingerprint-checked prefix snapshot and caches successful Ed25519 checks after a full hash recompute, so 300-1000 event flowchart tests stay well under the CI timeout without weakening tamper detection.
+
+### Security
+- Init refuses symlink project dirs, key paths, and answers files, and rejects principal ids that could escape the keys directory. Config and `.env.example` store secret environment variable names only. Doctor reports missing env vars by name and never prints values.
+
 ## [0.8.0] - 2027-01-01
 
 ### Added
@@ -268,7 +281,8 @@ Pull request: [#1](https://github.com/xxx0438/flowtroupe/pull/1)
   OpenTelemetry OTLP/JSON export.
 - MCP stdio server, Click CLI, and a fictional multi-agent demo.
 
-[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/xxx0438/flowtroupe/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/xxx0438/flowtroupe/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/xxx0438/flowtroupe/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/xxx0438/flowtroupe/compare/v0.5.0...v0.6.0

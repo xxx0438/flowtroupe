@@ -1,0 +1,24 @@
+# Fictional customer-support onboarding template. All names are fictional.
+team_name: Fictional support desk
+console_port: 8765
+handoff_dir: ./handoffs
+notifier: stdout
+outbound_approval:
+  - email
+  - publish
+humans:
+  - id: human_ops_lead
+    display_name: Alex Rivera (fictional ops lead)
+    email: alex.rivera@support.example
+    role: admin
+  - id: human_approver
+    display_name: Maya Chen (fictional support approver)
+    email: maya.chen@support.example
+    role: approver
+agents:
+  - id: agent_support_bot
+    display_name: SupportBot (fictional)
+    capabilities: [draft, research]
+  - id: agent_billing_bot
+    display_name: BillingBot (fictional)
+    capabilities: [research]
