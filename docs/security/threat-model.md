@@ -240,7 +240,7 @@ Severity uses impact on those three questions:
 
 **Existing mitigation:** Hash chain, mandatory signatures, append-only triggers, table reconciliation, fail-closed execute and HumanOps. Tests: `tests/test_ledger_integrity.py::test_prev_hash_rewrite_detected`, `tests/test_v050_postgres_and_tamper.py::test_fail_closed_halts_execution_on_hash_tamper_and_logs_audit_event`, `tests/test_security_review_regressions_v031.py::test_high1_verify_chain_rejects_unsigned_event_and_post_checkpoint_strip`, `tests/test_v050_console_review.py::test_writes_on_tampered_ledger_fail_closed`.
 
-**Remaining risk:** High against a DB administrator who can drop triggers and re-sign only if they also hold signing keys. Without keys, re-signed history fails verification. With keys, a full rewrite is possible unless an external checkpoint exists. CLI `approve` does not verify the chain before `record_approval`.
+**Remaining risk:** High against a DB administrator who can drop triggers and re-sign only if they also hold signing keys. Without keys, re-signed history fails verification. With keys, a full rewrite is possible unless an external checkpoint exists. CLI `approve` / `reject` and `record_approval` now verify the chain and halt on tamper when fail-closed is enabled.
 
 **Test coverage:** Strong for detection. Prevention of a privileged rewrite is incomplete without external anchors.
 
@@ -326,6 +326,6 @@ Severity uses impact on those three questions:
 5. **High** — Evidence verification still trusts the FlowTroupe library and the live database.
 6. **High** — Taint is incomplete unless provenance is recorded; it is not semantic influence proof.
 7. **High** — Agents typically hold tool credentials; FlowTroupe does not broker them.
-8. **Medium** — CLI approval skips the tamper halt that HumanOps applies.
+8. **Medium** — `fail_closed_on_tamper` can still be disabled; that remains an explicit operator choice.
 9. **Medium** — Adapter claim-before-I/O can record `executed` without a completed side effect.
 10. **Medium** — No independent timestamps; signed application time can be wrong if the signer is malicious or the clock is wrong.

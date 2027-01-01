@@ -302,7 +302,7 @@ MCP already has a subset of these operations. It is a tool protocol, not the sta
 
 ## 16. Other implementation gaps found in this audit
 
-- CLI `approve` / `reject` skip `verify_chain`; HumanOps does not
+- CLI `approve` / `reject` now halt on tamper through `record_approval`, matching HumanOps
 - `execute_action` claim is not bound to observed I/O
 - Adapter records `executed` before the tool runs
 - No ledger event format version

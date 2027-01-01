@@ -103,7 +103,7 @@ Controls are preventive (stop or constrain), detective (notice), or evidentiary 
 | --- | --- | --- |
 | Signed hash-chained events | `append_event` | Application timestamps |
 | Human-signed checkpoints | `create_checkpoint` | Stored in the same DB unless exported by the operator |
-| Approval signatures bound to content hash | `record_approval` | CLI path skips chain verify |
+| Approval signatures bound to content hash | `record_approval` | Fail-closed chain check on CLI, console, and Admin MCP |
 | Execution receipts on `action.executed` | `execute_action` | Receipt is caller-supplied JSON |
 | HTML/PDF reports | `export_run.py` | Human view, not an independent verifier |
 | OCSF / OTLP export | `siem.py`, `otel.py` | Copies of ledger facts |
@@ -197,12 +197,12 @@ Application timestamps are not independent timestamps. Signed time proves the si
 
 ## Current fail-closed behavior
 
-- Execute and HumanOps writes halt when `verify_chain` fails (default).
+- Execute, HumanOps writes, CLI `approve` / `reject`, and `record_approval` halt when `verify_chain` fails (default).
 - Adapter gate errors become `ApprovalRequiredError`.
 - Unknown event types fail verification.
 - Unknown actor kinds are treated as agents.
 
-Exceptions and gaps: CLI `approve`/`reject` do not verify the chain first; `fail_closed_on_tamper` can be disabled; shadow mode does not block.
+CLI `approve` / `reject` and `RunLedger.record_approval` halt when `verify_chain` fails and `fail_closed_on_tamper` is set, matching HumanOps. Remaining exceptions: `fail_closed_on_tamper` can be disabled; shadow mode does not block.
 
 ## Integration stance
 
