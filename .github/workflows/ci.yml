@@ -94,8 +94,8 @@ jobs:
           FLOWTROUPE_HOME="$home" flowtroupe quickstart --home "$home" --port "$port" --no-browser --serve-seconds 12 &
           pid=$!
           python scripts/ci_quickstart_smoke.py --url "http://127.0.0.1:${port}" --home "$home" --timeout 30
-          wait "$pid"
           python -c "import time; print('time_to_console_after_install_s=%.3f' % (time.perf_counter()-float('$start')))"
+          wait "$pid"
       - name: uvx against the local wheel
         shell: bash
         run: |
@@ -103,9 +103,11 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           home="$(mktemp -d)"
           port=18766
+          start="$(python -c 'import time; print(time.perf_counter())')"
           uvx --from "${{ steps.wheel.outputs.path }}" flowtroupe quickstart --home "$home" --port "$port" --no-browser --serve-seconds 12 &
           pid=$!
           python scripts/ci_quickstart_smoke.py --url "http://127.0.0.1:${port}" --home "$home" --timeout 40
+          python -c "import time; print('uvx_time_to_console_s=%.3f' % (time.perf_counter()-float('$start')))"
           wait "$pid"
       - name: pipx run against the local wheel
         shell: bash
@@ -115,9 +117,11 @@ jobs:
           python -m pipx ensurepath || true
           home="$(mktemp -d)"
           port=18767
-          pipx run --spec "${{ steps.wheel.outputs.path }}" flowtroupe quickstart --home "$home" --port "$port" --no-browser --serve-seconds 12 &
+          start="$(python -c 'import time; print(time.perf_counter())')"
+          python -m pipx run --spec "${{ steps.wheel.outputs.path }}" flowtroupe quickstart --home "$home" --port "$port" --no-browser --serve-seconds 12 &
           pid=$!
           python scripts/ci_quickstart_smoke.py --url "http://127.0.0.1:${port}" --home "$home" --timeout 60
+          python -c "import time; print('pipx_time_to_console_s=%.3f' % (time.perf_counter()-float('$start')))"
           wait "$pid"
       - name: install.sh against the local wheel
         shell: bash
@@ -129,8 +133,8 @@ jobs:
           FLOWTROUPE_PACKAGE="${{ steps.wheel.outputs.path }}" FLOWTROUPE_HOME="$home" sh site/install.sh --home "$home" --port "$port" --no-browser --serve-seconds 12 &
           pid=$!
           python scripts/ci_quickstart_smoke.py --url "http://127.0.0.1:${port}" --home "$home" --timeout 90
-          wait "$pid"
           python -c "import time; print('install_sh_time_to_console_s=%.3f' % (time.perf_counter()-float('$start')))"
+          wait "$pid"
 
   quickstart-windows:
     runs-on: windows-latest
@@ -145,6 +149,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip build
           python -m build
+          python -m pip install dist/*.whl
       - name: install.ps1 against the local wheel
         shell: pwsh
         run: |
@@ -154,10 +159,61 @@ jobs:
           $env:FLOWTROUPE_PACKAGE = $wheel
           $env:FLOWTROUPE_HOME = $homeDir
           $port = 18769
-          $proc = Start-Process -FilePath "pwsh" -ArgumentList @("-NoProfile", "-File", "site/install.ps1", "--home", $homeDir, "--port", "$port", "--no-browser", "--serve-seconds", "20") -PassThru -NoNewWindow
+          $start = Get-Date
+          $proc = Start-Process -FilePath "pwsh" -WorkingDirectory (Get-Location) -ArgumentList @("-NoProfile", "-File", "site/install.ps1", "--home", $homeDir, "--port", "$port", "--no-browser", "--serve-seconds", "20") -PassThru -NoNewWindow
           python scripts/ci_quickstart_smoke.py --url "http://127.0.0.1:$port" --home $homeDir --timeout 120
+          Write-Host ("install_ps1_time_to_console_s={0:N3}" -f ((Get-Date) - $start).TotalSeconds)
           Wait-Process -Id $proc.Id -Timeout 40
           if ($proc.ExitCode -ne 0) { throw "install.ps1 exited $($proc.ExitCode)" }
+
+  quickstart-docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build image and start quickstart
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install .
+          docker build -t flowtroupe:ci .
+          home="$(mktemp -d)"
+          sudo chown 10001:10001 "$home"
+          port=18080
+          start="$(python -c 'import time; print(time.perf_counter())')"
+          docker run -d --name flowtroupe-quickstart -p "${port}:8080" -v "${home}:/data" flowtroupe:ci quickstart --no-browser --serve-seconds 25
+          PORT="$port" python - <<'PY'
+          import os, time, urllib.request
+          deadline = time.time() + 60
+          url = "http://127.0.0.1:%s/" % os.environ["PORT"]
+          while time.time() < deadline:
+              try:
+                  with urllib.request.urlopen(url, timeout=2) as resp:
+                      body = resp.read(4096).decode("utf-8", "replace")
+                      if resp.status == 200 and "FlowTroupe" in body:
+                          break
+              except Exception:
+                  time.sleep(0.2)
+          else:
+              raise SystemExit("docker console did not become healthy")
+          PY
+          python -c "import time; print('docker_time_to_console_s=%.3f' % (time.perf_counter()-float('$start')))"
+          docker exec -i flowtroupe-quickstart python - <<'PY'
+          from flowtroupe.ledger import RunLedger
+          from flowtroupe.quickstart import DEMO_GOAL_ID
+          with RunLedger("/data/flowtroupe.db") as ledger:
+              ok, count, err = ledger.verify_chain()
+              assert ok, err
+              assert ledger.get_goal(DEMO_GOAL_ID) is not None
+              pending = [a for a in ledger.list_actions() if a.status.value == "awaiting_approval"]
+              executed = [a for a in ledger.list_actions() if a.status.value == "executed"]
+              assert pending and executed
+              print({"chain_ok": ok, "event_count": count, "pending": len(pending), "executed": len(executed)})
+          PY
+          docker logs flowtroupe-quickstart
+          docker stop flowtroupe-quickstart
 
   test-adapters:
     runs-on: ubuntu-latest

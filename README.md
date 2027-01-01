@@ -51,7 +51,7 @@ Docker:
 docker run --rm -p 8080:8080 ghcr.io/xxx0438/flowtroupe quickstart
 ```
 
-`flowtroupe quickstart` flags: `--no-browser`, `--port`, `--demo/--no-demo`. A second run reuses existing state. Stop with Ctrl+C. Five-minute tutorial: [`docs/quickstart.md`](docs/quickstart.md). On the development Linux VM, after the package was already installed, a first `flowtroupe quickstart` reached a healthy console in **0.51 seconds**. Install time is extra and depends on the machine and network.
+`flowtroupe quickstart` flags: `--no-browser`, `--port`, `--demo/--no-demo`. A second run reuses existing state. Stop with Ctrl+C. Five-minute tutorial: [`docs/quickstart.md`](docs/quickstart.md). On the development Linux VM, after the package was already installed, three first `flowtroupe quickstart` runs reached a healthy console in **0.48, 0.60, and 0.74 seconds**. The CLI reported console ready in 0.29 to 0.36 seconds. Install time is extra and depends on the machine and network.
 
 ### Why FlowTroupe?
 
@@ -447,7 +447,7 @@ Docker：
 docker run --rm -p 8080:8080 ghcr.io/xxx0438/flowtroupe quickstart
 ```
 
-`flowtroupe quickstart` 支持 `--no-browser`、`--port`、`--demo/--no-demo`。再次运行会复用已有状态。用 Ctrl+C 停止。五分钟教程见 [`docs/quickstart.md`](docs/quickstart.md)。在开发用 Linux 虚拟机上，软件包已安装后，首次运行 `flowtroupe quickstart` 到控制台健康检查通过用时 **0.51 秒**。安装耗时另计，取决于机器和网络。
+`flowtroupe quickstart` 支持 `--no-browser`、`--port`、`--demo/--no-demo`。再次运行会复用已有状态。用 Ctrl+C 停止。五分钟教程见 [`docs/quickstart.md`](docs/quickstart.md)。在开发用 Linux 虚拟机上，软件包已安装后，三次首次运行 `flowtroupe quickstart` 到控制台健康检查通过分别用时 **0.48、0.60 和 0.74 秒**。CLI 报告控制台就绪用时 0.29 到 0.36 秒。安装耗时另计，取决于机器和网络。
 
 ### FlowTroupe 是什么？
 

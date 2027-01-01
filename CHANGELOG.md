@@ -21,7 +21,7 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
 
 ### Changed
 - README English and 中文 now open with the install one-liner, then the `uvx`, `pipx`, `pip`, Docker, and PowerShell alternatives.
-- On the development Linux VM, after the package was already installed, a first `flowtroupe quickstart` reached a healthy console in 0.51 seconds. Install time is extra.
+- On the development Linux VM, after the package was already installed, three first `flowtroupe quickstart` runs reached a healthy console in 0.48, 0.60, and 0.74 seconds. The CLI reported console ready in 0.29 to 0.36 seconds. Install time is extra.
 
 ### Security
 - Quickstart refuses a symlink home, keeps keys at `0600` inside a `0700` directory, prints the generated admin password once, and never writes third-party MCP client configs unless `--install-mcp` is passed. `mcp-config` stays dry-run by default.
