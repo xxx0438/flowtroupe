@@ -5,7 +5,7 @@
 | Version | Supported |
 | --- | --- |
 | 0.10.x | Yes |
-| 0.9.x | Security fixes only until 0.10.0 is published |
+| 0.9.x | Security fixes only |
 | < 0.9 | No |
 
 Until 0.10.0 is tagged, `main` is the supported development line.

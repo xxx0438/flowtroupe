@@ -27,6 +27,7 @@ When multiple AI agents hand off tasks and call real tools (email, payments, web
 - **Framework & protocol native**: Drop-in adapters for **LangGraph**, **CrewAI** (with thread-safe context propagation), **AutoGen**, and **OpenAI Agents SDK**, plus **MCP** (23 agent tools + 11 admin tools) and **A2A 1.0**. Adapters record duration and any token usage the framework exposes; missing values stay unknown.
 - **Per-agent metrics, run export, and MCP client setup**: `flowtroupe metrics` and the flowchart/story views show duration, tokens, and cost per participant. `flowtroupe export <run> --format html|pdf` writes a self-contained audit report. `flowtroupe mcp-config --client claude-desktop|cursor|vscode|windsurf|generic` prints (or, with `--install`, merges) MCP client config.
 - **Approval notifications and dogfood adapters**: pending approvals notify humans over stdout, SMTP, or a signed webhook; timeouts escalate and default to auto-deny. File handoffs, gated `send_email` / `post_x` / `reply_x`, and `flowtroupe record` support chat-based teams that are not on LangGraph/CrewAI.
+- **Mobile approval page**: email and webhook links open a phone-sized page for one action. The page shows the agent, tool, redacted payload summary, and payload hash, with large Approve / Deny buttons. The link alone never approves.
 
 ### Console Preview
 
@@ -240,7 +241,7 @@ flowtroupe --db ./ledger.db --config ./flowtroupe.yaml handoffs watch
 flowtroupe --db ./ledger.db --config ./flowtroupe.yaml report-serve
 ```
 
-Webhook receivers must verify `X-FlowTroupe-Signature` with HMAC-SHA256 over the raw body and a timing-safe compare such as `hmac.compare_digest`. Notification links contain no tokens. `/v1/record` requires a signed `nonce` and `timestamp`.
+Webhook receivers must verify `X-FlowTroupe-Signature` with HMAC-SHA256 over the raw body and a timing-safe compare such as `hmac.compare_digest`. Notification links open the mobile approval page (`/m/approve?action_id=...`). An optional `open` token only authorizes viewing, expires in 15 minutes, is single-use, and is stored hashed. The link never approves or denies. `/v1/record` requires a signed `nonce` and `timestamp`.
 
 See [`examples/marketing_team/`](examples/marketing_team/) for a fictional 10-assistant marketing team: drafting/research allowed, email/X/publish gated.
 
@@ -291,6 +292,7 @@ AGPL-3.0-only — Copyright (C) 2027 Yizhi Liu.
 - **生态兼容**：内置 LangGraph、CrewAI（支持跨线程上下文传播与缺失上下文默认拦截）、AutoGen、OpenAI Agents SDK 适配器，以及 MCP（23 个智能体工具 + 11 个管理员工具）与 A2A 1.0。适配器会记录耗时，并在框架提供时记录 token；缺失值显示为未知，不会编造。
 - **指标、审计导出与 MCP 客户端配置**：`flowtroupe metrics` 与流程图/动态页展示各参与者的耗时、token 与成本。`flowtroupe export <run> --format html|pdf` 导出含时间线、流程图、审批签名人、验链结果和指标的审计报告。`flowtroupe mcp-config` 可生成 Claude Desktop、Cursor、VS Code、Windsurf 配置（默认只打印，`--install` 会先备份再写入）。
 - **审批通知与非框架团队适配**：待审批动作可通过标准输出、SMTP 或带 HMAC 签名的 Webhook 通知审批人；超时后升级，默认自动拒绝。文件交接、`send_email` / `post_x` / `reply_x` 闸门助手，以及 `flowtroupe record` 支持不依赖 LangGraph/CrewAI 的对话式团队。
+- **手机审批页**：邮件和 Webhook 链接打开针对单个动作的手机页面，展示智能体、工具、脱敏后的载荷摘要和载荷哈希，并提供大号「批准 / 拒绝」按钮。仅打开链接不会批准。
 
 ### 在线演示（无需安装）
 
@@ -384,9 +386,9 @@ flowtroupe --db ./ledger.db --config ./flowtroupe.yaml handoffs watch
 flowtroupe --db ./ledger.db --config ./flowtroupe.yaml report-serve
 ```
 
-Webhook 接收方须用 HMAC-SHA256 校验原始正文，并使用 `hmac.compare_digest` 等定时安全比较。通知链接不含 token。`/v1/record` 需要签名的 `nonce` 与 `timestamp`。
+Webhook 接收方须用 HMAC-SHA256 校验原始正文，并使用 `hmac.compare_digest` 等定时安全比较。通知链接打开手机审批页（`/m/approve?action_id=...`）。可选的 `open` 令牌只能授权查看，15 分钟后过期，一次性使用，并以哈希存储。仅打开链接不会批准或拒绝。`/v1/record` 需要签名的 `nonce` 与 `timestamp`。
 
-虚构营销团队示例见 [`examples/marketing_team/`](examples/marketing_team/)：起草/调研允许，邮件、X 与对外发布需审批。通知链接指向控制台审批页，不含密钥或 token。
+虚构营销团队示例见 [`examples/marketing_team/`](examples/marketing_team/)：起草/调研允许，邮件、X 与对外发布需审批。通知链接指向手机审批页；可选查看令牌不能批准或拒绝。
 
 ### MCP 服务（23 个智能体工具 + 11 个管理员工具）
 

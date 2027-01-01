@@ -8,8 +8,14 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
 
 ## [Unreleased]
 
+## [0.10.0] - 2027-01-02
+
 ### Added
-- Individual and Corporate Contributor License Agreements, CLA assistant workflow, and community files (`CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, issue and pull request templates, CODEOWNERS, Dependabot).
+- Individual and Corporate Contributor License Agreements, CLA assistant workflow, and community files (`CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, issue and pull request templates, CODEOWNERS, Dependabot). Contributors keep copyright; the CLA grants Yizhi Liu a relicenseable copyright and patent license so dual licensing remains possible.
+- Mobile approval page: notification links open `/m/approve` for one action, showing the agent, tool, redacted payload summary, and payload hash, with large Approve / Deny buttons. English and 中文. The page fits small screens without horizontal scrolling.
+
+### Security
+- A notification link never approves or denies. GET requests have no decision side effects. An optional short-lived single-use `open` token only pre-authenticates viewing; it is bound to `action_id` and approver, expires (default 15 minutes), and is stored hashed. Approving or denying requires a signed-in approver session, an unlocked Ed25519 key, and CSRF. The decision is bound to the `action_id` and payload hash shown on the page and is rejected if the payload changed. Open-token guessing and decisions are rate limited. View, reject, and decide events are audited. Ledger notification records store the approval URL without the open token.
 
 ## [0.9.1] - 2027-01-02
 
@@ -290,7 +296,8 @@ Pull request: [#1](https://github.com/xxx0438/flowtroupe/pull/1)
   OpenTelemetry OTLP/JSON export.
 - MCP stdio server, Click CLI, and a fictional multi-agent demo.
 
-[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/xxx0438/flowtroupe/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/xxx0438/flowtroupe/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/xxx0438/flowtroupe/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/xxx0438/flowtroupe/compare/v0.7.0...v0.8.0

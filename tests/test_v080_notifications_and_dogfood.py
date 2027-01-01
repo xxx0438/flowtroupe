@@ -102,6 +102,11 @@ def test_config_rejects_inline_secrets_and_unsafe_urls(tmp_path: Path) -> None:
     url = approval_page_url("http://127.0.0.1:8765", "act_abc")
     assert url == "http://127.0.0.1:8765/approvals?action_id=act_abc"
     assert "token" not in url
+    from flowtroupe.config import mobile_approval_page_url
+
+    mobile = mobile_approval_page_url("http://127.0.0.1:8765", "act_abc")
+    assert mobile == "http://127.0.0.1:8765/m/approve?action_id=act_abc"
+    assert "token" not in mobile
     cfg_path = tmp_path / "cfg.yaml"
     cfg_path.write_text("console_base_url: http://127.0.0.1:8765\n", encoding="utf-8")
     loaded = load_config(str(cfg_path))
@@ -125,7 +130,8 @@ def test_pending_approval_notifies_and_records_signed_events(tmp_path: Path) -> 
     assert status["last_status"] == "sent"
     events = [e for e in ledger.list_events() if e.event_type == "notification.sent"]
     assert events
-    assert events[0].payload["approval_url"].startswith("http://127.0.0.1:8765/approvals")
+    assert events[0].payload["approval_url"].startswith("http://127.0.0.1:8765/m/approve")
+    assert "open=" not in events[0].payload["approval_url"]
     assert "token" not in json.dumps(events[0].payload)
     ok, _n, err = ledger.verify_chain()
     assert ok, err
@@ -227,7 +233,7 @@ def test_smtp_and_webhook_notifiers(monkeypatch: pytest.MonkeyPatch, tmp_path: P
         assert "?token=" not in dumped
         assert "smtp-secret-value" not in dumped
         assert "webhook-secret-value" not in dumped
-        assert payload["approval_url"].startswith("http://127.0.0.1:8765/approvals")
+        assert payload["approval_url"].startswith("http://127.0.0.1:8765/m/approve")
         ledger.close()
     finally:
         server.shutdown()
