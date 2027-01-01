@@ -100,6 +100,14 @@ EVENT_ALLOWED_SIGNER_KINDS: Dict[str, frozenset[str]] = {
     "policy.shadow_decision": ALL_REGISTERED_KINDS,
     "handoff": ALL_REGISTERED_KINDS,
     "step.recorded": ALL_REGISTERED_KINDS,
+    "coverage.item_registered": frozenset({"human"}),
+    "coverage.class_asserted": frozenset({"human"}),
+    "coverage.known_ungoverned": frozenset({"human"}),
+    "coverage.adapter_reported": ALL_REGISTERED_KINDS,
+    "coverage.bypass_observed": ALL_REGISTERED_KINDS,
+    "provenance.node_recorded": ALL_REGISTERED_KINDS,
+    "provenance.edge_recorded": ALL_REGISTERED_KINDS,
+    "provenance.batch_recorded": ALL_REGISTERED_KINDS,
 }
 
 
@@ -253,11 +261,27 @@ class Finding:
         return {"code": self.code, "message": self.message}
 
 
+def _is_regular_file(path: Path) -> bool:
+    return path.exists() and not path.is_symlink() and path.is_file()
+
+
+def _unsafe_package_name(name: str) -> bool:
+    if not name or name in {".", ".."}:
+        return True
+    if "/" in name or "\\" in name or name != Path(name).name:
+        return True
+    return False
+
+
 def _load_json(path: Path) -> Any:
+    if path.is_symlink():
+        raise OSError("Refusing to follow a symlink package file: " + path.name)
     return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _load_jsonl(path: Path) -> List[Dict[str, Any]]:
+    if path.is_symlink():
+        raise OSError("Refusing to follow a symlink package file: " + path.name)
     rows: List[Dict[str, Any]] = []
     for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
@@ -275,7 +299,10 @@ def _fail(findings: List[Finding], code: str, message: str) -> None:
 
 def verify_manifest(package_dir: Path, findings: List[Finding]) -> Optional[Dict[str, Any]]:
     manifest_path = package_dir / "manifest.json"
-    if not manifest_path.is_file():
+    if manifest_path.is_symlink():
+        _fail(findings, "manifest_invalid", "manifest.json must be a regular file, not a symlink")
+        return None
+    if not _is_regular_file(manifest_path):
         _fail(findings, "manifest_missing", "manifest.json is missing")
         return None
     try:
@@ -296,12 +323,22 @@ def verify_manifest(package_dir: Path, findings: List[Finding]) -> Optional[Dict
     if not isinstance(files, dict):
         _fail(findings, "manifest_invalid", "manifest.files must be an object of filename -> hash")
         return manifest
+    for name in files:
+        if _unsafe_package_name(str(name)) or str(name) not in REQUIRED_FILES:
+            _fail(
+                findings,
+                "manifest_invalid",
+                "manifest.files contains an unexpected or unsafe name: " + repr(name),
+            )
     for name in REQUIRED_FILES:
         if name not in files:
             _fail(findings, "manifest_invalid", "manifest.files is missing " + name)
             continue
         path = package_dir / name
-        if not path.is_file():
+        if path.is_symlink():
+            _fail(findings, "file_missing", name + " must be a regular file, not a symlink")
+            continue
+        if not _is_regular_file(path):
             _fail(findings, "file_missing", name + " is missing from the package")
             continue
         expected = files[name]
@@ -313,6 +350,20 @@ def verify_manifest(package_dir: Path, findings: List[Finding]) -> Optional[Dict
                 "manifest_mismatch",
                 name + " hash mismatch: expected " + str(expected_hash) + ", found " + actual,
             )
+        if isinstance(expected, dict) and "bytes" in expected:
+            try:
+                declared_bytes = int(expected["bytes"])
+            except (TypeError, ValueError):
+                _fail(findings, "manifest_invalid", name + " bytes field is not an integer")
+            else:
+                actual_bytes = path.stat().st_size
+                if declared_bytes != actual_bytes:
+                    _fail(
+                        findings,
+                        "manifest_mismatch",
+                        name + " size mismatch: expected " + str(declared_bytes)
+                        + " bytes, found " + str(actual_bytes),
+                    )
     declared = {
         name: (
             meta.get("sha256") if isinstance(meta, dict) else meta
@@ -357,9 +408,6 @@ def verify_events(
     expected_prev = GENESIS_HASH
     principals: Dict[str, Dict[str, str]] = {}
     ever_had_human = False
-
-    if not events:
-        return seq_to_hash, principals
 
     for index, event in enumerate(events):
         try:
@@ -644,6 +692,26 @@ def verify_approvals(
                 "approval_hash_mismatch",
                 "Approval " + approval_id + " content_hash does not match the signed approval event",
             )
+    listed_approvals = {str(row.get("approval_id") or "") for row in approvals}
+    for approval_id in approval_events:
+        if approval_id not in listed_approvals:
+            _fail(
+                findings,
+                "approval_hash_mismatch",
+                "Signed approval event " + approval_id + " is missing from approvals.json",
+            )
+    drafted_actions = {
+        str(event.get("entity_id") or "")
+        for event in events
+        if event.get("event_type") == "action.draft_registered" and event.get("entity_id")
+    }
+    for action_id in drafted_actions:
+        if action_id not in actions_by_id:
+            _fail(
+                findings,
+                "approval_hash_mismatch",
+                "Signed action " + action_id + " is missing from actions.json",
+            )
 
 
 def timestamp_notes(manifest: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -667,9 +735,31 @@ def verify_package(
 ) -> Dict[str, Any]:
     findings: List[Finding] = []
     root = Path(package_dir)
+    if root.is_symlink():
+        _fail(findings, "package_invalid", "Audit package directory must not be a symlink: " + str(root))
+        return _report(findings, None, 0)
     if not root.is_dir():
         _fail(findings, "package_missing", "Audit package directory does not exist: " + str(root))
         return _report(findings, None, 0)
+    allowed_names = set(REQUIRED_FILES) | {"manifest.json"}
+    try:
+        children = list(root.iterdir())
+    except OSError as exc:
+        _fail(findings, "package_invalid", "Audit package directory could not be listed: " + str(exc))
+        return _report(findings, None, 0)
+    for child in children:
+        if child.name not in allowed_names:
+            _fail(
+                findings,
+                "package_invalid",
+                "Audit package contains an unexpected file: " + child.name,
+            )
+        elif child.is_symlink() or not child.is_file():
+            _fail(
+                findings,
+                "file_missing",
+                child.name + " must be a regular file, not a symlink or directory",
+            )
     manifest = verify_manifest(root, findings)
     events: List[Dict[str, Any]] = []
     public_keys: List[Dict[str, Any]] = []
@@ -677,18 +767,18 @@ def verify_package(
     approvals: List[Dict[str, Any]] = []
     actions: List[Dict[str, Any]] = []
     try:
-        if (root / "events.jsonl").is_file():
+        if _is_regular_file(root / "events.jsonl"):
             events = _load_jsonl(root / "events.jsonl")
-        if (root / "public_keys.json").is_file():
+        if _is_regular_file(root / "public_keys.json"):
             loaded = _load_json(root / "public_keys.json")
             public_keys = list(loaded["keys"] if isinstance(loaded, dict) else loaded)
-        if (root / "checkpoints.json").is_file():
+        if _is_regular_file(root / "checkpoints.json"):
             loaded_cp = _load_json(root / "checkpoints.json")
             checkpoints = list(loaded_cp["checkpoints"] if isinstance(loaded_cp, dict) else loaded_cp)
-        if (root / "approvals.json").is_file():
+        if _is_regular_file(root / "approvals.json"):
             loaded_ap = _load_json(root / "approvals.json")
             approvals = list(loaded_ap["approvals"] if isinstance(loaded_ap, dict) else loaded_ap)
-        if (root / "actions.json").is_file():
+        if _is_regular_file(root / "actions.json"):
             loaded_ac = _load_json(root / "actions.json")
             actions = list(loaded_ac["actions"] if isinstance(loaded_ac, dict) else loaded_ac)
     except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
@@ -730,11 +820,17 @@ def verify_package(
     verify_approvals(approvals, actions, events, findings)
     if manifest and manifest.get("ledger_head"):
         head = manifest["ledger_head"]
+        if int(head.get("event_count") or 0) != len(events):
+            _fail(
+                findings,
+                "missing_event" if len(events) < int(head.get("event_count") or 0) else "modified_event",
+                "manifest.ledger_head event_count does not match events.jsonl",
+            )
         if events:
             last = events[-1]
             if int(head.get("head_seq") or 0) != int(last.get("seq") or 0) or head.get("head_hash") != last.get("event_hash"):
                 _fail(findings, "modified_event", "manifest.ledger_head does not match the last event")
-        elif int(head.get("event_count") or 0) != 0:
+        elif int(head.get("head_seq") or 0) != 0:
             _fail(findings, "missing_event", "manifest.ledger_head claims events but events.jsonl is empty")
     return _report(findings, manifest, len(events))
 

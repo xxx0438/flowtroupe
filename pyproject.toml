@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flowtroupe"
-version = "0.12.0"
+version = "0.13.0"
 description = "Cryptographically signed execution ledger, permission gate, team onboarding wizard, approval notifications, and multi-user RBAC console for multi-agent workflows (MCP + A2A + LangGraph/CrewAI/AutoGen/OpenAI Agents/Claude Code)."
 readme = "README.md"
 requires-python = ">=3.11"

@@ -8,6 +8,8 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
 
 ## [Unreleased]
 
+## [0.13.0] - 2027-01-02
+
 ### Added
 - Causal provenance graph and forensic query: adapter tool outputs record hash-only provenance by default. `flowtroupe provenance trace` / `export` (JSON, GraphML, DOT), the console Provenance page, and Admin MCP `admin_provenance_trace` / `admin_export_provenance` answer which untrusted input reached an action, through which agents, and which human approved it. Influence is labeled `observed_data_flow`, `inherited`, or `unverified`. Admin MCP surface is now 20 tools; agent MCP surface stays at 23 tools. See [`docs/security/causal-provenance.md`](docs/security/causal-provenance.md).
 
@@ -16,6 +18,7 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
 
 ### Security
 - Provenance records are signed ledger events covered by `verify_chain`. Provenance queries fail closed on tamper. Context presence is never reported as LLM reasoning influence.
+- Challenge-review fixes: the standalone audit-package verifier now accepts live coverage and provenance event types, checks public-key history even when `events.jsonl` is empty, refuses symlink package files, rejects unexpected or path-traversal manifest names, checks declared file sizes, and requires signed approval and draft events to appear in `approvals.json` and `actions.json`. Directory anchoring verifies every published checkpoint, refuses to publish a checkpoint behind or conflicting with an existing anchor, and a later checkpoint cannot hide an earlier anchored head. When `anchoring.required` is set, drafts, grants, and other mutating writes halt on rollback, mismatch, or a missing published checkpoint, while the first `create_checkpoint` remains allowed so an operator can publish the initial anchor. Coverage lists, forensic provenance queries, approvals, and dry-run also halt on those failures, including when `fail_closed_on_tamper` is false. Default `fail_closed_on_tamper` now also halts drafts, grants, inputs, and other mutating writes after event tamper. Forensic queries no longer treat a sibling-task untrusted input as reaching an unrelated action. The standalone verifier rejects unexpected files in an audit package directory. Quickstart and init now list the console admin principal (`user_admin` for username `admin`) in `allowed_approvers` alongside `human_admin`, so a fresh console sign-in can approve the seeded demo email. Agents still cannot approve.
 
 ## [0.12.0] - 2027-01-02
 
@@ -358,7 +361,8 @@ Pull request: [#1](https://github.com/xxx0438/flowtroupe/pull/1)
   OpenTelemetry OTLP/JSON export.
 - MCP stdio server, Click CLI, and a fictional multi-agent demo.
 
-[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/xxx0438/flowtroupe/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/xxx0438/flowtroupe/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/xxx0438/flowtroupe/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/xxx0438/flowtroupe/compare/v0.9.1...v0.10.0

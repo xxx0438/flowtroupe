@@ -320,6 +320,11 @@ class PostgresStorage:
         self._verified_event_fps: Dict[int, Tuple[Any, ...]] = {}
         self._action_hash_ok: Dict[str, Tuple[str, str, str, str]] = {}
         self._verify_snapshot: Optional[Dict[str, Any]] = None
+        self._write_event_fps: Dict[int, Tuple[Any, ...]] = {}
+        self._write_principals: Dict[str, Dict[str, Any]] = {}
+        self._write_ever_had_human = False
+        self._write_prev_hash = GENESIS_HASH
+        self._write_integrity_token: Optional[Tuple[Any, ...]] = None
         pg_conn = psycopg.connect(dsn, autocommit=False)
         self.conn = _PostgresConnAdapter(pg_conn)
         try:
@@ -493,3 +498,8 @@ class PostgresStorage:
     _cached_event_signature_ok = SQLiteStorage._cached_event_signature_ok
     _verify_single_checkpoint = SQLiteStorage._verify_single_checkpoint
     verify_chain = SQLiteStorage.verify_chain
+    verify_chain_for_write = SQLiteStorage.verify_chain_for_write
+    _clear_write_integrity_cache = SQLiteStorage._clear_write_integrity_cache
+    _remember_write_events = SQLiteStorage._remember_write_events
+    _write_integrity_state = SQLiteStorage._write_integrity_state
+    checkpoint_write_integrity = SQLiteStorage.checkpoint_write_integrity

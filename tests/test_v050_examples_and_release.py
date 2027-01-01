@@ -49,11 +49,11 @@ def test_example_03_research_handoff_memory_rollback(tmp_path: Path) -> None:
 
 
 def test_version_050_consistent_across_manifests() -> None:
-    assert __version__ == "0.12.0"
-    assert mcp_version == "0.12.0"
+    assert __version__ == "0.13.0"
+    assert mcp_version == "0.13.0"
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "0.12.0"' in pyproject
+    assert 'version = "0.13.0"' in pyproject
     server = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
-    assert server["version"] == "0.12.0"
-    assert server["packages"][0]["version"] == "0.12.0"
+    assert server["version"] == "0.13.0"
+    assert server["packages"][0]["version"] == "0.13.0"
     assert len(server["description"]) <= 100

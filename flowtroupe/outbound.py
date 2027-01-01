@@ -134,7 +134,10 @@ def _principal_kind(ledger: Any, actor: SigningKey) -> str:
 def _assert_side_effect_allowed(ledger: Any, action: Action, *, actor: SigningKey, label: str) -> Action:
     """Fail closed before any SMTP/X side effect: tamper, terminal status, or missing approval."""
     chain_ok, _n, chain_err = ledger.verify_chain()
-    if not chain_ok and ledger.policy.fail_closed_on_tamper:
+    if not chain_ok and (
+        ledger.policy.fail_closed_on_tamper
+        or getattr(ledger, "require_anchored_checkpoint", False)
+    ):
         raise LedgerIntegrityError(
             f"Outbound {label} halted (fail-closed): ledger tamper detected — {chain_err}"
         )

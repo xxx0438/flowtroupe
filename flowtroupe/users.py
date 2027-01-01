@@ -380,7 +380,7 @@ class UserManager:
                     raise
 
     def _assert_ledger_writable(self) -> None:
-        if getattr(self.ledger.policy, "fail_closed_on_tamper", True):
+        if self.ledger.integrity_checks_required():
             ok, _count, reason = self.ledger.verify_chain()
             if not ok:
                 raise LedgerIntegrityError(
