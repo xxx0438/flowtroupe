@@ -1696,6 +1696,9 @@ class RunLedger:
         policy_auto = (
             self._find_policy_auto_approve(eval_action) if needs_approval and valid_approval is None else None
         )
+        # Tainted actions always escalate to a human; policy auto-approve cannot bypass taint.
+        if policy_auto is not None and effective_tainted:
+            policy_auto = None
         unapproved = needs_approval and valid_approval is None and policy_auto is None
         if not agent_actor:
             gate_decision = "not_gated_non_agent_actor"
@@ -4108,11 +4111,13 @@ class RunLedger:
         decision: str,
         tool_key: str,
         reason: str = "",
+        allowed_tools: Optional[List[str]] = None,
     ) -> Action:
         """Apply the configured timeout final action as a signed policy decision.
 
-        Default is deny. Auto-approve is allowed only when the caller already
-        verified the tool is on the explicit auto_approve_tools list.
+        Default is deny. Auto-approve is allowed only when ``allowed_tools`` is a
+        non-empty explicit list that contains this action's tool key or type, and
+        the action is not tainted.
         """
         principal, signer = self._authenticate_actor(actor, verb="apply a timeout policy decision")
         if principal.kind == PrincipalKind.AGENT:
@@ -4127,8 +4132,36 @@ class RunLedger:
             )
         now = utc_now()
         if decision == "auto_approve":
+            allowed = {item.strip().lower() for item in (allowed_tools or []) if str(item).strip()}
+            if not allowed:
+                raise AuthorizationError(
+                    "policy auto-approve requires a non-empty explicit auto_approve_tools list"
+                )
+            label = (action.action_label or "").strip().lower()
+            atype = action.action_type.value
+            computed_key = f"{atype}:{label}" if label else atype
+            if computed_key not in allowed and atype not in allowed:
+                raise AuthorizationError(
+                    f"tool {computed_key!r} is not on the explicit auto_approve_tools list"
+                )
+            effective_tainted, _, _ = TaintEngine.for_action_eval(
+                task_id=action.task_id,
+                goal_id=action.goal_id,
+                action_tainted=action.tainted,
+                action_taint_source_ids=action.taint_source_ids,
+                drafter_id=action.created_by,
+                drafter_kind=action.created_by_kind,
+                executor_id=None,
+                executor_kind=None,
+                resolve_sources=self._resolve_taint_sources,
+            )
+            if effective_tainted or action.tainted:
+                raise AuthorizationError(
+                    "tainted actions cannot be auto-approved; a human must decide"
+                )
             event_type = "policy.auto_approved"
             new_status = ActionStatus.APPROVED
+            tool_key = computed_key
         else:
             event_type = "policy.timeout_denied"
             new_status = ActionStatus.REJECTED
@@ -4152,6 +4185,7 @@ class RunLedger:
                 "status": new_status.value,
                 "actor_id": principal.principal_id,
                 "actor_kind": principal.kind.value,
+                "tainted": bool(action.tainted),
             },
             signing_key=signer,
         )

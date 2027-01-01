@@ -61,18 +61,18 @@ def test_parse_and_watch_edge_cases(tmp_path: Path) -> None:
     assert watcher.scan_once() == []
     watch.mkdir()
     (watch / "orphan.md").write_text("no agent", encoding="utf-8")
-    with pytest.raises(ValueError, match="agent id"):
-        watcher.scan_once()
+    assert watcher.scan_once() == []
     (watch / "orphan.md").unlink()
-    (watch / "agent_mail__ok.md").write_text("hello", encoding="utf-8")
+    (watch / "agent_mail__ok.md").write_text(
+        "---\nsource: internal\n---\nhello\n", encoding="utf-8"
+    )
     watcher.config.agent_id_from = "path"
     watcher.watch(once=True)
     watcher.watch(max_cycles=1)
     missing = FileHandoffWatcher(
         ledger, HandoffWatchConfig(watch_dir=str(watch), agent_id_from="path"), keys={}
     )
-    with pytest.raises(ValueError, match="signing key"):
-        missing.scan_once()
+    assert missing.scan_once() == []
     ledger.close()
 
 
@@ -118,7 +118,14 @@ def test_record_and_http_error_paths(tmp_path: Path) -> None:
             urllib.request.urlopen(bad)
         assert bad_body.value.code == 400
         bad_body.value.close()
-        payload = {"agent_id": "agent_mail", "kind": "draft", "task_id": task_id, "title": "x"}
+        payload = {
+            "agent_id": "agent_mail",
+            "kind": "draft",
+            "task_id": task_id,
+            "title": "x",
+            "nonce": "nonce-missing-key-01",
+            "timestamp": __import__("time").time(),
+        }
         payload["signature"] = keys["agent_mail"].sign_bytes(signing_bytes_for_record(payload))
         server.keys.clear()
         req2 = urllib.request.Request(

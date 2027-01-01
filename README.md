@@ -231,6 +231,8 @@ flowtroupe --db ./ledger.db --config ./flowtroupe.yaml handoffs watch
 flowtroupe --db ./ledger.db --config ./flowtroupe.yaml report-serve
 ```
 
+Webhook receivers must verify `X-FlowTroupe-Signature` with HMAC-SHA256 over the raw body and a timing-safe compare such as `hmac.compare_digest`. Notification links contain no tokens. `/v1/record` requires a signed `nonce` and `timestamp`.
+
 See [`examples/marketing_team/`](examples/marketing_team/) for a fictional 10-assistant marketing team: drafting/research allowed, email/X/publish gated.
 
 ### MCP Servers (23 Agent Tools + 11 Admin Tools)
@@ -343,9 +345,14 @@ flowtroupe --db ./ledger.db mcp-config --client cursor \
 export FLOWTROUPE_SMTP_PASSWORD='...'
 export FLOWTROUPE_WEBHOOK_SECRET='...'
 flowtroupe --db ./ledger.db --config ./flowtroupe.yaml notify test
+flowtroupe --db ./ledger.db --config ./flowtroupe.yaml notify watch
 flowtroupe --db ./ledger.db record --agent agent_copy --key-file ./agent_copy.pem \
   --kind draft --task-id TASK_ID --title "帖子草稿" --content "..."
+flowtroupe --db ./ledger.db --config ./flowtroupe.yaml handoffs watch
+flowtroupe --db ./ledger.db --config ./flowtroupe.yaml report-serve
 ```
+
+Webhook 接收方须用 HMAC-SHA256 校验原始正文，并使用 `hmac.compare_digest` 等定时安全比较。通知链接不含 token。`/v1/record` 需要签名的 `nonce` 与 `timestamp`。
 
 虚构营销团队示例见 [`examples/marketing_team/`](examples/marketing_team/)：起草/调研允许，邮件、X 与对外发布需审批。通知链接指向控制台审批页，不含密钥或 token。
 

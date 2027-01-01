@@ -18,6 +18,7 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 
 ### Security
 - Notification and outbound SMTP passwords, plus webhook HMAC secrets, are accepted only from environment variables. Config loaders reject inline password/secret fields. Notification payloads and console links omit tokens. Agent-report HTTP writes require an Ed25519 signature from the declared agent and bind loopback by default.
+- Challenge-review fixes: gated `send_email` / `post_x` / `reply_x` bind the side effect to the approved target and content, claim the action on the ledger before I/O so a race cannot double-send, and reject CR/LF header injection. Policy auto-approve requires an explicit allowlist, refuses tainted actions, and timeout decisions stay signed and fail closed. Notification webhooks do not follow redirects; receivers should verify HMAC-SHA256 with `hmac.compare_digest`. Notification targets are host-only redacted. The file-handoff watcher refuses symlinks, path escape, oversized files, and front-matter agent impersonation, treats a missing source as untrusted, and skips a bad file without aborting the rest of the scan. `/v1/record` requires a fresh nonce and timestamp, rejects replay (including concurrent replay), and enforces a loopback Host check. Notification, timeout, handoff, and `flowtroupe record` / `/v1/record` writes halt when the hash chain fails.
 
 ## [0.7.0] - 2027-01-01
 
