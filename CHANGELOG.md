@@ -8,6 +8,9 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
 
 ## [Unreleased]
 
+### Added
+- Architecture and security documentation: capability audit, threat model, security architecture, architecture-gap report, and execution-assurance roadmap under `docs/strategy/` and `docs/security/`. README English and 中文 link to those documents. This is an analysis record of the current implementation; it does not change runtime behavior.
+
 ## [0.11.0] - 2027-01-02
 
 ### Added

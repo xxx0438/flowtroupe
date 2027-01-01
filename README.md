@@ -346,6 +346,15 @@ Shadow mode evaluates each agent action, logs `policy.shadow_decision` with the 
 - Slack / Teams approval notifications (generic signed webhooks shipped in 0.8.0)
 - Richer policy simulation reports beyond dry-run and shadow mode
 
+### Documentation
+
+- [docs/strategy/capability-audit.md](docs/strategy/capability-audit.md) — verified capability status, test evidence, and known limits
+- [docs/security/threat-model.md](docs/security/threat-model.md) — threats, mitigations, residual risk, and test coverage
+- [docs/security/security-architecture.md](docs/security/security-architecture.md) — architecture boundaries and preventive / detective / evidentiary controls
+- [docs/strategy/architecture-gaps.md](docs/strategy/architecture-gaps.md) — gaps against execution-assurance goals
+- [docs/strategy/roadmap.md](docs/strategy/roadmap.md) — prioritized P0–P3 plan
+- [docs/permission-templates-and-dry-run.md](docs/permission-templates-and-dry-run.md) — permission templates and policy dry-run
+
 ### Community
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — development setup, tests, pull request order, and the CLA
@@ -544,6 +553,15 @@ Claude Code 把 [`examples/claude_code/settings.json`](examples/claude_code/sett
 
 - **智能体 MCP 服务（`flowtroupe-mcp`，23 个工具）**：任务交接、动作草稿、权限检查、执行回执、不可信输入记录、共享记忆读写、Jev 决策导入、时间线与校验读取。
 - **管理员 MCP 服务（`flowtroupe-admin-mcp`，14 个工具）**：主体注册/类型变更、权限授予/撤销、权限模板（`admin_list_permission_templates`、`admin_apply_permission_template`）、策略试运行（`admin_policy_dry_run`）、人工审批、校验点、清除污染（`admin_clear_principal_taint`）、记忆回滚（`admin_rollback_memory`）、账本校验（`admin_verify_ledger`）——与网页控制台共用同一套 `HumanOps` 服务层。
+
+### 文档
+
+- [docs/strategy/capability-audit.md](docs/strategy/capability-audit.md) — 已核实的能力状态、测试证据与已知限制
+- [docs/security/threat-model.md](docs/security/threat-model.md) — 威胁、现有缓解、剩余风险与测试覆盖
+- [docs/security/security-architecture.md](docs/security/security-architecture.md) — 架构边界与预防 / 检测 / 证据类控制
+- [docs/strategy/architecture-gaps.md](docs/strategy/architecture-gaps.md) — 相对执行保障目标的缺口
+- [docs/strategy/roadmap.md](docs/strategy/roadmap.md) — P0–P3 优先级计划
+- [docs/permission-templates-and-dry-run.md](docs/permission-templates-and-dry-run.md) — 权限模板与策略试运行
 
 ### 社区
 

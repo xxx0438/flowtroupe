@@ -1,0 +1,323 @@
+# FlowTroupe architecture gaps
+
+**Subject:** FlowTroupe (AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu)  
+**Baseline:** `main` at `711e8f4` (package `0.11.0`); PR #50 inspected separately  
+**Date:** 2027-01-01 (UTC)
+
+This document compares the current implementation to the target: Agent Execution Assurance Infrastructure. Gaps are architectural. They are not a commitment that every item ships in the next release.
+
+No performance numbers are invented here. Where a measurement would be required, the gap is marked **unmeasured**.
+
+## Target versus current
+
+| Target responsibility | Current state | Gap |
+| --- | --- | --- |
+| Authorization: who authorized this action? | Human grants and signed approvals on ledger paths | Strong on governed paths; invisible on bypass paths |
+| Enforcement: did the agent execute exactly what was authorized? | Gate + content hash on wrapped paths; helpers bind outbound payloads | No proof that I/O matched the hash except for specific helpers; no network enforcement |
+| Evidence: can the chain be independently verified? | `verify_chain` + optional checkpoint file | Verifier is the application; checkpoints share the DB rollback domain; no independent timestamps |
+
+## 1. Enforcement coverage subsystem
+
+**Current:** missing.
+
+Adapters, hooks, MCP, and helpers exist. Nothing inventories them, classifies coverage, detects bypass, or reports limits of visibility.
+
+### Required capabilities and gaps
+
+| Requirement | Status | Notes |
+| --- | --- | --- |
+| Inventory registered runtimes, tools, connectors, execution paths | missing | Principals have a `platform` string; there is no tool/runtime registry |
+| Track which tools are protected | missing | Wrap state lives on tool objects in process memory (`_flowtroupe_gate_wrapped`) |
+| Identify known ungoverned paths | missing | Residuals are documented in reviews, not computed |
+| Detect side effects outside approved interfaces where technically possible | missing | BoxRouter import can record another system's `egress_blocked`; FlowTroupe does not observe packets |
+| Classify fully / partially / ungoverned / unknown | missing | |
+| Enforcement coverage dashboard | missing | Console has story, flowchart, approvals, users, manage |
+| Machine-readable coverage reports | missing | |
+| State visibility limits when interception is impossible | missing as a product report | Reviews and this audit state the limit in prose |
+
+### Optional outbound gateway / execution proxy — feasibility
+
+A gateway is feasible as an **optional** component. It is not feasible as a silent guarantee for every deployment.
+
+**What a proxy can do**
+
+- Terminate tool I/O for HTTP, SMTP, and similar protocols
+- Require a FlowTroupe receipt (action id + content hash + execute claim) before forwarding
+- Inject credentials from a broker so the agent never holds the long-lived secret
+- Emit an independent egress log that can be joined to the ledger
+
+**What a proxy cannot do by itself**
+
+- Stop an agent that can reach the vendor through a path the proxy does not own (direct Internet, alternate DNS, local sendmail, USB, a second NIC)
+- See side effects inside a third-party SaaS UI
+- Govern Claude Code `Bash` unless the runtime is forced through the proxy or a sandbox network policy
+
+**Recommended shape**
+
+- Keep the in-process gate as the low-friction path
+- Add an optional local or sidecar proxy for high-risk connectors
+- Coverage reports must say `fully governed` only when both the wrap/hook *and* the egress path are enforced
+- Integrate with existing sandbox or network policy (for example imported BoxRouter records) rather than rebuilding a packet filter
+
+Until that exists, documentation must continue to say that enforcement is limited to integrated paths.
+
+## 2. External checkpoint anchoring
+
+**Current:** partial / interface-only.
+
+Implemented:
+
+- Human-signed checkpoints (`head_seq`, `event_count`, `head_hash`)
+- CLI export to a JSON file
+- `verify_chain(anchor_checkpoint=...)` including signer identity against ledger principals
+- Truncation detection against a supplied external checkpoint even if `sqlite_sequence` is reset
+
+Missing:
+
+- Pluggable anchoring backends
+- Automatic export on checkpoint create
+- Rollback detection as a distinct result from local chain verification
+- Signer verification against a key history independent of the (possibly rolled-back) ledger
+- Any of: S3 Object Lock, GCS retention, Azure immutable blob, RFC 3161 TSA, independent audit storage
+
+External integrations must stay optional. A laptop SQLite deployment should still work. Operators who need rollback evidence must be able to turn anchoring on.
+
+**Honest storage claim:** SQLite/Postgres append-only triggers are not immutable storage. A storage administrator can still rewrite or delete evidence. Product text must not call the ledger immutable.
+
+## 3. Standalone offline verifier
+
+**Current:** partial.
+
+`flowtroupe verify` checks a live database, prints JSON, and exits 1 on failure. That is useful. It is not the target verifier.
+
+| Requirement | Status |
+| --- | --- |
+| Import an exported audit package | missing (export today is HTML/PDF or SIEM JSONL, not a verification package) |
+| Verify SHA-256 hash chains | present, but against the live DB |
+| Verify Ed25519 signatures | present, same constraint |
+| Verify checkpoint signatures | present |
+| Verify event ordering and continuity | present |
+| Verify approved action content hashes | partial (`execute_action` checks live rows; verifier does not re-bind an exported package) |
+| Detect missing, modified, duplicated, or reordered events | present on the live DB |
+| Validate externally anchored checkpoints when available | partial (file path, no anchor protocol) |
+| Human-readable verification report | partial (JSON + error string) |
+| Machine-readable JSON | present |
+| Non-zero exit on failure | present |
+| No running FlowTroupe server required | CLI does not need `ui`, but it does need the package and DB |
+| Independent of trusting the writing application | missing as a separately specified, minimal verifier |
+
+An auditor today must trust that the installed FlowTroupe version implements verification correctly, and must obtain the database. The target is a package an auditor can verify with a small tool whose source they can read.
+
+## 4. Trusted timestamp model
+
+**Current:** missing as a distinct model.
+
+Event `occurred_at` / `recorded_at`, checkpoint `created_at`, approval `decided_at`, and A2A timestamps are application-generated. When they sit inside a signed payload, they are **cryptographically signed application timestamps**. They are not independently timestamped.
+
+The product must distinguish:
+
+1. Application-generated timestamps
+2. Cryptographically signed timestamps (signer asserts the time)
+3. Independently timestamped evidence (TSA or equivalent)
+
+RFC 3161-compatible timestamp authority integration is a reasonable optional backend. Until it exists, UI and reports must not present ledger time as independently trusted time.
+
+A2A already uses timestamps for replay windows. That is freshness control, not third-party time evidence.
+
+## 5. Tamper-resistant evidence retention
+
+**Current:** missing.
+
+No retention policy, write-once mode, retention lock, expiry, archive verification, or archival signing-key history exists. Password-reset principal rotation is the only related key lifecycle.
+
+Requirements still open:
+
+- Write-once retention where the backend supports it
+- Retention lock
+- Retention expiration
+- Archive verification
+- Key rotation and archival signing-key history
+- Recovery and restoration verification
+
+Do not claim immutable storage when the underlying administrator can still silently rewrite or delete evidence.
+
+## 6. Deep causal lineage
+
+**Current:** partial. Sticky taint and a task-tree `get_causal_chain` exist. A persistent causal graph with an explicit influence model does not.
+
+| Requirement | Status |
+| --- | --- |
+| Persistent causal graph | partial (tasks, handoffs, inputs, memory, actions, approvals are stored; not a queryable influence graph) |
+| Propagate taint across handoffs | implemented+tested |
+| Causal references from inputs to outputs | partial (taint source ids, bounded to 16 stored ids plus a summary hash) |
+| Provenance without unnecessary raw sensitive data | partial (inputs store content hashes; `actions.content_json` still stores payloads) |
+| Multiple taint sources | implemented (bounded list + summary) |
+| Direct vs inherited vs unverified influence | missing |
+| Preserve provenance across framework adapters | partial (adapters can record inputs; default does not taint tool outputs) |
+| Escalate risky tainted operations | implemented+tested |
+| Export provenance graph for investigation | partial (`get_causal_chain`, SIEM timeline) |
+| Forensic queries by input, agent, task, action, time range | partial (list APIs; no dedicated forensic query) |
+
+**Required honesty:** appearance of an input in model context is not proof that the input influenced reasoning. The target model must separate:
+
+- **Observable data-flow provenance** — FlowTroupe recorded that bytes or a hash entered a task, memory key, or tool argument
+- **Inherited scope taint** — a later action is tainted because its task, ancestor, or principal session is tainted
+- **Inferred semantic influence** — a hypothesis that the model used the input, which FlowTroupe cannot observe
+
+Each edge needs a confidence and evidence class. Sticky taint today is closer to inherited scope taint. It is useful for fail-closed escalation. It is not a forensic proof of LLM causality.
+
+The question the system should eventually answer:
+
+> Which untrusted input influenced this agent action, through which intermediate agents, and which human approved the resulting action?
+
+Today it can answer a weaker question: which recorded untrusted sources tainted this task or principal, and which human approved the action.
+
+## 7. Enterprise identity
+
+**Current:** missing OIDC, SAML, and SCIM. README roadmap already lists optional OIDC/SAML.
+
+Local console accounts are implemented and tested. That is appropriate for self-hosted small teams. Enterprise deployments need:
+
+- OIDC (and SAML where required) for human login
+- SCIM or equivalent for provisioning
+- Mapping of IdP groups onto FlowTroupe roles
+- Continued rule that agents cannot become human approvers
+
+FlowTroupe should integrate with IdPs, not become one.
+
+## 8. KMS/HSM key backends
+
+**Current:** missing.
+
+Console keys: password-derived encryption at rest. Agent/CLI keys: PEM files. No PKCS#11, cloud KMS, or HSM.
+
+Needed: optional key backends, rotation, and verification of historical signatures after rotation. Checkpoint and event verification currently look up the principal's *current* public key from the ledger. After a naive key replace, historical events would fail unless key history is stored.
+
+## 9. Credential broker abstraction
+
+**Current:** partial.
+
+`record_credential_use` logs a `credential_ref` and rejects secret-shaped values. X helpers refuse to take X credentials into FlowTroupe. There is no broker that releases a secret only after a valid receipt.
+
+Without a broker or proxy, enforcement depends on the agent choosing to ask permission before using credentials it already holds.
+
+## 10. Agent fleet inventory
+
+**Current:** missing.
+
+`principals` lists registered identities. There is no inventory of running agents, versions, adapter coverage, last seen time, or key age. Onboarding (`init`) registers principals for one project. PR #50 quickstart would add a single-user home directory, not a fleet.
+
+## 11. Multi-tenancy isolation
+
+**Current:** missing.
+
+One ledger DSN is one trust domain. Postgres supports concurrent hosts writing one ledger, not isolated tenants. No tenant id, no per-tenant keys, no cross-tenant query guard.
+
+## 12. SIEM / Slack / Teams approvals
+
+**Current:**
+
+- SIEM: OCSF JSONL export implemented+tested
+- Slack / Teams: missing native apps
+- Generic HMAC webhook notifier implemented+tested
+- Mobile approval page implemented+tested
+
+README roadmap already lists Slack/Teams notifications. Webhooks can reach those products if the operator builds the receiver. Native interactive approval must still require a FlowTroupe human signature; a chat button alone must not approve.
+
+## 13. Performance and scalability
+
+**Current:** unmeasured as a published benchmark.
+
+Known structural facts, not measurements:
+
+- SQLite writes take a process lock and `BEGIN IMMEDIATE`
+- Postgres hash-chain appends take one advisory lock for the ledger
+- `execute_action` calls `verify_chain` before allowing execution
+- v0.9.0 added a fingerprint-checked prefix snapshot and signature cache for large-run verification (`CHANGELOG.md`, `tests/test_v090_onboarding_and_runtime.py::test_verify_cache_still_detects_tamper_and_large_flowchart_is_fast`)
+- Taint source lists stored on rows are bounded; task taint is cached
+- Event and payload storage grows with every signed write; `actions.content_json` retains payloads
+
+Unknowns (must be measured, not guessed):
+
+- Postgres append throughput versus writer count
+- Lock wait time under concurrent `execute_action`
+- Full `verify_chain` time versus event count, cold and warm cache
+- Storage growth per event / per action payload size
+- Export and offline verification time for large packages
+
+### Benchmark plan (to run later; no results here)
+
+Record hardware, Python version, backend, event count, payload size, and concurrency. Publish method with numbers.
+
+1. **Append throughput:** N signed events, 1 writer and W writers, SQLite and Postgres
+2. **Execute path latency:** `execute_action` with cold and warm `verify_chain`, growing event counts
+3. **Lock contention:** concurrent execute claims on distinct actions and on the same action
+4. **Verification time:** full verify versus cached verify; later, offline package verify
+5. **Storage growth:** bytes on disk per 1,000 events with small and large payloads
+6. **Recovery:** time to verify after reopen
+
+Until those runs exist, do not publish throughput or latency claims.
+
+## 14. Integration certification suite and adapter interface
+
+**Current:** partial.
+
+There is a shared `AdapterBridge` and wrap helpers, plus per-framework modules. Tests cover documented paths, including real extras on CI Python 3.12. There is no written adapter contract, no certification badge, and no suite that every new adapter must pass.
+
+A standardized interface should require:
+
+- Authenticated actor, goal, task
+- Gate before side effect
+- Content hash of the exact arguments that will be executed
+- Fail closed on gate or ledger errors
+- Record result or error
+- Declare read-only tools explicitly
+- Report coverage: wrapped tool names versus process tool names
+
+Certification tests should include the six adversarial scenarios in the roadmap: payload swap, handoff identity spoofing, concurrent double execution, ledger tampering/rollback, multi-hop prompt-injection taint, execution bypass.
+
+## 15. Stable versioned authorization API
+
+**Current:** missing as a published API.
+
+Today's surface is Python `RunLedger`, MCP tools, CLI, and console HTTP. Those work, but they are not a versioned authorization protocol with stable error semantics.
+
+Target request/response fields:
+
+| Field | Purpose |
+| --- | --- |
+| principal | Authenticated actor |
+| action | Action type / tool |
+| target | Resource |
+| payload fingerprint | Content hash of exact arguments |
+| provenance | Input / taint / causal refs |
+| decision | allow / deny / need approval |
+| approval | Human approval ref if any |
+| receipt | Execute claim |
+| evidence ref | Event seq / hash / checkpoint |
+
+Also required: authentication, replay protection, and documented errors (`unauthenticated`, `denied`, `approval_required`, `hash_mismatch`, `tamper`, `conflict`).
+
+MCP already has a subset of these operations. It is a tool protocol, not the stable authorization API.
+
+## 16. Other implementation gaps found in this audit
+
+- CLI `approve` / `reject` skip `verify_chain`; HumanOps does not
+- `execute_action` claim is not bound to observed I/O
+- Adapter records `executed` before the tool runs
+- No ledger event format version
+- Checkpoints are not automatically copied out of the database
+- Default adapters do not record tool outputs as untrusted inputs
+- No dual-control approval
+- Development status remains Alpha; no external production validation
+
+## Dependency on PR #50
+
+If PR #50 merges, install and quickstart improve. None of the gaps in sections 1–15 close. Coverage, anchoring, verifier, lineage, and enterprise identity remain open.
+
+## Related documents
+
+- [`capability-audit.md`](capability-audit.md)
+- [`../security/threat-model.md`](../security/threat-model.md)
+- [`../security/security-architecture.md`](../security/security-architecture.md)
+- [`roadmap.md`](roadmap.md)
