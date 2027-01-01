@@ -138,6 +138,7 @@ def test_ui_server_endpoints_read_only_and_security_headers() -> None:
             assert status == 200
             assert b"FlowTroupe" in body
             assert "default-src 'none'" in headers.get("Content-Security-Policy", "")
+            assert "frame-ancestors 'none'" in headers.get("Content-Security-Policy", "")
             assert headers.get("X-Frame-Options") == "DENY"
             assert headers.get("X-Content-Type-Options") == "nosniff"
 

@@ -469,7 +469,10 @@ def test_record_http_rejects_replay_rebinding_and_bad_nonce(tmp_path: Path) -> N
         statuses: List[int] = []
 
         def racer() -> None:
-            statuses.append(post(raced)[0])
+            try:
+                statuses.append(post(raced)[0])
+            except Exception:
+                statuses.append(599)
 
         threads = [threading.Thread(target=racer) for _ in range(2)]
         for thread in threads:
