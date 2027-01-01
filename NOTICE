@@ -1,4 +1,16 @@
+FlowTroupe
 Copyright (C) 2027 Yizhi Liu.
 
-This program is licensed under the GNU Affero General Public License v3.0 only (SPDX: AGPL-3.0-only).
-See LICENSE for the full license text.
+FlowTroupe uses two licenses. The path decides which one applies.
+
+Apache License 2.0 (SPDX: Apache-2.0), full text in LICENSES/Apache-2.0.txt:
+  flowtroupe_verify.py
+  tools/flowtroupe_audit_verify.py
+  docs/spec/
+
+GNU Affero General Public License v3.0 only (SPDX: AGPL-3.0-only), full text in
+LICENSE and LICENSES/AGPL-3.0-only.txt:
+  everything else, including the whole flowtroupe/ package
+
+Commercial licenses for the AGPL-3.0-only code are available from the copyright
+holder, Yizhi Liu. See LICENSING.md.
