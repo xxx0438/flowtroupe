@@ -219,6 +219,37 @@ class RunLedger:
             )
         return registered, actor
 
+    def _assert_chain_writable(self, verb: str) -> None:
+        """Refuse mutating writes when the hash chain fails verification."""
+        if getattr(self.policy, "fail_closed_on_tamper", True):
+            ok, _count, reason = self.verify_chain()
+            if not ok:
+                raise LedgerIntegrityError(
+                    f"{verb} halted (fail-closed): ledger tamper detected — {reason}"
+                )
+
+    def _attributed_principal_id(
+        self,
+        principal: Principal,
+        principal_id: Optional[str],
+        *,
+        agent_message: str,
+        other_message: str,
+    ) -> str:
+        """Agents and automation may attribute metrics/cost only to themselves."""
+        if (
+            principal_id is not None
+            and principal_id != principal.principal_id
+            and principal.kind != PrincipalKind.HUMAN
+        ):
+            if principal.kind == PrincipalKind.AGENT:
+                raise AuthorizationError(agent_message)
+            raise AuthorizationError(other_message)
+        eff = principal_id or principal.principal_id
+        if principal_id is not None and self.get_principal(eff) is None:
+            raise NotFoundError(f"Principal not found: {eff}")
+        return eff
+
     def _has_registered_human(self) -> bool:
         row = self.storage.conn.execute(
             "SELECT 1 FROM principals WHERE kind = 'human' LIMIT 1"
@@ -2633,15 +2664,17 @@ class RunLedger:
     ) -> CostEntry:
         """Record a cost; agents must belong to the task and can attribute costs only to themselves."""
         principal, signer = self._authenticate_actor(actor, verb="record cost")
-        if (
-            principal.kind == PrincipalKind.AGENT
-            and principal_id is not None
-            and principal_id != principal.principal_id
-        ):
-            raise AuthorizationError(
-                "Agent principals may only record costs attributed to their authenticated principal"
-            )
-        eff_principal_id = principal_id or principal.principal_id
+        self._assert_chain_writable("Recording cost")
+        if not math.isfinite(float(cost_usd)) or float(cost_usd) < 0:
+            raise ValueError("cost_usd must be a finite number >= 0")
+        if int(input_tokens) < 0 or int(output_tokens) < 0:
+            raise ValueError("token counts must be >= 0")
+        eff_principal_id = self._attributed_principal_id(
+            principal,
+            principal_id,
+            agent_message="Agent principals may only record costs attributed to their authenticated principal",
+            other_message="Only a human principal may attribute costs to another principal",
+        )
         task = TaintEngine.assert_agent_task_assignment(
             principal,
             task_id=task_id,
@@ -2758,23 +2791,21 @@ class RunLedger:
     ) -> StepMetrics:
         """Record duration/token/cost for one step. Omitted fields stay unknown (NULL)."""
         principal, signer = self._authenticate_actor(actor, verb="record step metrics")
-        if (
-            principal.kind == PrincipalKind.AGENT
-            and principal_id is not None
-            and principal_id != principal.principal_id
-        ):
-            raise AuthorizationError(
-                "Agent principals may only record metrics attributed to their authenticated principal"
-            )
+        self._assert_chain_writable("Recording step metrics")
         if duration_ms is not None and int(duration_ms) < 0:
             raise ValueError("duration_ms must be >= 0")
         if input_tokens is not None and int(input_tokens) < 0:
             raise ValueError("input_tokens must be >= 0")
         if output_tokens is not None and int(output_tokens) < 0:
             raise ValueError("output_tokens must be >= 0")
-        if cost_usd is not None and float(cost_usd) < 0:
-            raise ValueError("cost_usd must be >= 0")
-        eff_principal_id = principal_id or principal.principal_id
+        if cost_usd is not None and (not math.isfinite(float(cost_usd)) or float(cost_usd) < 0):
+            raise ValueError("cost_usd must be a finite number >= 0")
+        eff_principal_id = self._attributed_principal_id(
+            principal,
+            principal_id,
+            agent_message="Agent principals may only record metrics attributed to their authenticated principal",
+            other_message="Only a human principal may attribute metrics to another principal",
+        )
         task = TaintEngine.assert_agent_task_assignment(
             principal,
             task_id=task_id,

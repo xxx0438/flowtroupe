@@ -11,10 +11,19 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import secrets
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
+
+from flowtroupe.redaction import contains_secret_material
+
+_SECRET_FIELD_RE = re.compile(
+    r"(secret|token|password|passwd|api[_-]?key|authorization|private[_-]?key|credential|access[_-]?key)",
+    re.IGNORECASE,
+)
 
 CLIENTS = ("claude-desktop", "cursor", "vscode", "windsurf", "generic")
 
@@ -107,14 +116,28 @@ def merge_client_config(
 ) -> Dict[str, Any]:
     doc = dict(existing or {})
     key = _servers_key(client)
-    current = dict(doc.get(key) or {})
+    current_raw = doc.get(key) or {}
+    if not isinstance(current_raw, dict):
+        raise ValueError(f"Existing MCP config field {key!r} is not a JSON object")
+    current = dict(current_raw)
     current.update(servers)
     doc[key] = current
     return doc
 
 
+def _reject_symlink(path: Path) -> None:
+    if path.is_symlink():
+        raise ValueError(f"Refusing to read or write MCP config through a symlink: {path}")
+    parent = path.parent
+    if parent.exists() and parent.is_symlink():
+        raise ValueError(f"Refusing to write MCP config into a symlink directory: {parent}")
+
+
 def load_existing_config(path: Optional[Path]) -> Dict[str, Any]:
-    if path is None or not path.is_file():
+    if path is None:
+        return {}
+    _reject_symlink(path)
+    if not path.is_file():
         return {}
     text = path.read_text(encoding="utf-8").strip()
     if not text:
@@ -126,12 +149,42 @@ def load_existing_config(path: Optional[Path]) -> Dict[str, Any]:
 
 
 def backup_config(path: Path) -> Optional[Path]:
+    _reject_symlink(path)
     if not path.is_file():
         return None
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     backup = path.with_name(path.name + ".bak-" + stamp)
-    shutil.copy2(path, backup)
+    suffix = 0
+    while backup.exists() or backup.is_symlink():
+        suffix += 1
+        backup = path.with_name(path.name + ".bak-" + stamp + f"-{suffix}")
+    shutil.copy2(path, backup, follow_symlinks=False)
     return backup
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    _reject_symlink(path)
+    tmp = path.with_name(path.name + ".tmp-" + secrets.token_hex(8))
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists() and not tmp.is_symlink():
+            tmp.unlink()
+
+
+def redact_config_for_display(value: Any, *, field: str = "") -> Any:
+    """Redact secret-looking values before printing a merged MCP config."""
+    if isinstance(value, dict):
+        return {str(k): redact_config_for_display(v, field=str(k)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_config_for_display(item, field=field) for item in value]
+    if isinstance(value, str):
+        if field and _SECRET_FIELD_RE.search(field):
+            return "[REDACTED]"
+        if contains_secret_material(value):
+            return "[REDACTED]"
+    return value
 
 
 def render_mcp_config(
@@ -162,13 +215,17 @@ def render_mcp_config(
     existing = load_existing_config(path)
     merged = merge_client_config(existing, servers, client=client)
     text = json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
+    display = json.dumps(redact_config_for_display(merged), indent=2, ensure_ascii=False) + "\n"
     written = None
     backup = None
     if install:
         if path is None:
             raise ValueError("generic client config has no default path; pass --config-path to install")
+        _reject_symlink(path)
         path.parent.mkdir(parents=True, exist_ok=True)
+        if path.parent.is_symlink():
+            raise ValueError(f"Refusing to write MCP config into a symlink directory: {path.parent}")
         backup = backup_config(path)
-        path.write_text(text, encoding="utf-8")
+        _atomic_write(path, text)
         written = path
-    return text, written, backup
+    return display, written, backup

@@ -11,6 +11,7 @@ and an operator-supplied cost-per-model table.
 from __future__ import annotations
 
 import json
+import math
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -109,6 +110,8 @@ def estimate_cost_usd(
     cost = (input_tokens / 1_000_000.0) * price.input_usd_per_million + (
         output_tokens / 1_000_000.0
     ) * price.output_usd_per_million
+    if not math.isfinite(cost) or cost < 0:
+        return None
     return round(cost, 8)
 
 
@@ -131,7 +134,7 @@ def _as_float(value: Any) -> Optional[float]:
         num = float(value)
     except (TypeError, ValueError):
         return None
-    if num < 0:
+    if num < 0 or not math.isfinite(num):
         return None
     return num
 

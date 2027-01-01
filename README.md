@@ -193,14 +193,14 @@ Competitor descriptions above are limited to their publicly stated tracing and o
 flowtroupe --db ./ledger.db metrics --goal GOAL_ID
 flowtroupe --db ./ledger.db export GOAL_ID --format html -o run.html
 # PDF needs the optional extra:
-pip install 'flowtroupe[pdf]'
+pip install 'flowtroupe[pdf]'   # requires reportlab>=5.1.3
 flowtroupe --db ./ledger.db export GOAL_ID --format pdf -o run.pdf
 
 # Dry-run (default) prints merged Claude Desktop / Cursor / VS Code / Windsurf config
 flowtroupe --db ./ledger.db mcp-config --client cursor \
   --agent-principal-id agent_lead --agent-key-file ./agent_lead.pem \
   --admin-principal-id human_ops --admin-key-file ./human_ops.pem
-# Write only with --install (existing files are backed up first)
+# Write only with --install (existing files are backed up first; symlink paths are refused)
 ```
 
 Optional cost-per-model table (`FLOWTROUPE_METRICS_CONFIG`):
@@ -305,14 +305,14 @@ LangSmith 与 AgentOps 是追踪 / 可观测性产品：它们记录追踪、延
 flowtroupe --db ./ledger.db metrics --goal GOAL_ID
 flowtroupe --db ./ledger.db export GOAL_ID --format html -o run.html
 # PDF 需要可选依赖：
-pip install 'flowtroupe[pdf]'
+pip install 'flowtroupe[pdf]'   # 需要 reportlab>=5.1.3
 flowtroupe --db ./ledger.db export GOAL_ID --format pdf -o run.pdf
 
 # 默认 dry-run，只打印合并后的 Claude Desktop / Cursor / VS Code / Windsurf 配置
 flowtroupe --db ./ledger.db mcp-config --client cursor \
   --agent-principal-id agent_lead --agent-key-file ./agent_lead.pem \
   --admin-principal-id human_ops --admin-key-file ./human_ops.pem
-# 仅在加上 --install 时写入；写入前会先备份已有文件
+# 仅在加上 --install 时写入；写入前会先备份已有文件，并拒绝符号链接路径
 ```
 
 可选的按模型计价表（`FLOWTROUPE_METRICS_CONFIG`）在模型、输入/输出 token 和价格都齐全时才估算美元成本；任一缺失则成本保持未知。

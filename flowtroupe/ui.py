@@ -57,12 +57,9 @@ def _list_param(qs: Dict[str, List[str]], key: str) -> Optional[List[str]]:
 def _mask_target(target: Optional[str]) -> Optional[str]:
     if not target:
         return target
-    if "@" in target:
-        return "[REDACTED]@" + target.split("@", 1)[1]
-    if "://" in target:
-        parsed = urlparse(target)
-        return f"{parsed.scheme}://{parsed.netloc}/[REDACTED]"
-    return target
+    from flowtroupe.redaction import redact_target_host_only
+
+    return redact_target_host_only(target)
 
 
 def build_runs_payload(ledger: RunLedger) -> Dict[str, Any]:
