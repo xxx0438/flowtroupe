@@ -1,0 +1,540 @@
+# Copyright (C) 2027 MachineryAEO.
+# SPDX-License-Identifier: AGPL-3.0-only
+
+"""Self-contained HTML for the human-facing FlowTroupe web app (zero external CDN).
+
+The page renders everything with DOM APIs and textContent, never innerHTML with
+ledger data, so payload text cannot inject markup.
+"""
+
+from __future__ import annotations
+
+import json
+_CSS = r"""
+:root { --bg:#f6f7fb; --panel:#ffffff; --panel2:#f1f3f9; --border:#e3e6ef; --text:#1b2030; --muted:#667085; --accent:#4f6bed; --accent-soft:#e9edff; --ok:#15803d; --ok-bg:#e8f7ee; --warn:#b45309; --warn-bg:#fff5e6; --danger:#b42318; --danger-bg:#fdecea; --shadow:0 1px 2px rgba(16,24,40,.05),0 4px 16px rgba(16,24,40,.05); --sans:system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif; --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0f1320; --panel:#171c2b; --panel2:#1e2436; --border:#2a3147; --text:#e8ebf3; --muted:#98a2b8; --accent:#8ea2ff; --accent-soft:#232b4a; --ok:#4ade80; --ok-bg:#12301f; --warn:#fbbf24; --warn-bg:#3a2a10; --danger:#f87171; --danger-bg:#3b1717; --shadow:none; } .ft-flow-bg{fill:#171c2b !important} .ft-lane-bg{fill:#1b2133 !important} .ft-flow text{fill:#e8ebf3 !important} .ft-node-box{fill:#171c2b !important} }
+* { box-sizing:border-box; }
+body { margin:0; font-family:var(--sans); background:var(--bg); color:var(--text); line-height:1.55; font-size:15px; }
+header { position:sticky; top:0; z-index:5; display:flex; align-items:center; gap:18px; padding:14px 28px; background:var(--panel); border-bottom:1px solid var(--border); flex-wrap:wrap; }
+.brand { font-weight:700; font-size:18px; letter-spacing:-.01em; }
+.brand span { color:var(--accent); }
+nav { display:flex; gap:4px; background:var(--panel2); padding:4px; border-radius:10px; }
+nav button { border:0; background:transparent; color:var(--muted); padding:7px 14px; border-radius:8px; cursor:pointer; font:inherit; font-weight:500; }
+nav button.active { background:var(--panel); color:var(--text); box-shadow:var(--shadow); }
+.spacer { flex:1; }
+.who { font-size:13px; color:var(--muted); }
+select, input, textarea { font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:7px 10px; }
+button.btn { font:inherit; border:1px solid var(--border); background:var(--panel); color:var(--text); border-radius:8px; padding:7px 13px; cursor:pointer; font-weight:500; }
+button.btn:hover { border-color:var(--accent); }
+button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+button.danger { color:var(--danger); border-color:var(--danger); }
+.layout { display:grid; grid-template-columns:290px 1fr; gap:24px; padding:24px 28px 60px; max-width:1500px; margin:0 auto; }
+aside h3, .panel h3 { margin:0 0 10px; font-size:12px; text-transform:uppercase; letter-spacing:.07em; color:var(--muted); }
+.run { padding:12px 14px; border:1px solid var(--border); background:var(--panel); border-radius:12px; margin-bottom:8px; cursor:pointer; }
+.run.active { border-color:var(--accent); background:var(--accent-soft); }
+.run .t { font-weight:600; }
+.run .m { font-size:12.5px; color:var(--muted); margin-top:2px; }
+.panel { background:var(--panel); border:1px solid var(--border); border-radius:16px; padding:20px 22px; box-shadow:var(--shadow); margin-bottom:20px; }
+.summary h2 { margin:0 0 8px; font-size:22px; letter-spacing:-.01em; }
+.summary p { margin:4px 0; }
+.banner { display:flex; gap:10px; align-items:center; padding:10px 14px; border-radius:10px; margin-top:14px; font-weight:500; }
+.banner.ok { background:var(--ok-bg); color:var(--ok); }
+.banner.bad { background:var(--danger-bg); color:var(--danger); }
+.banner.info { background:var(--accent-soft); color:var(--accent); }
+.attention { margin-top:14px; display:flex; flex-direction:column; gap:8px; }
+.att { display:flex; gap:10px; padding:10px 14px; border-radius:10px; background:var(--warn-bg); color:var(--warn); }
+.att.blocked, .att.tamper { background:var(--danger-bg); color:var(--danger); }
+.att.pending { background:var(--accent-soft); color:var(--accent); }
+.toolbar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:14px; }
+.chip { border:1px solid var(--border); background:var(--panel); border-radius:999px; padding:4px 11px; font-size:13px; cursor:pointer; display:inline-flex; gap:6px; align-items:center; text-decoration:none; color:var(--text); }
+.chip.active { border-color:var(--accent); background:var(--accent-soft); }
+.dot { width:9px; height:9px; border-radius:50%; display:inline-block; }
+.group-title { font-weight:650; margin:18px 0 8px; font-size:15px; }
+.ev { display:grid; grid-template-columns:6px 1fr auto; gap:14px; background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:12px 14px; margin-bottom:8px; }
+.ev .bar { border-radius:4px; background:var(--border); }
+.ev.blocked { border-color:color-mix(in srgb, var(--danger) 40%, var(--border)); }
+.ev .s { font-size:15px; }
+.ev .meta, .meta { font-size:12.5px; color:var(--muted); margin-top:3px; }
+.ev details { margin-top:8px; }
+.ev summary { cursor:pointer; font-size:12.5px; color:var(--accent); }
+pre { font-family:var(--mono); font-size:12px; background:var(--panel2); padding:10px; border-radius:8px; overflow:auto; white-space:pre-wrap; word-break:break-all; }
+.setup { font-size:13.5px; color:var(--muted); padding:6px 12px; }
+.flowwrap { overflow-x:auto; border:1px solid var(--border); border-radius:12px; background:var(--panel); }
+.ops-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:16px; }
+.ops-grid form { display:flex; flex-direction:column; gap:8px; }
+.ops-grid label { font-size:13px; color:var(--muted); display:flex; flex-direction:column; gap:3px; }
+.pending-card { border:1px solid var(--border); border-left:4px solid var(--accent); border-radius:12px; padding:14px 16px; margin-bottom:10px; background:var(--panel); }
+.row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.hidden { display:none !important; }
+table { width:100%; border-collapse:collapse; font-size:13.5px; }
+td, th { text-align:left; padding:7px 8px; border-bottom:1px solid var(--border); vertical-align:top; }
+.toast { position:fixed; right:20px; bottom:20px; background:var(--text); color:var(--bg); padding:10px 16px; border-radius:10px; box-shadow:var(--shadow); max-width:480px; z-index:9; }
+.login { max-width:420px; margin:60px auto; }
+a { color:var(--accent); }
+@media (max-width: 900px) { .layout { grid-template-columns:1fr; padding:16px; } }
+"""
+
+_JS = r"""
+(function () {
+  "use strict";
+  var CFG = window.__FT__ || {};
+  var lang = CFG.lang || "en";
+  var L = {
+    en: { story: "Story", flow: "Flowchart", approvals: "Approvals", manage: "Manage", log: "Technical log", runs: "Runs", summary: "What happened", attention: "Needs attention", byAgent: "By participant", byTask: "By task", byTime: "By time", all: "All", details: "Show technical details", setup: "setup records collapsed", exportJson: "Export JSON", exportJsonl: "Export JSONL", approve: "Approve", deny: "Deny", execute: "Execute", reason: "Reason (optional)", nothing: "Nothing is waiting for approval.", signin: "Enter the access token", signinBtn: "Continue", viewer: "Viewer mode: operations are off. Start the server with --as <human_id> --key-file <pem> to let a human operate.", acting: "Acting as", verified: "Ledger verified", failed: "Ledger verification failed", openLog: "Open in technical log", run: "Run", saved: "Done", langBtn: "中文" },
+    zh: { story: "动态", flow: "流程图", approvals: "审批", manage: "管理", log: "技术日志", runs: "运行", summary: "发生了什么", attention: "需要关注", byAgent: "按参与者", byTask: "按任务", byTime: "按时间", all: "全部", details: "显示技术细节", setup: "条设置记录已折叠", exportJson: "导出 JSON", exportJsonl: "导出 JSONL", approve: "批准", deny: "拒绝", execute: "执行", reason: "理由（可选）", nothing: "目前没有等待审批的动作。", signin: "请输入访问令牌", signinBtn: "继续", viewer: "查看模式：操作已关闭。使用 --as <human_id> --key-file <pem> 启动服务后，人员即可在页面上操作。", acting: "当前操作人", verified: "账本校验通过", failed: "账本校验失败", openLog: "在技术日志中查看", run: "运行", saved: "已完成", langBtn: "EN" }
+  };
+  function t(k) { return (L[lang] || L.en)[k] || k; }
+  var state = { goal: null, view: CFG.view || "story", group: "task", agent: null, csrf: null, mode: null, lastSeq: -1, story: null };
+  var layout = document.getElementById("app-layout");
+  var app = document.getElementById("app");
+
+  function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined && text !== null) n.textContent = String(text); return n; }
+  function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
+  function toast(msg) { var old = document.querySelector(".toast"); if (old) old.remove(); var n = el("div", "toast", msg); document.body.appendChild(n); setTimeout(function () { n.remove(); }, 4500); }
+  function qs(params) { var p = new URLSearchParams(); Object.keys(params || {}).forEach(function (k) { if (params[k] !== null && params[k] !== undefined && params[k] !== "") p.set(k, params[k]); }); var s = p.toString(); return s ? "?" + s : ""; }
+  function api(path, opts) {
+    opts = opts || {};
+    var headers = { "Accept": "application/json" };
+    if (opts.body !== undefined) { headers["Content-Type"] = "application/json"; }
+    if (opts.write && state.csrf) headers["X-CSRF-Token"] = state.csrf;
+    return fetch(path, { method: opts.method || "GET", headers: headers, credentials: "same-origin", body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined }).then(function (r) {
+      return r.text().then(function (txt) { var data = {}; try { data = txt ? JSON.parse(txt) : {}; } catch (e) { data = {}; } if (r.status === 401 && path !== "/api/session") { showLogin(); } if (!r.ok) { var err = new Error(data.error || ("HTTP " + r.status)); err.status = r.status; throw err; } return data; });
+    });
+  }
+  function relTime(iso) {
+    var d = new Date(iso); if (isNaN(d.getTime())) return "";
+    var diff = (Date.now() - d.getTime()) / 1000;
+    var rtf = new Intl.RelativeTimeFormat(lang === "zh" ? "zh-CN" : "en", { numeric: "auto" });
+    var rel;
+    if (Math.abs(diff) < 60) rel = rtf.format(-Math.round(diff), "second");
+    else if (Math.abs(diff) < 3600) rel = rtf.format(-Math.round(diff / 60), "minute");
+    else if (Math.abs(diff) < 86400) rel = rtf.format(-Math.round(diff / 3600), "hour");
+    else rel = rtf.format(-Math.round(diff / 86400), "day");
+    var local = d.toLocaleString(lang === "zh" ? "zh-CN" : "en-GB", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    return rel + " · " + local;
+  }
+  function sentence(ev) { return lang === "zh" ? ev.sentence_zh : ev.sentence_en; }
+  function bucketLabel(bucket) {
+    if (bucket === "agent") return lang === "zh" ? "智能体 " : "Agent ";
+    if (bucket === "human") return lang === "zh" ? "人员 " : "Person ";
+    return lang === "zh" ? "自动化 " : "Automation ";
+  }
+  function participantLabel(p) { return bucketLabel(p.bucket) + String(p.number).padStart(2, "0") + " · " + p.name; }
+
+  function showLogin() {
+    layout.classList.add("hidden");
+    clear(app);
+    var box = el("div", "panel login");
+    box.appendChild(el("h2", null, t("signin")));
+    var inp = el("input"); inp.type = "password"; inp.autocomplete = "off"; inp.style.width = "100%"; inp.id = "token-input";
+    var btn = el("button", "btn primary", t("signinBtn")); btn.id = "token-submit";
+    var msg = el("div", "meta");
+    function submit() { api("/api/session", { method: "POST", body: { token: inp.value } }).then(function () { boot(); }).catch(function (e) { msg.textContent = e.message; }); }
+    btn.addEventListener("click", submit);
+    inp.addEventListener("keydown", function (e) { if (e.key === "Enter") submit(); });
+    box.appendChild(inp); box.appendChild(el("p")); box.appendChild(btn); box.appendChild(msg);
+    app.appendChild(box);
+  }
+
+  function renderNav() {
+    document.querySelectorAll("nav button").forEach(function (b) {
+      b.textContent = t(b.dataset.view);
+      b.classList.toggle("active", b.dataset.view === state.view);
+    });
+    document.getElementById("lang").textContent = t("langBtn");
+    document.getElementById("runs-title").textContent = t("runs");
+  }
+
+  function loadRuns() {
+    return api("/api/runs").then(function (data) {
+      var list = document.getElementById("runs"); clear(list);
+      var runs = data.runs || [];
+      if (!state.goal && runs.length) state.goal = runs[runs.length - 1].goal_id;
+      runs.forEach(function (r) {
+        var c = el("div", "run" + (r.goal_id === state.goal ? " active" : ""));
+        c.appendChild(el("div", "t", r.name));
+        var bits = [r.task_count + (lang === "zh" ? " 个任务" : " tasks")];
+        if (r.blocked_executions) bits.push(r.blocked_executions + (lang === "zh" ? " 个被拦截" : " blocked"));
+        c.appendChild(el("div", "m", bits.join(" · ")));
+        c.addEventListener("click", function () { state.goal = r.goal_id; state.agent = null; refresh(true); });
+        list.appendChild(c);
+      });
+    });
+  }
+
+  function eventNode(ev, colors) {
+    var row = el("div", "ev" + (ev.attention === "blocked" || ev.attention === "tamper" ? " blocked" : ""));
+    row.id = "ev-" + ev.seq;
+    var bar = el("div", "bar");
+    if (ev.actor_id && colors[ev.actor_id]) bar.style.background = colors[ev.actor_id];
+    if (ev.attention === "blocked") bar.style.background = "var(--danger)";
+    row.appendChild(bar);
+    var body = el("div");
+    var icon = ev.attention === "blocked" ? "⛔ " : ev.attention === "tainted" ? "⚠️ " : ev.attention === "tamper" ? "🛑 " : "";
+    body.appendChild(el("div", "s", icon + sentence(ev)));
+    var who = "";
+    if (ev.actor_number) who = bucketLabel(ev.actor_bucket) + String(ev.actor_number).padStart(2, "0") + " · ";
+    var bad = ev.signature_valid === false || ev.chain_valid === false;
+    body.appendChild(el("div", "meta", who + relTime(ev.occurred_at) + (bad ? (lang === "zh" ? " · ⚠ 签名或链校验失败" : " · ⚠ signature or chain check failed") : "")));
+    var det = el("details");
+    det.appendChild(el("summary", null, t("details")));
+    var pre = el("pre", null, "");
+    det.addEventListener("toggle", function () {
+      if (det.open && !pre.textContent) {
+        api("/api/event" + qs({ event_id: ev.event_id })).then(function (d) { pre.textContent = JSON.stringify(d, null, 2); }).catch(function (e) { pre.textContent = e.message; });
+      }
+    });
+    det.appendChild(pre);
+    var link = el("a", null, t("openLog")); link.href = "/log#seq-" + ev.seq; link.style.fontSize = "12.5px"; link.style.marginLeft = "10px";
+    det.appendChild(link);
+    body.appendChild(det);
+    row.appendChild(body);
+    row.appendChild(el("div", "meta", "#" + ev.seq));
+    return row;
+  }
+
+  function renderStory(story) {
+    var main = document.getElementById("main"); clear(main);
+    var colors = {};
+    var palette = ["#4f6bed", "#0f9d8a", "#d97706", "#b0418e", "#2f855a", "#c2410c", "#5b6b8c", "#7c3aed", "#0e7490", "#a16207"];
+    (story.participants || []).forEach(function (p, i) { colors[p.id] = palette[i % palette.length]; });
+
+    var card = el("section", "panel summary");
+    card.appendChild(el("div", "meta", t("summary")));
+    card.appendChild(el("h2", null, story.title));
+    (story.summary || []).forEach(function (s) { card.appendChild(el("p", null, s)); });
+    var integ = story.integrity || {};
+    card.appendChild(el("div", "banner " + (integ.ok ? "ok" : "bad"), (integ.ok ? "✓ " + t("verified") : "✕ " + t("failed")) + " · " + integ.events + (lang === "zh" ? " 条事件" : " events")));
+    if (state.mode !== "write") card.appendChild(el("div", "banner info", t("viewer")));
+    if ((story.attention || []).length) {
+      var att = el("div", "attention");
+      att.appendChild(el("strong", null, t("attention")));
+      story.attention.forEach(function (a) { att.appendChild(el("div", "att " + a.kind, (a.kind === "blocked" ? "⛔ " : a.kind === "budget" ? "💸 " : a.kind === "pending" ? "⏳ " : "🛑 ") + a.text)); });
+      card.appendChild(att);
+    }
+    main.appendChild(card);
+
+    var panel = el("section", "panel");
+    var tb = el("div", "toolbar");
+    [["task", t("byTask")], ["agent", t("byAgent")], ["time", t("byTime")]].forEach(function (g) {
+      var b = el("button", "chip" + (state.group === g[0] ? " active" : ""), g[1]);
+      b.addEventListener("click", function () { state.group = g[0]; renderStory(state.story); });
+      tb.appendChild(b);
+    });
+    tb.appendChild(el("span", "spacer"));
+    var all = el("button", "chip" + (!state.agent ? " active" : ""), t("all"));
+    all.addEventListener("click", function () { state.agent = null; renderStory(state.story); });
+    tb.appendChild(all);
+    (story.participants || []).forEach(function (p) {
+      var c = el("button", "chip" + (state.agent === p.id ? " active" : ""));
+      var d = el("span", "dot"); d.style.background = colors[p.id]; c.appendChild(d); c.appendChild(document.createTextNode(participantLabel(p)));
+      c.addEventListener("click", function () { state.agent = state.agent === p.id ? null : p.id; renderStory(state.story); });
+      tb.appendChild(c);
+    });
+    panel.appendChild(tb);
+
+    var events = (story.events || []).filter(function (e) { return !state.agent || e.actor_id === state.agent; });
+    var setup = events.filter(function (e) { return e.setup; });
+    var rest = events.filter(function (e) { return !e.setup; });
+    if (setup.length) {
+      var sd = el("details", "setup");
+      sd.appendChild(el("summary", null, setup.length + " " + t("setup")));
+      setup.forEach(function (e) { sd.appendChild(eventNode(e, colors)); });
+      panel.appendChild(sd);
+    }
+    if (state.group === "time") {
+      rest.slice().sort(function (a, b) { return b.seq - a.seq; }).forEach(function (e) { panel.appendChild(eventNode(e, colors)); });
+    } else if (state.group === "agent") {
+      var groups = {}; var gorder = [];
+      rest.forEach(function (e) { var k = e.actor_id || "?"; if (!groups[k]) { groups[k] = []; gorder.push(k); } groups[k].push(e); });
+      gorder.forEach(function (k) {
+        var p = (story.participants || []).filter(function (x) { return x.id === k; })[0];
+        panel.appendChild(el("div", "group-title", p ? participantLabel(p) : k));
+        groups[k].forEach(function (e) { panel.appendChild(eventNode(e, colors)); });
+      });
+    } else {
+      var byTask = {}; var order = [];
+      rest.forEach(function (e) { var k = e.task_id || "_"; if (!byTask[k]) { byTask[k] = []; order.push(k); } byTask[k].push(e); });
+      order.forEach(function (k) {
+        var title = byTask[k][0].task_title;
+        panel.appendChild(el("div", "group-title", title ? ((lang === "zh" ? "任务：" : "Task: ") + title) : (lang === "zh" ? "目标层面" : "Goal level")));
+        byTask[k].forEach(function (e) { panel.appendChild(eventNode(e, colors)); });
+      });
+    }
+    main.appendChild(panel);
+  }
+
+  function renderFlow() {
+    var main = document.getElementById("main"); clear(main);
+    return api("/api/flow" + qs({ goal_id: state.goal, lang: lang, format: "json" })).then(function (model) {
+      var panel = el("section", "panel");
+      panel.appendChild(el("h2", null, model.title));
+      var tb = el("div", "toolbar");
+      ["svg", "mermaid", "json"].forEach(function (f) {
+        var a = el("a", "chip", (lang === "zh" ? "下载 " : "Download ") + f.toUpperCase());
+        a.href = "/api/flow" + qs({ goal_id: state.goal, lang: lang, format: f, download: 1 });
+        tb.appendChild(a);
+      });
+      panel.appendChild(tb);
+      var wrap = el("div", "flowwrap");
+      panel.appendChild(wrap);
+      var detail = el("div", "panel"); detail.style.marginTop = "14px"; detail.id = "flow-detail";
+      detail.appendChild(el("div", "meta", lang === "zh" ? "点击流程图中的方框查看说明。" : "Click a box in the flowchart to see what happened."));
+      panel.appendChild(detail);
+      main.appendChild(panel);
+      return fetch("/api/flow" + qs({ goal_id: state.goal, lang: lang, format: "svg" }), { credentials: "same-origin" }).then(function (r) { return r.text(); }).then(function (svgText) {
+        var doc = new DOMParser().parseFromString(svgText, "image/svg+xml");
+        var node = document.importNode(doc.documentElement, true);
+        wrap.appendChild(node);
+        node.querySelectorAll("[data-step]").forEach(function (g) {
+          g.style.cursor = "pointer";
+          g.addEventListener("click", function () {
+            var id = g.getAttribute("data-step");
+            var st = (model.steps || []).filter(function (s) { return s.id === id; })[0];
+            clear(detail);
+            if (!st) return;
+            detail.appendChild(el("p", null, st.text));
+            if (st.seq) { var a = el("a", null, t("openLog") + " (#" + st.seq + ")"); a.href = "/log#seq-" + st.seq; detail.appendChild(a); }
+          });
+        });
+      });
+    });
+  }
+
+  function op(name, body, after) {
+    return api("/api/ops/" + name, { method: "POST", body: body, write: true }).then(function (res) {
+      toast(t("saved") + " · " + (res.events || []).map(function (e) { return e.event_type; }).join(", "));
+      refresh(true);
+      if (after) after(res);
+      return res;
+    }).catch(function (e) { toast(e.message); });
+  }
+
+  function field(form, label, name, type) {
+    var l = el("label", null, label);
+    var i = type === "textarea" ? el("textarea") : el("input");
+    if (type && type !== "textarea") i.type = type;
+    i.name = name;
+    l.appendChild(i); form.appendChild(l); return i;
+  }
+  function formData(form) { var o = {}; Array.prototype.forEach.call(form.elements, function (i) { if (!i.name) return; o[i.name] = i.type === "checkbox" ? i.checked : i.value; }); return o; }
+
+  function renderApprovals() {
+    var main = document.getElementById("main"); clear(main);
+    return api("/api/pending" + qs({ goal_id: state.goal })).then(function (data) {
+      var panel = el("section", "panel");
+      panel.appendChild(el("h2", null, t("approvals")));
+      if (state.mode !== "write") panel.appendChild(el("div", "banner info", t("viewer")));
+      var items = data.pending || [];
+      if (!items.length) panel.appendChild(el("p", "meta", t("nothing")));
+      items.forEach(function (a) {
+        var c = el("div", "pending-card");
+        c.setAttribute("data-action", a.action_id);
+        c.appendChild(el("div", null, lang === "zh" ? a.sentence_zh : a.sentence_en));
+        var row = el("div", "row");
+        var reason = el("input"); reason.placeholder = t("reason"); reason.className = "reason";
+        row.appendChild(reason);
+        if (state.mode === "write") {
+          var ok = el("button", "btn primary approve", t("approve"));
+          ok.addEventListener("click", function () { op("approve", { action_id: a.action_id, reason: reason.value }); });
+          var no = el("button", "btn danger deny", t("deny"));
+          no.addEventListener("click", function () { op("deny", { action_id: a.action_id, reason: reason.value }); });
+          row.appendChild(ok); row.appendChild(no);
+        }
+        c.appendChild(row);
+        panel.appendChild(c);
+      });
+      var approved = data.approved_not_executed || [];
+      if (approved.length) {
+        panel.appendChild(el("h3", null, lang === "zh" ? "已批准、尚未执行" : "Approved, not yet executed"));
+        approved.forEach(function (a) {
+          var c = el("div", "pending-card");
+          c.appendChild(el("div", null, lang === "zh" ? a.sentence_zh : a.sentence_en));
+          if (state.mode === "write") {
+            var ex = el("button", "btn primary execute", t("execute"));
+            ex.addEventListener("click", function () { op("execute", { action_id: a.action_id }); });
+            c.appendChild(ex);
+          }
+          panel.appendChild(c);
+        });
+      }
+      main.appendChild(panel);
+    });
+  }
+
+  var FORMS = [
+    ["create_goal", { en: "Create a goal", zh: "创建目标" }, [["name", "text"]]],
+    ["assign_task", { en: "Assign a task", zh: "分配任务" }, [["goal_id", "text"], ["to_principal_id", "text"], ["title", "text"], ["parent_task_id", "text"]]],
+    ["set_budget", { en: "Set a goal budget", zh: "设置目标预算" }, [["goal_id", "text"], ["max_cost_usd", "number"]]],
+    ["grant_permission", { en: "Grant a permission", zh: "授予权限" }, [["agent_id", "text"], ["action", "text"], ["target_pattern", "text"], ["require_untainted", "checkbox"]]],
+    ["revoke_permission", { en: "Revoke a permission", zh: "撤销权限" }, [["permission_id", "text"]]],
+    ["edit_permission", { en: "Edit a permission (revoke + re-grant)", zh: "修改权限（撤销后重新授予）" }, [["permission_id", "text"], ["action", "text"], ["target_pattern", "text"]]],
+    ["register_principal", { en: "Register a participant", zh: "登记参与者" }, [["principal_id", "text"], ["name", "text"], ["kind", "text"], ["agent_number", "number"]]],
+    ["record_input", { en: "Mark an input untrusted", zh: "标记不可信输入" }, [["task_id", "text"], ["content", "textarea"], ["source_label", "text"]]],
+    ["rollback_memory", { en: "Roll back shared memory", zh: "回滚共享记忆" }, [["memory_key", "text"], ["target_memory_event_id", "text"], ["reason", "text"]]],
+    ["clear_taint", { en: "Clear a taint mark", zh: "清除污染标记" }, [["principal_id", "text"], ["reason", "text"]]],
+    ["record_outcome", { en: "Record outcome feedback", zh: "记录结果反馈" }, [["outcome_type", "text"], ["action_id", "text"], ["task_id", "text"]]],
+    ["cancel", { en: "Cancel an action", zh: "取消动作" }, [["action_id", "text"], ["reason", "text"]]],
+    ["counterfactual", { en: "What-if replay (simulation only)", zh: "假设推演（仅模拟）" }, [["deny_action_ids", "text"], ["revoke_permission_ids", "text"], ["mark_inputs_untrusted", "text"]]]
+  ];
+
+  function renderManage() {
+    var main = document.getElementById("main"); clear(main);
+    var panel = el("section", "panel");
+    panel.appendChild(el("h2", null, t("manage")));
+    if (state.mode !== "write") panel.appendChild(el("div", "banner info", t("viewer")));
+    var grid = el("div", "ops-grid");
+    FORMS.forEach(function (f) {
+      var card = el("div", "panel"); card.style.margin = "0";
+      card.appendChild(el("h3", null, f[1][lang] || f[1].en));
+      var form = el("form");
+      f[2].forEach(function (fd) { field(form, fd[0], fd[0], fd[1]); });
+      var btn = el("button", "btn primary", f[0] === "counterfactual" ? t("run") : (lang === "zh" ? "提交" : "Submit"));
+      btn.type = "button";
+      if (state.mode !== "write" && f[0] !== "counterfactual") btn.disabled = true;
+      var out = el("pre", "hidden");
+      btn.addEventListener("click", function () {
+        var body = formData(form);
+        if (state.goal && ("goal_id" in body) && !body.goal_id) body.goal_id = state.goal;
+        if (f[0] === "counterfactual") {
+          var req = state.mode === "write"
+            ? api("/api/ops/counterfactual", { method: "POST", body: body, write: true }).then(function (r) { return r.result; })
+            : api("/api/counterfactual" + qs({ goal_id: state.goal, deny_action: body.deny_action_ids }));
+          req.then(function (r) { out.classList.remove("hidden"); out.textContent = JSON.stringify((r && r.summary) || r, null, 2); }).catch(function (e) { toast(e.message); });
+          return;
+        }
+        op(f[0], body, function (res) {
+          if (res.result && res.result.private_key_pem) { out.classList.remove("hidden"); out.textContent = res.result.private_key_pem; }
+        });
+      });
+      form.appendChild(btn); form.appendChild(out);
+      card.appendChild(form);
+      grid.appendChild(card);
+    });
+    panel.appendChild(grid);
+    main.appendChild(panel);
+    return api("/api/permissions").then(function (data) {
+      var p = el("section", "panel");
+      p.appendChild(el("h3", null, lang === "zh" ? "当前权限" : "Current permissions"));
+      var table = el("table");
+      (data.permissions || []).forEach(function (x) {
+        var tr = el("tr");
+        [x.permission_id, x.agent_name || x.agent_id, x.action, x.target_pattern || "*", x.active ? (lang === "zh" ? "有效" : "active") : (lang === "zh" ? "已撤销/过期" : "inactive")].forEach(function (v) { tr.appendChild(el("td", null, v)); });
+        table.appendChild(tr);
+      });
+      p.appendChild(table);
+      main.appendChild(p);
+    });
+  }
+
+  function renderLog() {
+    var main = document.getElementById("main"); clear(main);
+    return api("/api/timeline" + qs({ goal_id: state.goal })).then(function (data) {
+      var panel = el("section", "panel");
+      panel.appendChild(el("h2", null, t("log")));
+      var tb = el("div", "toolbar");
+      var a1 = el("a", "chip", t("exportJson")); a1.href = "/api/export" + qs({ goal_id: state.goal, format: "json" });
+      var a2 = el("a", "chip", t("exportJsonl")); a2.href = "/api/export" + qs({ goal_id: state.goal, format: "jsonl" });
+      tb.appendChild(a1); tb.appendChild(a2);
+      panel.appendChild(tb);
+      var table = el("table");
+      var head = el("tr");
+      ["#", lang === "zh" ? "时间 (UTC)" : "Time (UTC)", lang === "zh" ? "事件" : "Event", lang === "zh" ? "实体" : "Entity", lang === "zh" ? "操作者" : "Actor", lang === "zh" ? "校验" : "Verify", ""].forEach(function (h) { head.appendChild(el("th", null, h)); });
+      table.appendChild(head);
+      (data.timeline || []).forEach(function (ev) {
+        var tr = el("tr"); tr.id = "seq-" + ev.seq;
+        [ev.seq, ev.occurred_at, ev.event_type, ev.entity_id, ev.actor_id || "", (ev.signature_valid === false || ev.chain_valid === false) ? "FAIL" : "ok"].forEach(function (v) { tr.appendChild(el("td", null, v)); });
+        var td = el("td");
+        var d = el("details"); d.appendChild(el("summary", null, "JSON")); d.appendChild(el("pre", null, JSON.stringify(ev, null, 2)));
+        td.appendChild(d); tr.appendChild(td);
+        table.appendChild(tr);
+      });
+      panel.appendChild(table);
+      main.appendChild(panel);
+      if (location.hash) { var target = document.getElementById(location.hash.slice(1)); if (target) { target.scrollIntoView(); target.style.outline = "2px solid var(--accent)"; } }
+    });
+  }
+
+  function refresh(force) {
+    renderNav();
+    var who = document.getElementById("who");
+    who.textContent = state.mode === "write" ? (t("acting") + " " + (state.human || "")) : (lang === "zh" ? "查看模式" : "Viewer mode");
+    return loadRuns().then(function () {
+      if (state.view === "story") {
+        return api("/api/story" + qs({ goal_id: state.goal, lang: lang })).then(function (s) {
+          var last = (s.events || []).length ? s.events[s.events.length - 1].seq : 0;
+          var key = last + ":" + lang + ":" + state.goal;
+          if (force || key !== state.lastSeq || !state.story) { state.story = s; state.lastSeq = key; renderStory(s); }
+        });
+      }
+      if (!force) return null;
+      if (state.view === "flow") return renderFlow();
+      if (state.view === "approvals") return renderApprovals();
+      if (state.view === "manage") return renderManage();
+      if (state.view === "log") return renderLog();
+      return null;
+    }).catch(function (e) { if (e.status !== 401) toast(e.message); });
+  }
+
+  function boot() {
+    api("/api/session").then(function (s) {
+      layout.classList.remove("hidden"); clear(app);
+      state.csrf = s.csrf || null; state.mode = s.mode; state.human = s.human_name || s.human_id;
+      if (s.lang && !CFG.langLocked) lang = s.lang;
+      document.documentElement.lang = lang;
+      refresh(true);
+    }).catch(function (e) { if (e.status === 401) showLogin(); else toast(e.message); });
+  }
+
+  document.querySelectorAll("nav button").forEach(function (b) {
+    b.addEventListener("click", function () { state.view = b.dataset.view; history.replaceState(null, "", b.dataset.view === "story" ? "/" : "/" + b.dataset.view); refresh(true); });
+  });
+  document.getElementById("lang").addEventListener("click", function () { lang = lang === "zh" ? "en" : "zh"; refresh(true); });
+  setInterval(function () { if (state.view === "story") refresh(false); else if (state.view === "approvals") refresh(true); }, 3000);
+  boot();
+})();
+"""
+
+_BODY = """<!DOCTYPE html>
+<html lang="__LANG__">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlowTroupe</title>
+<style>__CSS__</style>
+</head>
+<body>
+<header>
+  <div class="brand">Flow<span>Troupe</span></div>
+  <nav>
+    <button data-view="story"></button>
+    <button data-view="flow"></button>
+    <button data-view="approvals"></button>
+    <button data-view="manage"></button>
+    <button data-view="log"></button>
+  </nav>
+  <div class="spacer"></div>
+  <div class="who" id="who"></div>
+  <button class="btn" id="lang"></button>
+</header>
+<div class="layout" id="app-layout">
+  <aside><h3 id="runs-title"></h3><div id="runs"></div></aside>
+  <main id="main"></main>
+</div>
+<div id="app"></div>
+<script>window.__FT__ = __CFG__;</script>
+<script>__JS__</script>
+</body>
+</html>
+"""
+
+
+def render_app_html(lang: str = "en", view: str = "story", lang_locked: bool = False) -> str:
+    lang = "zh" if str(lang).lower().startswith("zh") else "en"
+    cfg = json.dumps({"lang": lang, "view": view, "langLocked": bool(lang_locked)}).replace("<", "\\u003c")
+    return (
+        _BODY.replace("__LANG__", lang)
+        .replace("__CSS__", _CSS)
+        .replace("__CFG__", cfg)
+        .replace("__JS__", _JS)
+    )

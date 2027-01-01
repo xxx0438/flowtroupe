@@ -775,8 +775,13 @@ def clear_principal_taint_cmd(
 @main.command("ui")
 @click.option("--host", default="127.0.0.1", show_default=True, help="Bind host (defaults to loopback 127.0.0.1).")
 @click.option("--port", default=8765, show_default=True, type=int, help="Bind port.")
-@click.option("--token", envvar="FLOWTROUPE_UI_TOKEN", default=None, help="Optional access token (Bearer / X-FlowTroupe-Token / ?token=).")
+@click.option("--token", envvar="FLOWTROUPE_UI_TOKEN", default=None, help="Access token (Bearer / X-FlowTroupe-Token / ?token=). Required for operations; generated if omitted in write mode.")
 @click.option("--include-raw", is_flag=True, default=False, help="UNSAFE: expose redacted raw fields instead of default-deny structural hashes.")
+@click.option("--as", "as_principal", envvar="FLOWTROUPE_UI_AS", default=None, help="Registered HUMAN principal whose key signs every operation made from the UI.")
+@click.option("--key-file", "ui_key_file", envvar="FLOWTROUPE_UI_KEY_FILE", default=None, help="Ed25519 PEM private key of the --as human principal.")
+@click.option("--read-only", "read_only", is_flag=True, default=False, help="Viewer mode: disable all operations.")
+@click.option("--lang", type=click.Choice(["en", "zh", "auto"]), default="auto", show_default=True, help="UI language (auto uses the browser Accept-Language).")
+@click.option("--allow-remote", is_flag=True, default=False, help="Allow binding to a non-loopback host (requires --token).")
 @click.pass_context
 def ui_cmd(
     ctx: click.Context,
@@ -784,25 +789,73 @@ def ui_cmd(
     port: int,
     token: Optional[str],
     include_raw: bool,
+    as_principal: Optional[str],
+    ui_key_file: Optional[str],
+    read_only: bool,
+    lang: str,
+    allow_remote: bool,
 ) -> None:
-    """Serve the read-only local web timeline view (zero external CDN)."""
+    """Serve the local web app: human-readable story, flowchart, technical log, and human operations."""
     from flowtroupe.ui import build_ui_server
+    from flowtroupe.ui_ops import OperationError
+
+    signer = None
+    if as_principal or ui_key_file:
+        if not (as_principal and ui_key_file):
+            raise click.UsageError("--as and --key-file must be given together.")
+        signer = SigningKey.from_file(as_principal, ui_key_file)
 
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
-        server = build_ui_server(
-            ledger,
-            host=host,
-            port=port,
-            token=token,
-            include_raw=include_raw,
-        )
+        try:
+            server = build_ui_server(
+                ledger,
+                host=host,
+                port=port,
+                token=token,
+                include_raw=include_raw,
+                signer=signer,
+                read_only=read_only,
+                lang=None if lang == "auto" else lang,
+                allow_remote=allow_remote,
+            )
+        except (ValueError, OperationError) as exc:
+            raise click.ClickException(str(exc))
         bound_host, bound_port = server.server_address[:2]
-        click.echo(f"FlowTroupe read-only UI listening on http://{bound_host}:{bound_port}")
-        if token:
-            click.echo("Token authentication enabled (Authorization: Bearer <token>, X-FlowTroupe-Token, or ?token=).")
+        if server.ops is not None:
+            click.echo(f"FlowTroupe UI listening on http://{bound_host}:{bound_port} (operations enabled, signed as {server.ops.principal_name})")
+            if server.generated_token:
+                click.echo(f"Generated access token (enter it on the sign-in page): {server.token}")
+            else:
+                click.echo("Token authentication enabled: sign in with the configured token.")
+        else:
+            click.echo(f"FlowTroupe UI listening on http://{bound_host}:{bound_port} (viewer mode)")
+            if not read_only:
+                click.echo("Operations are off. To let a human operate from the page, restart with --as <human_id> --key-file <pem>.")
+            if token:
+                click.echo("Token authentication enabled (Authorization: Bearer <token>, X-FlowTroupe-Token, or ?token=).")
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
             server.server_close()
+
+
+@main.command("flow")
+@click.option("--goal", "goal_id", default=None, help="Goal id to draw (default: the whole ledger).")
+@click.option("--format", "fmt", type=click.Choice(["svg", "mermaid", "json"]), default="svg", show_default=True)
+@click.option("--lang", type=click.Choice(["en", "zh"]), default="en", show_default=True)
+@click.option("-o", "--output", default=None, help="Write to this file instead of stdout.")
+@click.pass_context
+def flow_cmd(ctx: click.Context, goal_id: Optional[str], fmt: str, lang: str, output: Optional[str]) -> None:
+    """Draw a simplified flowchart of a run (swimlanes per participant)."""
+    from flowtroupe.flowchart import build_flow_model, render_json, render_mermaid, render_svg
+
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        model = build_flow_model(ledger, goal_id=goal_id, lang=lang)
+    text = {"svg": render_svg, "mermaid": render_mermaid, "json": render_json}[fmt](model)
+    if output:
+        Path(output).write_text(text, encoding="utf-8")
+        click.echo(f"Wrote {fmt} flowchart to {output}")
+    else:
+        click.echo(text, nl=False)

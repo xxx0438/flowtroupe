@@ -26,7 +26,7 @@ FlowTroupe sits above existing agent frameworks (LangGraph, CrewAI, OpenAI Agent
 
 - **Key & database handling**: Generate Ed25519 private keys with 'flowtroupe keygen <principal_id> --out <path>' (written in PKCS#8 PEM format with mode '0o600', refusing symlinks via 'O_NOFOLLOW'). New SQLite ledger files are created with mode '0o600' and symlinked database paths are refused. Keep human private keys off agent machines and out of agent environments; FlowTroupe never logs private key material or secret HTTP headers.
 - **External anchoring**: Local SQLite hash chains, triggers, and 'sqlite_sequence' are local sanity checks only and cannot by themselves stop an attacker with host filesystem access from replacing the database file or resetting 'sqlite_sequence'. Export human-signed checkpoints ('flowtroupe checkpoint --out ...') to an external immutable store and pass '--checkpoint-file' to 'flowtroupe verify'.
-- **v0.5.0 release**: Adds one-line optional framework adapters (`[langgraph]`, `[crewai]`, `[openai-agents]`, `[autogen]`), read-only local web timeline UI (`flowtroupe ui`), shared multi-host PostgreSQL ledger (`[postgres]`) with fail-closed tamper response, 5-minute quickstart, and 3 realistic fictional examples — building on universal Ed25519 per-principal signing, strict target parsing/glob matching, bounded A2A replay protection, full state-table reconciliation across all tables, exportable human-signed checkpoints, untrusted-input / prompt-injection taint tracking, credential-reference usage logging, shared-memory provenance, SIEM OCSF JSONL export, incident timeline replay, shared-memory rollback, and read-only counterfactual gate replay.
+- **v0.5.0 release**: Adds one-line optional framework adapters (`[langgraph]`, `[crewai]`, `[openai-agents]`, `[autogen]`), local web app (`flowtroupe ui`) with a human-readable story, flowchart, technical log, and signed human operations, shared multi-host PostgreSQL ledger (`[postgres]`) with fail-closed tamper response, 5-minute quickstart, and 3 realistic fictional examples — building on universal Ed25519 per-principal signing, strict target parsing/glob matching, bounded A2A replay protection, full state-table reconciliation across all tables, exportable human-signed checkpoints, untrusted-input / prompt-injection taint tracking, credential-reference usage logging, shared-memory provenance, SIEM OCSF JSONL export, incident timeline replay, shared-memory rollback, and read-only counterfactual gate replay.
 - **Counterfactual hypotheses and agent write attribution**: `grant_overrides` applies `agent_id`, `action`, `target_pattern`, `require_untainted`, `expires_at`, and `revoked`; unsupported override fields and unknown action, permission, input, or memory identifiers raise `ValueError`. Agents may record costs, outcomes, credential use, BoxRouter executions, and decision references only on tasks they sent or are assigned to. An agent can record costs only for itself; humans and CI may attribute costs to another principal. Task and ancestor taint is cached and invalidated when inputs, memory, handoffs, or task relationships change.
 
 ## Quick Start
@@ -63,7 +63,7 @@ Fictional data only; no API keys required. About five minutes from a clean envir
 
        flowtroupe --db ./support_refund.db verify
 
-4. Inspect the run in the read-only local web timeline (binds `127.0.0.1` by default; open http://127.0.0.1:8765):
+4. Inspect the run in the local web app (binds `127.0.0.1` by default; open http://127.0.0.1:8765). Without a human key it opens in viewer mode:
 
        flowtroupe --db ./support_refund.db ui
 
@@ -77,9 +77,29 @@ Optional extras keep the core dependency footprint light (`pip install 'flowtrou
 | Framework | One-line integration | What it captures | Known limits |
 |---|---|---|---|
 | **LangGraph / LangChain** (`flowtroupe[langgraph]`) | `graph.invoke(state, config={"callbacks": [wrap_langgraph(ledger, actor=key, goal_id=goal.goal_id)]})` | Chain/node steps (`on_chain_start`/`end`), side-effect tool gating (`on_tool_start`, raises `ApprovalRequiredError` before execution), tool results/errors (`on_tool_end`/`error`), optional untrusted output tainting. | Only intercepts tools invoked through LangChain/LangGraph callbacks; raw Python side effects inside custom nodes bypass callbacks unless wrapped. Tools that are safe to run ungated must be listed in `read_only_tools`; missing or unknown tool names are always gated. |
-| **CrewAI** (`flowtroupe[crewai]`) | `with attach_crewai(ledger, actor=key, goal_id=goal.goal_id): crew.kickoff()` | Global `before_tool_call` (returns `False` or raises on blocked side effects) and `after_tool_call` (records outcomes and optional untrusted tool outputs). | CrewAI hooks are process-global; use the context manager so hooks unregister cleanly. Non-tool LLM prose or direct Python calls outside CrewAI tools are not intercepted. When entered as a context manager, the adapter only governs tool calls made inside its own `with` block, so concurrent crews in the same process are not attributed to it; calling `install()` directly keeps process-global behavior. |
+| **CrewAI** (`flowtroupe[crewai]`) | `with attach_crewai(ledger, actor=key, goal_id=goal.goal_id): crew.kickoff()` | Global `before_tool_call` (returns `False` or raises on blocked side effects) and `after_tool_call` (records outcomes and optional untrusted tool outputs). | CrewAI hooks are process-global; use the context manager so hooks unregister cleanly. Non-tool LLM prose or direct Python calls outside CrewAI tools are not intercepted. When entered as a context manager, the adapter only governs tool calls made inside its own `with` block, so concurrent crews in the same process are not attributed to it; calling `install()` directly keeps process-global behavior. Tool calls that run in worker threads without a copied contextvars context are not governed by a context-managed adapter; they run ungated, as if no adapter were attached, rather than being attributed to another principal. |
 | **OpenAI Agents SDK** (`flowtroupe[openai-agents]`) | `await Runner.run(agent, prompt, hooks=openai_agents_hooks(ledger, actor=key, goal_id=goal.goal_id))` | Agent lifecycle (`on_agent_start`/`end`), cross-agent handoffs (`on_handoff` -> `assign_task`), tool start gating (`on_tool_start`), and tool end results (`on_tool_end`). | `RunHooks.on_tool_start` receives `RunContextWrapper` rather than parsed tool kwargs unless surfaced on `context`; custom `target_extractor` or `side_effect_tools` lets callers refine target matching. |
 | **AutoGen Core** (`flowtroupe[autogen]`) | `SingleThreadedAgentRuntime(intervention_handlers=[autogen_intervention(ledger, actor=key, goal_id=goal.goal_id)])` | Inter-agent sends/publishes (`on_send`/`on_publish` -> `assign_task` handoffs), side-effect message gating (returns `DropMessage` or raises `ApprovalRequiredError`), and responses (`on_response`). | Gates messages carrying a `tool_name` attribute/key and AutoGen `FunctionCall` tool messages (`name` + `arguments`); other opaque messages without a tool name are recorded as handoffs rather than blocked as side effects. |
+
+## Web App (flowtroupe ui)
+
+flowtroupe ui serves a local web app (zero external CDN, binds 127.0.0.1 by default).
+
+- **Story** (/): a human-readable account of each run. A summary card says in words what the goal was, who took part, what was completed, what was blocked and why, cost against budget, and whether the ledger verified. Events are plain-language sentences with participant names and task titles, grouped by task, by numbered participant (Agent 01, Person 01, ...), or by time. Routine setup records are collapsed. Blocked actions, untrusted inputs, tampering, and budget overruns are highlighted. Each event has a "Show technical details" toggle.
+- **Flowchart** (/flow): a simplified swimlane diagram, one lane per participant, with boxes for steps and arrows for handoffs and causal links. Blocked steps are marked. Also available from the command line: flowtroupe flow --goal GOAL_ID --format svg|mermaid|json --lang zh|en -o flow.svg.
+- **Technical log** (/log): the forensic timeline with raw event types, ids, UTC timestamps, and verification status, exportable as JSON or JSONL (/api/export?format=json|jsonl). The earlier technical page remains at /log/classic.
+- **Approvals** and **Manage**: human operations — approve or deny pending actions, execute approved actions, cancel actions, grant, edit, or revoke permissions, register participants (with an optional agent number), create goals, assign tasks, set budgets, mark inputs untrusted, roll back shared memory, clear taint, record outcome feedback, create checkpoints, and run what-if (counterfactual) replay. Counterfactual replay is a simulation; it does not change the ledger.
+- English and Chinese labels: --lang zh|en, or automatic from the browser's Accept-Language.
+
+**Viewer mode vs operations.** Without --as/--key-file the app starts in viewer mode: pages and exports work, and every write returns 405. To operate from the page, start it with a registered **human** principal's key:
+
+    flowtroupe --db ./support_refund.db ui --as human_ops_lead --key-file ./human_ops_lead.pem
+
+Operations mode always requires an access token. If you do not pass --token, one is generated and printed at startup; enter it on the sign-in page. Every operation goes through the normal RunLedger methods and is recorded as a signed event attributed to that human, visible in both the Story and the Technical log. A key that belongs to an agent is refused at startup, and the ledger itself rejects approvals or permission changes from non-human principals, so agents cannot approve their own actions.
+
+Security controls: token compared in constant time; session cookie HttpOnly; SameSite=Strict; per-session CSRF token required on cookie-authenticated writes; Origin must match Host; Host must be a loopback name when bound to loopback (DNS-rebinding protection, 421); non-loopback binds require --allow-remote and --token; strict Content-Security-Policy; all ledger text is rendered as text, never as HTML. /api/health requires the token when a token is set.
+
+JSON API (same server): GET /api/runs, /api/story, /api/flow, /api/timeline, /api/pending, /api/permissions, /api/event, /api/export, /api/causal-tree, /api/denials, /api/counterfactual, /api/session; POST /api/session (sign in) and POST /api/ops/OPERATION where OPERATION is one of approve, deny, execute, cancel, grant_permission, revoke_permission, edit_permission, register_principal, create_goal, assign_task, set_budget, record_input, rollback_memory, clear_taint, record_outcome, checkpoint, counterfactual. Writes need Content-Type: application/json and either Authorization: Bearer TOKEN or the session cookie plus X-CSRF-Token.
 
 ## CLI Overview
 
@@ -103,6 +123,8 @@ Optional extras keep the core dependency footprint light (`pip install 'flowtrou
 - 'flowtroupe export-siem [--goal-id ...] [--out events.jsonl]' — SIEM OCSF v1.1 JSONL export
 - 'flowtroupe timeline [--goal-id ...] [--task-id ...] [--actor-id ...] [--checkpoint-file ...]' — Ordered incident timeline replay with causal links & chain verification
 - 'flowtroupe a2a-serve --principal-id <id> --key-file <key.pem> [--host 127.0.0.1] [--port 8787] [--auth-token ...]' — Authenticated A2A 1.0 HTTP server
+- 'flowtroupe ui [--as <human_id> --key-file <pem>] [--read-only] [--token ...] [--lang en|zh|auto] [--allow-remote]' — Local web app: story, flowchart, technical log, and signed human operations
+- 'flowtroupe flow [--goal <goal_id>] [--format svg|mermaid|json] [--lang en|zh] [-o file]' — Simplified swimlane flowchart of a run
 - 'flowtroupe mcp --principal-id <agent_id> --key-file <agent.pem> [--otlp-endpoint ...]' — Agent-facing MCP stdio server (**23 tools**)
 - 'flowtroupe admin-mcp --principal-id <human_id> --key-file <human.pem>' — Human/admin-only MCP stdio server (**11 tools**)
 
@@ -124,7 +146,7 @@ Bound to a registered **human** principal's Ed25519 key:
 - **跨 agent 因果链与交接去重**：携带业务目标、父任务与 W3C 'traceparent'，对相同 '(goal_id, to_principal_id, idempotency_key)' 的活跃任务自动去重并记录交接事件。
 - **基于权限的审批门禁**：门禁只区分人类/非 agent 自动化（如 CI）与 agent。人类为 agent 授予 '(agent, action, 可选目标模式, 可选过期时间)' 权限；权限严格匹配真实 'action_type'，'action_label' 只能收窄而不能替代其他动作类型。权限内放行并记账，权限外在默认 'block' 模式下等待已登记人类对处于 'awaiting_approval' 状态的动作进行审批（审批绑定覆盖 'action_type'、'target' 和 'content' 的规范 SHA-256 哈希；修改内容或目标后原批准失效；已驳回/已取消/已失败动作永不执行）。
 - **防篡改账本与外部锚定校验点**：SQLite 'BEFORE UPDATE/DELETE' 触发器保护 'events' 与 'checkpoints' 表；'flowtroupe verify' 强制要求**每一条**事件携带合法 Ed25519 签名并校验角色权限（人类专属操作与校验点仅接受已登记人类签名），对全部状态表与审计列（'principals'/'permissions'/'actions' 含 'content_json'/'receipt_json'、'approvals' 含 'reason'/'expires_at'、'tasks'/'handoffs'/'decisions'/'outcomes'/'usage_costs'/'goal_budgets'）做全字段回放一致性校验，配合外部锚定的人类签名校验点防回滚/截断。
-- **安全边界与路线图说明**：私钥由 'flowtroupe keygen' 以 '0o600' 权限保存（拒绝符号链接）且永不写入日志，新建 SQLite 账本文件默认权限为 '0o600' 且拒绝符号链接数据库路径；单机 SQLite 触发器与 'sqlite_sequence' 仅作为本地自检，无法单独阻止拥有宿主机写权限的攻击者整库替换或重置序列，需将人类签名校验点导出到外部不可变存储并配合 'flowtroupe verify --checkpoint-file' 验证。'0.5.0' 新增主流框架一行接入适配器（`[langgraph]`、`[crewai]`、`[openai-agents]`、`[autogen]`）、只读本地 Web 时间线视图（`flowtroupe ui`）、共享多主机 PostgreSQL 账本（`[postgres]`）及篡改默认熔断、5 分钟快速开始与 3 个完整虚构示例，并延续不可信输入/提示注入污点追踪（可配置权限要求未受污染输入，受污染动作回退至人类审批）、凭证引用使用日志（绝不记录明文密钥）、共享内存写入/读取溯源（内容哈希与父级血缘）、SIEM OCSF JSONL 导出（'flowtroupe export-siem'）、带因果链及验链状态的事件时间线重放、共享内存签名回滚（`flowtroupe memory-rollback` / `ledger_rollback_memory` / `admin_rollback_memory`, `admin_clear_principal_taint`，人类可回滚并恢复干净状态，agent 仅可在授权范围内回滚自身写入且保持污点粘性）以及只读反事实闸门推演（`flowtroupe counterfactual` / `ledger_counterfactual_replay`，与实时闸门共用同一污点引擎，不执行任何副作用）（'flowtroupe timeline'）。
+- **安全边界与路线图说明**：私钥由 'flowtroupe keygen' 以 '0o600' 权限保存（拒绝符号链接）且永不写入日志，新建 SQLite 账本文件默认权限为 '0o600' 且拒绝符号链接数据库路径；单机 SQLite 触发器与 'sqlite_sequence' 仅作为本地自检，无法单独阻止拥有宿主机写权限的攻击者整库替换或重置序列，需将人类签名校验点导出到外部不可变存储并配合 'flowtroupe verify --checkpoint-file' 验证。'0.5.0' 新增主流框架一行接入适配器（`[langgraph]`、`[crewai]`、`[openai-agents]`、`[autogen]`）、本地 Web 应用（`flowtroupe ui`，含人类可读动态、流程图、技术日志和由人员签名的操作）、共享多主机 PostgreSQL 账本（`[postgres]`）及篡改默认熔断、5 分钟快速开始与 3 个完整虚构示例，并延续不可信输入/提示注入污点追踪（可配置权限要求未受污染输入，受污染动作回退至人类审批）、凭证引用使用日志（绝不记录明文密钥）、共享内存写入/读取溯源（内容哈希与父级血缘）、SIEM OCSF JSONL 导出（'flowtroupe export-siem'）、带因果链及验链状态的事件时间线重放、共享内存签名回滚（`flowtroupe memory-rollback` / `ledger_rollback_memory` / `admin_rollback_memory`, `admin_clear_principal_taint`，人类可回滚并恢复干净状态，agent 仅可在授权范围内回滚自身写入且保持污点粘性）以及只读反事实闸门推演（`flowtroupe counterfactual` / `ledger_counterfactual_replay`，与实时闸门共用同一污点引擎，不执行任何副作用）（'flowtroupe timeline'）。
 - **反事实假设与写入归属**：`grant_overrides` 支持修改 `agent_id`、`action`、`target_pattern`、`require_untainted`、`expires_at` 和 `revoked`；不支持的覆盖字段或未知的动作、权限、输入、记忆标识会引发 `ValueError`。智能体只能为自己发起或分配给自己的任务记录成本、结果、凭证使用、BoxRouter 执行记录和决策引用，并且只能记录归属于自身的成本；人类和 CI 可以将成本归属于其他主体。任务及其祖先任务的污点会被缓存，并在输入、记忆、任务交接或任务层级发生变化时更新。
 
 - **一线框架单行适配器**：通过可选扩展 `flowtroupe[langgraph]`、`flowtroupe[crewai]`、`flowtroupe[openai-agents]`、`flowtroupe[autogen]` 接入各框架回调/钩子，自动记录步骤、交接与工具结果，并将副作用工具调用统一送入 FlowTroupe 权限审批闸门（人类与 CI 不受拦截；未通过框架钩子直接执行的原生 Python 调用不在拦截范围内）。
@@ -136,8 +158,26 @@ Bound to a registered **human** principal's Ed25519 key:
 1. 安装：`pip install flowtroupe`（或安装本地构建的 wheel）。
 2. 在仓库检出目录中（`git clone https://github.com/xxx0438/flowtroupe && cd flowtroupe`）记录第一次运行：`python examples/01_customer_support_refund_gate.py --db ./support_refund.db`（未克隆仓库时可用 `flowtroupe demo`）。
 3. 校验签名哈希链：`flowtroupe --db ./support_refund.db verify`。
-4. 在只读本地 Web 时间线中查看：`flowtroupe --db ./support_refund.db ui`，浏览器打开 http://127.0.0.1:8765 。
+4. 在本地 Web 应用中查看（不带人员密钥时为查看模式）：`flowtroupe --db ./support_refund.db ui`，浏览器打开 http://127.0.0.1:8765 。
 
+
+### Web 应用（flowtroupe ui）
+
+flowtroupe ui 提供本地 Web 应用（不依赖任何外部 CDN，默认绑定 127.0.0.1）。
+
+- **动态**（/）：用普通人能读懂的话讲述每次运行。顶部摘要说明目标是什么、谁参与了、完成了什么、拦截了什么及原因、成本与预算，以及账本是否校验通过。每条事件都是一句自然语言，使用参与者名称和任务标题，可按任务、按编号参与者（智能体 01、人员 01……）或按时间分组；常规设置记录会折叠；被拦截的动作、不可信输入、篡改和超预算会突出显示；每条事件可展开“显示技术细节”。
+- **流程图**（/flow）：简化的泳道图，每个参与者一条泳道，方框表示步骤，箭头表示交接和因果关联，被拦截的步骤有标记。命令行也可导出：flowtroupe flow --goal GOAL_ID --format svg|mermaid|json --lang zh|en -o flow.svg。
+- **技术日志**（/log）：保留原始事件类型、ID、UTC 时间和校验状态的取证时间线，可导出 JSON 或 JSONL（/api/export?format=json|jsonl）；旧版技术页面仍在 /log/classic。
+- **审批**与**管理**：人员可在页面上批准或拒绝待审批动作、执行已批准动作、取消动作，授予、修改或撤销权限，登记参与者（可指定智能体编号），创建目标、分配任务、设置预算，标记不可信输入，回滚共享记忆，清除污染标记，记录结果反馈，创建检查点，以及运行假设推演（反事实重放，仅模拟，不改动账本）。
+- 支持中英文界面：--lang zh|en，或根据浏览器 Accept-Language 自动选择。
+
+**查看模式与操作模式。** 不带 --as/--key-file 时以查看模式启动：页面和导出可用，所有写操作返回 405。要在页面上操作，请用已登记的**人员**主体密钥启动：
+
+    flowtroupe --db ./support_refund.db ui --as human_ops_lead --key-file ./human_ops_lead.pem
+
+操作模式始终需要访问令牌；未传 --token 时会自动生成并在启动时打印，在登录页输入即可。每个操作都通过正常的 RunLedger 方法执行，并记录为由该人员签名的事件，在“动态”和“技术日志”中都能看到。属于智能体的密钥会在启动时被拒绝，账本本身也会拒绝非人员主体的审批或权限变更，因此智能体无法通过页面批准自己的动作。
+
+安全措施：令牌常量时间比较；会话 Cookie 为 HttpOnly; SameSite=Strict；使用 Cookie 的写请求必须携带会话 CSRF 令牌；Origin 必须与 Host 一致；绑定回环地址时 Host 必须是回环名称（防 DNS 重绑定，返回 421）；绑定非回环地址需要 --allow-remote 和 --token；严格的内容安全策略；账本文本一律按纯文本渲染。设置了令牌时，/api/health 也需要令牌。
 
 ## MCP directories
 

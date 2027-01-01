@@ -144,8 +144,13 @@ def test_ui_rejects_dns_rebinding_host_and_escapes_quotes() -> None:
         except urllib.error.HTTPError as e:
             status = e.code
         assert status == 401
-        html = _get(base + "/", {"X-FlowTroupe-Token": "tok"})[1]
+        # The classic technical view still escapes quotes in its esc() helper.
+        html = _get(base + "/log/classic", {"X-FlowTroupe-Token": "tok"})[1]
         assert '.replace(/"/g, "&quot;")' in html
+        # The human-facing app never builds markup from ledger data.
+        app = _get(base + "/", {"X-FlowTroupe-Token": "tok"})[1]
+        assert "innerHTML" not in app
+        assert "textContent" in app
     finally:
         server.shutdown()
         server.server_close()

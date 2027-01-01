@@ -566,3 +566,451 @@ def build_ui_server(
 ) -> UIServer:
     """Create a read-only local web timeline server bound to host:port."""
     return UIServer((host, port), ledger, token=token, include_raw=include_raw)
+
+
+# ---------------------------------------------------------------------------
+# Human-facing app: story, flowchart, technical log, and signed human operations
+# ---------------------------------------------------------------------------
+
+import secrets as _secrets
+from http.cookies import SimpleCookie as _SimpleCookie
+
+_SESSION_COOKIE = "ft_session"
+_MAX_BODY = 256 * 1024
+_APP_VIEWS = {"/": "story", "/index.html": "story", "/flow": "flow", "/approvals": "approvals", "/manage": "manage", "/log": "log"}
+
+
+def _origin_ok(handler: "_UIRequestHandler") -> bool:
+    """Reject cross-site writes: Origin (or Referer) must match the request Host."""
+    host = (handler.headers.get("Host") or "").strip().lower()
+    origin = handler.headers.get("Origin")
+    if origin is None:
+        ref = handler.headers.get("Referer")
+        if ref is None:
+            return True
+        origin = ref
+    try:
+        parsed = urlparse(origin)
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    return (parsed.netloc or "").lower() == host
+
+
+def _cookie_session(handler: "_UIRequestHandler") -> Optional[str]:
+    raw = handler.headers.get("Cookie")
+    if not raw:
+        return None
+    try:
+        jar = _SimpleCookie()
+        jar.load(raw)
+    except Exception:
+        return None
+    morsel = jar.get(_SESSION_COOKIE)
+    return morsel.value if morsel else None
+
+
+def _token_matches(expected: Optional[str], candidate: str) -> bool:
+    if not expected or not candidate:
+        return False
+    try:
+        return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
+    except (UnicodeError, AttributeError):
+        return False
+
+
+def _header_token(handler: "_UIRequestHandler", qs: Dict[str, List[str]]) -> str:
+    auth = handler.headers.get("Authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    if handler.headers.get("X-FlowTroupe-Token"):
+        return handler.headers.get("X-FlowTroupe-Token", "").strip()
+    return _first_param(qs, "token") or ""
+
+
+def _pick_lang(handler: "_UIRequestHandler", qs: Dict[str, List[str]]) -> Tuple[str, bool]:
+    q = _first_param(qs, "lang")
+    if q:
+        return ("zh" if q.lower().startswith("zh") else "en"), True
+    if handler.server.lang in ("zh", "en"):
+        return handler.server.lang, True
+    accept = (handler.headers.get("Accept-Language") or "").lower()
+    return ("zh" if accept.startswith("zh") or ",zh" in accept else "en"), False
+
+
+def _story_sentence_for_action(ledger: RunLedger, action: Any, lang: str) -> Dict[str, str]:
+    from flowtroupe.ui_story import _Ctx, _action_phrase, _to_target, mask_target
+
+    ctx = _Ctx(ledger)
+    who = ctx.name(action.created_by)
+    target = mask_target(action.target or "")
+    en = who + " wants to " + _action_phrase(action.action_type.value, "en") + _to_target(target, "en")
+    zh = who + " 想要" + _action_phrase(action.action_type.value, "zh") + _to_target(target, "zh")
+    task = ctx.tasks.get(action.task_id)
+    if task:
+        en += " (task: “" + task.title + "”)"
+        zh += "（任务：「" + task.title + "」）"
+    if action.tainted:
+        en += " — uses untrusted input"
+        zh += " —— 使用了不可信输入"
+    return {"sentence_en": en, "sentence_zh": zh}
+
+
+_orig_init = UIServer.__init__
+
+
+def _server_init(
+    self: UIServer,
+    server_address: Tuple[str, int],
+    ledger: RunLedger,
+    *,
+    token: Optional[str] = None,
+    include_raw: bool = False,
+    ops: Any = None,
+    lang: Optional[str] = None,
+    generated_token: bool = False,
+) -> None:
+    self.ops = ops
+    self.lang = lang if lang in ("zh", "en") else None
+    self.sessions: Dict[str, str] = {}
+    self.generated_token = generated_token
+    _orig_init(self, server_address, ledger, token=token, include_raw=include_raw)
+
+
+UIServer.__init__ = _server_init  # type: ignore[method-assign]
+
+
+def _read_json_body(handler: "_UIRequestHandler") -> Dict[str, Any]:
+    try:
+        length = int(handler.headers.get("Content-Length") or "0")
+    except ValueError:
+        raise ValueError("Invalid Content-Length")
+    if length < 0 or length > _MAX_BODY:
+        raise OverflowError("Request body too large")
+    raw = handler.rfile.read(length) if length else b"{}"
+    if not raw:
+        return {}
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("JSON body must be an object")
+    return data
+
+
+def _auth_state(handler: "_UIRequestHandler", qs: Dict[str, List[str]]) -> Tuple[bool, Optional[str], str]:
+    """Return (authenticated, session_id_if_cookie_auth, method)."""
+    server = handler.server
+    sid = _cookie_session(handler)
+    if sid and sid in server.sessions:
+        return True, sid, "cookie"
+    if server.token:
+        if _token_matches(server.token, _header_token(handler, qs)):
+            return True, None, "token"
+        return False, None, "none"
+    if sid:
+        return False, None, "none"
+    return True, None, "open"
+
+
+def _handle_post(self: "_UIRequestHandler") -> None:
+    server = self.server
+    if not self._host_allowed():
+        self._send_json(HTTPStatus.MISDIRECTED_REQUEST, {"error": "Rejected: Host header is not a loopback name (DNS-rebinding protection)."})
+        return
+    parsed = urlparse(self.path)
+    qs = parse_qs(parsed.query)
+    if server.ops is None and parsed.path != "/api/session":
+        self._send_json(
+            HTTPStatus.METHOD_NOT_ALLOWED,
+            {"error": "Operations are disabled: the UI is in viewer mode. Start it with --as <human_id> --key-file <pem>."},
+            extra={"Allow": "GET, HEAD"},
+        )
+        return
+    if not _origin_ok(self):
+        self._send_json(HTTPStatus.FORBIDDEN, {"error": "Rejected: cross-site request (Origin does not match Host)."})
+        return
+    ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    if ctype != "application/json":
+        self._send_json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "Content-Type must be application/json."})
+        return
+    try:
+        body = _read_json_body(self)
+    except OverflowError:
+        self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Request body too large."})
+        return
+    except (ValueError, UnicodeError):
+        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid JSON body."})
+        return
+
+    if parsed.path == "/api/session":
+        if not server.token:
+            self._send_json(HTTPStatus.OK, {"ok": True, "mode": "write" if server.ops else "viewer"})
+            return
+        if not _token_matches(server.token, str(body.get("token") or "")):
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: invalid token."})
+            return
+        sid = _secrets.token_urlsafe(32)
+        csrf = _secrets.token_urlsafe(32)
+        with server._ledger_lock:
+            if len(server.sessions) > 200:
+                server.sessions.clear()
+            server.sessions[sid] = csrf
+        self._send_json(
+            HTTPStatus.OK,
+            {"ok": True, "csrf": csrf, "mode": "write" if server.ops else "viewer"},
+            extra={"Set-Cookie": _SESSION_COOKIE + "=" + sid + "; Path=/; HttpOnly; SameSite=Strict"},
+        )
+        return
+
+    if not parsed.path.startswith("/api/ops/"):
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+        return
+    if server.ops is None:
+        self._send_json(
+            HTTPStatus.METHOD_NOT_ALLOWED,
+            {"error": "Operations are disabled: the UI is in viewer mode. Start it with --as <human_id> --key-file <pem>."},
+            extra={"Allow": "GET, HEAD"},
+        )
+        return
+    authed, sid, method = _auth_state(self, qs)
+    if not authed:
+        self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: valid token or session required."}, extra={"WWW-Authenticate": "Bearer"})
+        return
+    if method == "cookie":
+        sent = self.headers.get("X-CSRF-Token") or ""
+        expected = server.sessions.get(sid or "", "")
+        if not sent or not expected or not hmac.compare_digest(sent.encode("utf-8"), expected.encode("utf-8")):
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": "Rejected: missing or invalid CSRF token."})
+            return
+    elif method == "open":
+        self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: writes require a session."})
+        return
+    op = parsed.path[len("/api/ops/"):]
+    from flowtroupe.ui_ops import OperationError
+
+    try:
+        result = server.ops.run(op, body)
+    except OperationError as exc:
+        self._send_json(exc.status, {"ok": False, "error": str(exc)})
+        return
+    self._send_json(HTTPStatus.OK, result)
+
+
+def _handle_other_mutation(self: "_UIRequestHandler") -> None:
+    if not self._host_allowed():
+        self._send_json(HTTPStatus.MISDIRECTED_REQUEST, {"error": "Rejected: Host header is not a loopback name (DNS-rebinding protection)."})
+        return
+    self._send_json(HTTPStatus.METHOD_NOT_ALLOWED, {"error": "Use POST /api/ops/<operation> with a JSON body."}, extra={"Allow": "GET, HEAD, POST"})
+
+
+def _send_bytes(self: "_UIRequestHandler", status: int, ctype: str, raw: bytes, *, head_only: bool = False, extra: Optional[Dict[str, str]] = None) -> None:
+    self._send_headers(status, ctype, len(raw), extra=extra)
+    if not head_only:
+        self.wfile.write(raw)
+
+
+def _handle_read_app(self: "_UIRequestHandler", *, head_only: bool) -> None:
+    server = self.server
+    if not self._host_allowed():
+        self._send_json(HTTPStatus.MISDIRECTED_REQUEST, {"error": "Rejected: Host header is not a loopback name (DNS-rebinding protection)."}, head_only=head_only)
+        return
+    parsed = urlparse(self.path)
+    qs = parse_qs(parsed.query)
+    path = parsed.path
+    ledger = server.ledger
+
+    if path == "/api/health":
+        if server.token and not _auth_state(self, qs)[0]:
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: valid token required."}, head_only=head_only, extra={"WWW-Authenticate": "Bearer"})
+            return
+        self._send_json(HTTPStatus.OK, {"status": "ok"}, head_only=head_only)
+        return
+
+    if path == "/api/session" and self.command == "GET":
+        authed, sid, method = _auth_state(self, qs)
+        if not authed:
+            # A header/query token on first load creates a session cookie so the page can operate.
+            if server.token and _token_matches(server.token, _header_token(self, qs)):
+                sid = _secrets.token_urlsafe(32)
+                csrf = _secrets.token_urlsafe(32)
+                server.sessions[sid] = csrf
+                lang, _locked = _pick_lang(self, qs)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"mode": "write" if server.ops else "viewer", "csrf": csrf, "lang": lang, "human_id": getattr(server.ops, "principal_id", None), "human_name": getattr(server.ops, "principal_name", None)},
+                    head_only=head_only,
+                    extra={"Set-Cookie": _SESSION_COOKIE + "=" + sid + "; Path=/; HttpOnly; SameSite=Strict"},
+                )
+                return
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: valid token required."}, head_only=head_only)
+            return
+        lang, _locked = _pick_lang(self, qs)
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "mode": "write" if server.ops else "viewer",
+                "csrf": server.sessions.get(sid or "") if sid else None,
+                "lang": lang,
+                "human_id": getattr(server.ops, "principal_id", None),
+                "human_name": getattr(server.ops, "principal_name", None),
+            },
+            head_only=head_only,
+        )
+        return
+
+    if not self._check_auth(qs) and not _auth_state(self, qs)[0]:
+        self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: valid token required."}, head_only=head_only, extra={"WWW-Authenticate": "Bearer"})
+        return
+    if not _auth_state(self, qs)[0]:
+        self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: valid token required."}, head_only=head_only, extra={"WWW-Authenticate": "Bearer"})
+        return
+
+    if path in _APP_VIEWS:
+        lang, locked = _pick_lang(self, qs)
+        from flowtroupe.ui_web import render_app_html
+
+        html = render_app_html(lang, _APP_VIEWS[path], locked)
+        raw = html.encode("utf-8")
+        extra = None
+        # A valid ?token= on the page URL starts a session so the browser can call the API.
+        if server.token and _first_param(qs, "token") and _token_matches(server.token, _first_param(qs, "token") or "") and not (_cookie_session(self) in server.sessions):
+            sid = _secrets.token_urlsafe(32)
+            server.sessions[sid] = _secrets.token_urlsafe(32)
+            extra = {"Set-Cookie": _SESSION_COOKIE + "=" + sid + "; Path=/; HttpOnly; SameSite=Strict"}
+        self._send_headers(HTTPStatus.OK, "text/html; charset=utf-8", len(raw), extra=extra)
+        if not head_only:
+            self.wfile.write(raw)
+        return
+    if path == "/log/classic":
+        self._send_html(HTTPStatus.OK, render_ui_html(), head_only=head_only)
+        return
+
+    goal_id = _first_param(qs, "goal_id")
+    lang, _locked = _pick_lang(self, qs)
+    with server._ledger_lock:
+        if path == "/api/story":
+            from flowtroupe.ui_story import build_story_payload
+
+            self._send_json(HTTPStatus.OK, build_story_payload(ledger, goal_id=goal_id, lang=lang), head_only=head_only)
+            return
+        if path == "/api/flow":
+            from flowtroupe.flowchart import build_flow_model, render_json, render_mermaid, render_svg
+
+            fmt = (_first_param(qs, "format") or "json").lower()
+            model = build_flow_model(ledger, goal_id=goal_id, lang=lang, include_raw=server.include_raw)
+            extra = {"Content-Disposition": "attachment; filename=flowtroupe-flow." + (fmt if fmt in ("svg", "mermaid", "json") else "json")} if _first_param(qs, "download") else None
+            if fmt == "svg":
+                _send_bytes(self, HTTPStatus.OK, "image/svg+xml; charset=utf-8", render_svg(model).encode("utf-8"), head_only=head_only, extra=extra)
+            elif fmt == "mermaid":
+                _send_bytes(self, HTTPStatus.OK, "text/plain; charset=utf-8", render_mermaid(model).encode("utf-8"), head_only=head_only, extra=extra)
+            else:
+                _send_bytes(self, HTTPStatus.OK, "application/json; charset=utf-8", render_json(model).encode("utf-8"), head_only=head_only, extra=extra)
+            return
+        if path == "/api/pending":
+            pending = []
+            for a in ledger.list_pending_approvals(goal_id=goal_id):
+                item = {"action_id": a.action_id, "task_id": a.task_id, "status": a.status.value, "tainted": a.tainted}
+                item.update(_story_sentence_for_action(ledger, a, lang))
+                pending.append(item)
+            approved = []
+            for a in ledger.list_actions(goal_id=goal_id, status="approved"):
+                item = {"action_id": a.action_id, "task_id": a.task_id, "status": a.status.value}
+                item.update(_story_sentence_for_action(ledger, a, lang))
+                approved.append(item)
+            self._send_json(HTTPStatus.OK, {"pending": pending, "approved_not_executed": approved}, head_only=head_only)
+            return
+        if path == "/api/permissions":
+            from flowtroupe.ui_story import _Ctx
+
+            ctx = _Ctx(ledger)
+            perms = []
+            for p in ledger.list_permissions(include_inactive=True):
+                d = p.model_dump(mode="json")
+                d["agent_name"] = ctx.name(d.get("agent_id"))
+                perms.append(d)
+            self._send_json(HTTPStatus.OK, {"permissions": perms}, head_only=head_only)
+            return
+        if path == "/api/event":
+            eid = _first_param(qs, "event_id")
+            for ev in build_timeline_payload(ledger, include_raw=server.include_raw).get("timeline", []):
+                if ev.get("event_id") == eid:
+                    self._send_json(HTTPStatus.OK, ev, head_only=head_only)
+                    return
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Event not found"}, head_only=head_only)
+            return
+        if path == "/api/export":
+            fmt = (_first_param(qs, "format") or "json").lower()
+            timeline = build_timeline_payload(ledger, goal_id=goal_id, include_raw=server.include_raw).get("timeline", [])
+            if fmt == "jsonl":
+                raw = "".join(json.dumps(ev, default=str, ensure_ascii=False) + "\n" for ev in timeline).encode("utf-8")
+                _send_bytes(self, HTTPStatus.OK, "application/x-ndjson; charset=utf-8", raw, head_only=head_only, extra={"Content-Disposition": "attachment; filename=flowtroupe-log.jsonl"})
+            else:
+                raw = json.dumps({"timeline": timeline}, default=str, ensure_ascii=False, indent=2).encode("utf-8")
+                _send_bytes(self, HTTPStatus.OK, "application/json; charset=utf-8", raw, head_only=head_only, extra={"Content-Disposition": "attachment; filename=flowtroupe-log.json"})
+            return
+        if path == "/api/runs":
+            self._send_json(HTTPStatus.OK, build_runs_payload(ledger), head_only=head_only)
+            return
+        if path == "/api/timeline":
+            self._send_json(HTTPStatus.OK, build_timeline_payload(ledger, goal_id=goal_id, task_id=_first_param(qs, "task_id"), actor_id=_first_param(qs, "actor_id"), include_raw=server.include_raw), head_only=head_only)
+            return
+        if path == "/api/causal-tree":
+            self._send_json(HTTPStatus.OK, build_causal_tree_payload(ledger, goal_id=goal_id, include_raw=server.include_raw), head_only=head_only)
+            return
+        if path == "/api/denials":
+            self._send_json(HTTPStatus.OK, build_denials_payload(ledger, goal_id=goal_id, include_raw=server.include_raw), head_only=head_only)
+            return
+        if path == "/api/counterfactual":
+            report = ledger.replay_counterfactual(
+                goal_id=goal_id,
+                task_id=_first_param(qs, "task_id"),
+                actor_id=_first_param(qs, "actor_id"),
+                deny_action_ids=_list_param(qs, "deny_action"),
+                revoke_permission_ids=_list_param(qs, "revoke_permission"),
+                mark_inputs_untrusted=_list_param(qs, "mark_untrusted"),
+                mark_memory_tainted=_list_param(qs, "mark_memory_tainted"),
+                include_raw=server.include_raw,
+            )
+            self._send_json(HTTPStatus.OK, report, head_only=head_only)
+            return
+    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"}, head_only=head_only)
+
+
+_UIRequestHandler.do_POST = _handle_post  # type: ignore[assignment]
+_UIRequestHandler.do_PUT = _handle_other_mutation  # type: ignore[assignment]
+_UIRequestHandler.do_PATCH = _handle_other_mutation  # type: ignore[assignment]
+_UIRequestHandler.do_DELETE = _handle_other_mutation  # type: ignore[assignment]
+_UIRequestHandler._handle_read = _handle_read_app  # type: ignore[assignment]
+
+
+def _build_ui_server(
+    ledger: RunLedger,
+    *,
+    host: str = DEFAULT_UI_HOST,
+    port: int = DEFAULT_UI_PORT,
+    token: Optional[str] = None,
+    include_raw: bool = False,
+    signer: Any = None,
+    read_only: bool = False,
+    lang: Optional[str] = None,
+    allow_remote: bool = False,
+) -> UIServer:
+    """Create the web app server. Write mode needs a human signer and always needs a token."""
+    loopback = str(host).strip().lower() in _LOOPBACK_BIND_HOSTS
+    if not loopback and not allow_remote:
+        raise ValueError("Refusing to bind the UI to non-loopback host " + repr(host) + " without --allow-remote.")
+    if not loopback and not token:
+        raise ValueError("Binding the UI to a non-loopback host requires --token.")
+    ops = None
+    generated = False
+    if signer is not None and not read_only:
+        from flowtroupe.ui_ops import HumanOps
+
+        ops = HumanOps(ledger, signer)
+        if not token:
+            token = _secrets.token_urlsafe(24)
+            generated = True
+    return UIServer((host, port), ledger, token=token, include_raw=include_raw, ops=ops, lang=lang, generated_token=generated)
+
+
+build_ui_server = _build_ui_server
