@@ -475,8 +475,11 @@ class Supervisor:
         with self._lock:
             servers = list(self._servers.values())
         for server in servers:
+            stopper = threading.Thread(target=server.shutdown, name="ft-server-shutdown", daemon=True)
+            stopper.start()
+            stopper.join(timeout=2.0)
             try:
-                server.shutdown()
+                server.server_close()
             except Exception:
                 pass
         for thread in list(self._threads.values()):
