@@ -28,9 +28,9 @@ install_uv() {
   echo "No uv or pipx found. Installing uv with the official installer:"
   echo "  ${UV_INSTALL_URL}"
   if have curl; then
-    curl -LsSf "${UV_INSTALL_URL}" | sh
+    curl -LsSf --connect-timeout 15 --max-time 120 "${UV_INSTALL_URL}" | sh
   elif have wget; then
-    wget -qO- "${UV_INSTALL_URL}" | sh
+    wget -qO- --timeout=30 --tries=2 "${UV_INSTALL_URL}" | sh
   else
     echo "Need curl or wget to install uv from the official installer." >&2
     exit 1

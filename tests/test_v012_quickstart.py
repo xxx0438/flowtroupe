@@ -216,6 +216,13 @@ def test_install_scripts_and_hashes() -> None:
     assert ps_hash in (ROOT / "site" / "install.ps1.sha256").read_text(encoding="utf-8")
     sh_check = subprocess.run(["sh", "-n", str(ROOT / "site" / "install.sh")], capture_output=True, text=True)
     assert sh_check.returncode == 0, sh_check.stderr
+    assert "--max-time 120" in sh
+    assert "TimeoutSec 120" in ps1
+    runner = (ROOT / "scripts" / "ci_quickstart_run.py").read_text(encoding="utf-8")
+    assert "did not exit within" in runner
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "timeout-minutes: 3" in workflow
+    assert "ci_quickstart_run.py" in workflow
 
 
 def test_docs_readme_pages_and_version_012() -> None:
@@ -382,6 +389,92 @@ def test_serve_quickstart_api_and_already_running(tmp_path: Path) -> None:
 def test_wait_for_console_times_out() -> None:
     assert wait_for_console("http://127.0.0.1:1", timeout_s=0.3) is False
     assert console_healthy("http://127.0.0.1:1", timeout=0.2) is False
+
+
+def test_ci_quickstart_run_fails_fast_when_command_hangs(tmp_path: Path) -> None:
+    home = tmp_path / "hang-home"
+    home.mkdir()
+    started = time.perf_counter()
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "ci_quickstart_run.py"),
+            "--home",
+            str(home),
+            "--port",
+            "1",
+            "--smoke-timeout",
+            "1",
+            "--exit-timeout",
+            "2",
+            "--",
+            sys.executable,
+            "-c",
+            "import time; time.sleep(30)",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    elapsed = time.perf_counter() - started
+    assert proc.returncode != 0
+    assert elapsed < 12
+    assert "smoke failed" in proc.stderr or "did not become healthy" in proc.stderr or "smoke timed out" in proc.stderr
+
+
+def test_ci_quickstart_run_fails_fast_when_command_exits(tmp_path: Path) -> None:
+    home = tmp_path / "exit-home"
+    home.mkdir()
+    started = time.perf_counter()
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "ci_quickstart_run.py"),
+            "--home",
+            str(home),
+            "--port",
+            "1",
+            "--smoke-timeout",
+            "20",
+            "--exit-timeout",
+            "2",
+            "--",
+            sys.executable,
+            "-c",
+            "raise SystemExit(3)",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=12,
+    )
+    elapsed = time.perf_counter() - started
+    assert proc.returncode != 0
+    assert elapsed < 8
+    assert "before the console became healthy" in proc.stderr
+
+
+def test_supervisor_shutdown_does_not_block_on_stuck_server() -> None:
+    from flowtroupe.runtime import ProjectPaths, Supervisor
+
+    class StuckServer:
+        def shutdown(self) -> None:
+            time.sleep(30)
+
+        def server_close(self) -> None:
+            return None
+
+    paths = ProjectPaths(
+        project_dir=Path("."),
+        db=":memory:",
+        policy=None,
+        config=Path("flowtroupe.yaml"),
+        keys_dir=Path("keys"),
+    )
+    supervisor = Supervisor(paths, components=[])
+    supervisor._servers["console"] = StuckServer()
+    started = time.perf_counter()
+    supervisor.shutdown()
+    assert time.perf_counter() - started < 5
 
 
 def test_http_bind_skips_reverse_dns(monkeypatch: pytest.MonkeyPatch) -> None:

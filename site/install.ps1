@@ -39,7 +39,7 @@ elseif (Test-Have "pipx") {
 elseif ((Test-Have "python") -or (Test-Have "python3") -or (Test-Have "py")) {
     Write-Host "No uv or pipx found. Installing uv with the official installer:"
     Write-Host "  $UvInstallUrl"
-    irm $UvInstallUrl | iex
+    Invoke-WebRequest -UseBasicParsing -TimeoutSec 120 $UvInstallUrl | Invoke-Expression
     Add-FlowTroupePath
     if (-not (Test-Have "uv")) {
         throw "uv was installed but is not on PATH. Add %USERPROFILE%\.local\bin to PATH and re-run."

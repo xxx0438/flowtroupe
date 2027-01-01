@@ -16,6 +16,9 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
 - Standalone verifier `flowtroupe-verify` (Python stdlib + `cryptography` only) and the auditor-readable reference script `tools/flowtroupe_audit_verify.py`. Both check the hash chain, Ed25519 event and checkpoint signatures, ordering, approval content hashes, and optional anchored checkpoints, print a human report, can emit JSON, and exit non-zero on failure. `flowtroupe audit verify` wraps the same verifier and does not open the ledger database.
 - External checkpoint anchoring: `anchoring.backend: directory` publishes signed checkpoints plus public-key history outside the database rollback domain. `flowtroupe verify` reports `rollback`, `truncation`, and `modification` as distinct codes. S3 Object Lock, GCS retention, Azure immutable blob, and RFC 3161 TSA backends are defined and not implemented. Spec: `docs/spec/checkpoint-anchor-v1.md`.
 
+### Fixed
+- Quickstart CI steps fail fast with the process log if the console never becomes healthy or the server does not exit after `--serve-seconds`. HTTP server shutdown no longer blocks forever if `serve_forever` has not started. Installer downloads of uv use connect and overall timeouts.
+
 ### Security
 - Supported wrap, hook, MCP, A2A, and SMTP/X helper paths have regression tests that fail if a bypass is neither blocked nor detected. Coverage reports never claim universal enforcement. `fully_governed` requires a declared wrap, execute path, and enforced egress.
 - CLI `flowtroupe approve` and `flowtroupe reject` now verify the hash chain and halt on tamper when `fail_closed_on_tamper` is set, matching console and Admin MCP `HumanOps`. `RunLedger.record_approval` is the shared choke point, so library callers fail closed as well. Scripts that approved against a tampered database will start failing; that is intended.
