@@ -1656,7 +1656,7 @@ class AdminMCPServer(_BaseMCPServer):
             )
 
         if tool_name == "admin_list_coverage":
-            return {"inventory": self.ledger.list_coverage_inventory()}
+            return {"inventory": self.ops.list_coverage()}
 
         if tool_name == "admin_coverage_report":
             return self.ops.coverage_report()

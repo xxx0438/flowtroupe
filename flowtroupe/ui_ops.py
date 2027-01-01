@@ -352,6 +352,11 @@ class HumanOps:
             self._check_tamper_unlocked()
             return self.ledger.build_coverage_report()
 
+    def list_coverage(self) -> List[Dict[str, Any]]:
+        with self.lock:
+            self._check_tamper_unlocked()
+            return self.ledger.list_coverage_inventory()
+
     def policy_dry_run(
         self,
         *,

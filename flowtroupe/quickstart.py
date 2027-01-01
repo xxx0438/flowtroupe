@@ -586,7 +586,7 @@ def prepare_quickstart(
         {
             "admin_username": ADMIN_USERNAME,
             "demo_goal_id": demo_info.get("goal_id"),
-            "password_printed": True,
+            "password_printed": bool(state.get("password_printed")),
             "home": str(root),
         }
     )
@@ -615,7 +615,24 @@ def prepare_quickstart(
     return result
 
 
-def format_quickstart_banner(result: QuickstartResult, *, stop_hint: str = "Ctrl+C") -> str:
+def password_was_printed(home: Path) -> bool:
+    return bool(_load_state(home).get("password_printed"))
+
+
+def mark_password_printed(home: Path) -> None:
+    state = _load_state(home)
+    state["password_printed"] = True
+    state.setdefault("admin_username", ADMIN_USERNAME)
+    state.setdefault("home", str(home))
+    _write_state(home, state)
+
+
+def format_quickstart_banner(
+    result: QuickstartResult,
+    *,
+    stop_hint: str = "Ctrl+C",
+    include_password: bool = True,
+) -> str:
     lines = [
         "FlowTroupe quickstart",
         f"Home: {result.home}",
@@ -623,13 +640,21 @@ def format_quickstart_banner(result: QuickstartResult, *, stop_hint: str = "Ctrl
         f"Console: {result.console_url}",
         f"Admin username: {result.admin_username}",
     ]
-    if result.generated_password:
+    if include_password and result.generated_password:
         lines.append("Admin password (shown once, not stored in plaintext):")
         lines.append(f"  {result.generated_password}")
+    elif result.generated_password and not include_password:
+        lines.append("Admin password was printed above. It is shown once and is not stored in plaintext.")
     elif result.reused:
-        lines.append("Admin password was shown on the first start. Reset it with:")
+        if password_was_printed(result.home):
+            lines.append("Admin password was shown on the first start. Reset it with:")
+        else:
+            lines.append(
+                "Admin password was generated on the first start but was not printed. Reset it with the admin key file:"
+            )
         lines.append(
-            f"  flowtroupe --db {result.db_path} users reset-password {result.admin_username}"
+            f"  flowtroupe --db {result.db_path} users reset-password {result.admin_username} "
+            f"--admin-principal-id {ADMIN_PRINCIPAL_ID} --admin-key-file {result.home / 'keys' / (ADMIN_PRINCIPAL_ID + '.pem')}"
         )
     if result.demo_enabled:
         lines.append(
@@ -655,14 +680,17 @@ def serve_quickstart(
     stdout: Optional[TextIO] = None,
     open_browser: Optional[Callable[[str], Any]] = None,
     started_at: Optional[float] = None,
+    password_already_printed: bool = False,
 ) -> QuickstartResult:
     out = stdout or sys.stdout
     cfg = FlowTroupeConfig.from_file(result.config_path)
     if port_open(cfg.console.host, cfg.console.port) and console_healthy(result.console_url):
         result.already_running = True
         result.notes.append("Console is already running; reused the existing process.")
-        out.write(format_quickstart_banner(result) + "\n")
+        out.write(format_quickstart_banner(result, include_password=not password_already_printed) + "\n")
         out.flush()
+        if result.generated_password and not password_already_printed:
+            mark_password_printed(result.home)
         return result
 
     paths = resolve_project(project_dir=str(result.home))
@@ -677,10 +705,12 @@ def serve_quickstart(
         supervisor.shutdown()
         raise QuickstartError(f"Console did not become healthy at {result.console_url}")
     result.elapsed_to_console_s = time.perf_counter() - t0
-    banner = format_quickstart_banner(result)
+    banner = format_quickstart_banner(result, include_password=not password_already_printed)
     banner += f"\nConsole ready in {result.elapsed_to_console_s:.2f}s"
     out.write(banner + "\n")
     out.flush()
+    if result.generated_password and not password_already_printed:
+        mark_password_printed(result.home)
     if can_open_browser(no_browser=no_browser):
         opener = open_browser or webbrowser.open
         try:
@@ -716,10 +746,26 @@ def run_quickstart(
         note = maybe_install_mcp(result.home, install_mcp)
         if note:
             result.notes.append(note)
+    out = stdout or sys.stdout
+    password_already_printed = False
+    if result.generated_password and not password_was_printed(result.home):
+        # Print the one-time credential before the console bind so a later
+        # start failure cannot hide the only copy of the admin password.
+        out.write("Admin password (shown once, not stored in plaintext):\n")
+        out.write(f"  {result.generated_password}\n")
+        out.flush()
+        mark_password_printed(result.home)
+        password_already_printed = True
     if not serve:
         result.elapsed_to_console_s = time.perf_counter() - started
-        out = stdout or sys.stdout
-        out.write(format_quickstart_banner(result, stop_hint="console was not started (--no-serve)") + "\n")
+        out.write(
+            format_quickstart_banner(
+                result,
+                stop_hint="console was not started (--no-serve)",
+                include_password=not password_already_printed,
+            )
+            + "\n"
+        )
         out.flush()
         return result
     served = serve_quickstart(
@@ -728,5 +774,6 @@ def run_quickstart(
         serve_seconds=serve_seconds,
         stdout=stdout,
         started_at=started,
+        password_already_printed=password_already_printed,
     )
     return served

@@ -179,7 +179,13 @@ def test_quickstart_serve_reaches_healthy_console(tmp_path: Path) -> None:
     stdout = ""
     stderr = ""
     try:
-        assert wait_for_console(url, timeout_s=20.0), "console did not become healthy"
+        healthy = wait_for_console(url, timeout_s=20.0)
+        if not healthy:
+            proc.kill()
+            fail_out, fail_err = proc.communicate(timeout=5)
+            raise AssertionError(
+                "console did not become healthy\nstdout:\n%s\nstderr:\n%s" % (fail_out, fail_err)
+            )
         assert console_healthy(url)
         with RunLedger(str(home / "flowtroupe.db")) as ledger:
             ok, count, err = ledger.verify_chain()
@@ -205,11 +211,19 @@ def test_install_scripts_and_hashes() -> None:
     ps1 = (ROOT / "site" / "install.ps1").read_text(encoding="utf-8")
     assert sh.startswith("#!/bin/sh")
     assert "flowtroupe quickstart" in sh
-    assert "astral.sh/uv/install.sh" in sh
     assert "uv tool install" in sh
     assert "pipx install" in sh
+    assert "python3 -m venv" in sh or "-m venv" in sh
+    assert "sudo " not in sh
+    assert "astral.sh" not in sh
+    assert "| sh" not in sh
     assert "flowtroupe quickstart" in ps1
-    assert "astral.sh/uv/install.ps1" in ps1
+    assert "uv tool install" in ps1
+    assert "pipx install" in ps1
+    assert "-m venv" in ps1
+    assert "iex" not in ps1
+    assert "astral.sh" not in ps1
+    assert "sudo" not in ps1.lower()
     sh_hash = hashlib.sha256((ROOT / "site" / "install.sh").read_bytes()).hexdigest()
     ps_hash = hashlib.sha256((ROOT / "site" / "install.ps1").read_bytes()).hexdigest()
     assert sh_hash in (ROOT / "site" / "install.sh.sha256").read_text(encoding="utf-8")
@@ -232,7 +246,10 @@ def test_docs_readme_pages_and_version_012() -> None:
     assert "pipx run flowtroupe quickstart" in readme
     assert "pip install flowtroupe && flowtroupe quickstart" in readme
     assert "ghcr.io/xxx0438/flowtroupe quickstart" in readme
+    assert "127.0.0.1:8080:8080" in readme
+    assert "curl --proto '=https' --tlsv1.2" in readme
     assert "irm https://xxx0438.github.io/flowtroupe/install.ps1" in readme
+    assert "install.ps1.sha256" in readme
     assert "docs/quickstart.md" in readme
     docs = (ROOT / "docs" / "quickstart.md").read_text(encoding="utf-8")
     assert "quickstart" in docs
@@ -450,3 +467,36 @@ def test_prepare_quickstart_when_chmod_nofollow_is_unavailable(
     assert result.chain_ok
     assert result.demo_blocked
     assert (home / "keys" / f"{DEMO_AGENT_ID}.pem").is_file()
+
+
+def test_quickstart_prints_password_before_console_bind_failure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "bind-fail"
+    port = _free_port()
+    holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    holder.bind(("127.0.0.1", port))
+    holder.listen(1)
+    password = None
+    try:
+        with pytest.raises(QuickstartError):
+            run_quickstart(home=home, port=port, demo=False, no_browser=True, serve=True)
+        captured = capsys.readouterr()
+        assert "Admin password (shown once, not stored in plaintext):" in captured.out
+        lines = [line.strip() for line in captured.out.splitlines() if line.startswith("  ")]
+        assert lines, captured.out
+        password = lines[0]
+        assert password
+        for path in home.rglob("*"):
+            if path.is_file() and path.suffix != ".pem":
+                text = path.read_text(encoding="utf-8", errors="ignore")
+                assert password not in text
+    finally:
+        holder.close()
+    reused = run_quickstart(home=home, port=_free_port(), demo=False, no_browser=True, serve=False)
+    captured = capsys.readouterr()
+    assert reused.reused is True
+    assert reused.generated_password is None
+    assert password not in captured.out
+    assert "shown on the first start" in captured.out

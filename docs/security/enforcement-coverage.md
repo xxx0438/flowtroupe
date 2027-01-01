@@ -40,7 +40,7 @@ flowtroupe --db ./ledger.db coverage report --format text
 flowtroupe --db ./ledger.db coverage report --format html -o coverage.html
 ```
 
-The console Coverage page, `GET /api/coverage`, and Admin MCP `admin_coverage_report` / `admin_list_coverage` return the same model. Exit status is 0 when gaps exist: this is a report, not a verify. After ledger tamper, the report fails closed.
+The console Coverage page, `GET /api/coverage`, and Admin MCP `admin_coverage_report` / `admin_list_coverage` return the same model. Exit status is 0 when gaps exist: this is a report, not a verify. After ledger tamper, the report and inventory list fail closed.
 
 Every report includes `visibility_limits` and `universal_enforcement: false`. Schema: [`coverage-report.schema.json`](coverage-report.schema.json), format `flowtroupe-coverage-v1`, `schema_version` 1.
 

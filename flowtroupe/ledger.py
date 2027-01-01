@@ -4927,7 +4927,7 @@ class RunLedger:
         ]
         inventoried = {
             str(item["name"]).strip().lower()
-            for item in (human_inventory or inventory)
+            for item in human_inventory
             if item["kind"] in {"tool", "connector", "adapter", "external_path", "runtime"}
         }
         finding_kind = kind
@@ -4937,7 +4937,7 @@ class RunLedger:
             finding_detail = finding_detail or (
                 f"Gated helper {clean!r} was invoked without a matching execute claim"
             )
-        elif not inventory or clean.lower() not in inventoried:
+        elif clean.lower() not in inventoried:
             finding_kind = kind or "uninventoried_runtime_tool"
             finding_detail = finding_detail or (
                 f"Runtime saw {clean!r} which is not in the coverage inventory"

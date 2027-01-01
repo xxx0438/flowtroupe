@@ -7,7 +7,7 @@
 # key for real use.
 #
 # Console:
-#   docker run --rm -p 8080:8080 ghcr.io/xxx0438/flowtroupe quickstart
+#   docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/xxx0438/flowtroupe quickstart
 
 FROM python:3.12-slim
 

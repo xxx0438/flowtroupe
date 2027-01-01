@@ -12,6 +12,8 @@ build
 *.db-wal
 *.db-shm
 *.pem
+.env
+.env.*
 __pycache__
 *.pyc
 tests

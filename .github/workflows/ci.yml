@@ -183,7 +183,7 @@ jobs:
           sudo chown 10001:10001 "$home"
           port=18080
           start="$(python -c 'import time; print(time.perf_counter())')"
-          docker run -d --name flowtroupe-quickstart -p "${port}:8080" -v "${home}:/data" flowtroupe:ci quickstart --no-browser --serve-seconds 25
+          docker run -d --name flowtroupe-quickstart -p "127.0.0.1:${port}:8080" -v "${home}:/data" flowtroupe:ci quickstart --no-browser --serve-seconds 25
           PORT="$port" python - <<'PY'
           import os, time, urllib.request
           deadline = time.time() + 60
