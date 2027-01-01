@@ -90,6 +90,10 @@ def _open_ledger(
         from flowtroupe.notify import attach_notifications_from_config
 
         attach_notifications_from_config(ledger, cfg)
+    if cfg is not None:
+        from flowtroupe.anchoring import attach_anchoring_from_config
+
+        attach_anchoring_from_config(ledger, cfg)
     return ledger
 
 
@@ -666,9 +670,9 @@ def verify(ctx: click.Context, checkpoint_file: Optional[str]) -> None:
         except Exception as exc:
             raise click.ClickException(f"Invalid checkpoint file: {exc}") from exc
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
-        ok, count, err = ledger.verify_chain(anchor_checkpoint=anchor)
-    click.echo(json.dumps({"ok": ok, "event_count": count, "error": err}, indent=2))
-    if not ok:
+        report = ledger.verify_chain_report(anchor_checkpoint=anchor)
+    click.echo(json.dumps(report, indent=2))
+    if not report["ok"]:
         sys.exit(1)
 
 

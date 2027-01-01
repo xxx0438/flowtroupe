@@ -90,7 +90,8 @@ Controls are preventive (stop or constrain), detective (notice), or evidentiary 
 | --- | --- | --- |
 | `verify_chain` hash, signature, signer policy | `storage.py` | Needs the DB; local rollback can look intact |
 | Materialized table reconciliation | `verify_chain` | Same DB trust domain |
-| Tail truncation via sequence + checkpoint | `verify_chain` | Full snapshot rollback undetected without external anchor |
+| Tail truncation via sequence + checkpoint | `verify_chain` | Full snapshot rollback needs an external anchor |
+| Directory checkpoint anchor | `anchoring.py` | Detects rollback when the directory is outside the DB rollback domain; not WORM |
 | `ledger.tamper_detected` | `execute_action` | Detection, then fail-closed by default |
 | Shadow-mode `policy.shadow_decision` | `execute_action` | Does not block |
 | Fault detectors | `faults.py` | Coordination faults, not bypass of unwrapped tools |
@@ -102,7 +103,7 @@ Controls are preventive (stop or constrain), detective (notice), or evidentiary 
 | Control | Where | Limit |
 | --- | --- | --- |
 | Signed hash-chained events | `append_event` | Application timestamps |
-| Human-signed checkpoints | `create_checkpoint` | Stored in the same DB unless exported by the operator |
+| Human-signed checkpoints | `create_checkpoint` | Stored in the same DB unless published to an external anchor |
 | Approval signatures bound to content hash | `record_approval` | Fail-closed chain check on CLI, console, and Admin MCP |
 | Execution receipts on `action.executed` | `execute_action` | Receipt is caller-supplied JSON |
 | HTML/PDF reports | `export_run.py` | Human view, not an independent verifier |

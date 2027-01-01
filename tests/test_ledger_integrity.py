@@ -116,7 +116,7 @@ def test_tail_truncation_detected_by_sqlite_sequence_and_checkpoint() -> None:
         ledger.storage.conn.execute("UPDATE sqlite_sequence SET seq = (SELECT MAX(seq) FROM events) WHERE name = 'events'")
         ledger.storage.conn.commit()
         ok2, _, err2 = ledger.verify_chain(anchor_checkpoint=cp)
-        assert ok2 is False and err2 is not None and "Tail truncation" in err2
+        assert ok2 is False and err2 is not None and "rollback" in err2.lower()
 
 
 def test_list_events_filtered_by_task() -> None:

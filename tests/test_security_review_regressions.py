@@ -286,7 +286,7 @@ def test_high_4_triggers_and_checkpoint_tail_truncation() -> None:
         )
         ledger.storage.conn.commit()
         ok, _, err = ledger.verify_chain(anchor_checkpoint=cp2)
-        assert ok is False and err is not None and "Tail truncation" in err
+        assert ok is False and err is not None and "rollback" in err.lower()
 
 
 # ---------------------------------------------------------------------------

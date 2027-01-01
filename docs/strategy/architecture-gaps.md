@@ -14,7 +14,7 @@ No performance numbers are invented here. Where a measurement would be required,
 | --- | --- | --- |
 | Authorization: who authorized this action? | Human grants and signed approvals on ledger paths | Strong on governed paths; invisible on bypass paths |
 | Enforcement: did the agent execute exactly what was authorized? | Gate + content hash on wrapped paths; helpers bind outbound payloads | No proof that I/O matched the hash except for specific helpers; no network enforcement |
-| Evidence: can the chain be independently verified? | `verify_chain` + optional checkpoint file | Verifier is the application; checkpoints share the DB rollback domain; no independent timestamps |
+| Evidence: can the chain be independently verified? | `flowtroupe-verify` over an audit package; directory checkpoint anchors | Auditor still trusts the verifier source; directory anchors are not WORM; no independent timestamps |
 
 ## 1. Enforcement coverage subsystem
 
@@ -63,22 +63,21 @@ Until that exists, documentation must continue to say that enforcement is limite
 
 ## 2. External checkpoint anchoring
 
-**Current:** partial / interface-only.
+**Current:** directory backend implemented; remote backends defined and not implemented.
 
 Implemented:
 
 - Human-signed checkpoints (`head_seq`, `event_count`, `head_hash`)
 - CLI export to a JSON file
-- `verify_chain(anchor_checkpoint=...)` including signer identity against ledger principals
-- Truncation detection against a supplied external checkpoint even if `sqlite_sequence` is reset
+- Pluggable `AnchorBackend` interface and a local directory backend that stores checkpoint plus public-key history
+- Automatic publish on checkpoint create when a backend is attached
+- `verify_chain` reports `rollback` when the ledger is behind an external or anchored checkpoint, distinct from local `truncation` and from `modification`
+- Signer verification against anchored public-key history when the directory record is used
+- `anchoring.required` makes protected execution fail closed if the invariant is violated
 
-Missing:
+Defined, not implemented:
 
-- Pluggable anchoring backends
-- Automatic export on checkpoint create
-- Rollback detection as a distinct result from local chain verification
-- Signer verification against a key history independent of the (possibly rolled-back) ledger
-- Any of: S3 Object Lock, GCS retention, Azure immutable blob, RFC 3161 TSA, independent audit storage
+- S3 Object Lock, GCS retention, Azure immutable blob, RFC 3161 TSA
 
 External integrations must stay optional. A laptop SQLite deployment should still work. Operators who need rollback evidence must be able to turn anchoring on.
 
@@ -99,7 +98,7 @@ External integrations must stay optional. A laptop SQLite deployment should stil
 | Verify event ordering and continuity | implemented |
 | Verify approved action content hashes | implemented: approval, action, and signed-event hashes must match; raw content is recomputed when exported |
 | Detect missing, modified, duplicated, or reordered events | implemented on the package and on the live DB |
-| Validate externally anchored checkpoints when available | implemented as an optional `--anchor` checkpoint JSON; pluggable WORM backends are P0-G |
+| Validate externally anchored checkpoints when available | implemented: optional `--anchor` JSON and directory backend records; remote WORM backends are defined, not implemented |
 | Human-readable verification report | implemented |
 | Machine-readable JSON | implemented |
 | Non-zero exit on failure | implemented |

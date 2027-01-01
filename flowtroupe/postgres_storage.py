@@ -149,6 +149,20 @@ FOR EACH ROW EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
             """CREATE TRIGGER trg_checkpoints_no_truncate
 BEFORE TRUNCATE ON checkpoints
 FOR EACH STATEMENT EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
+            """CREATE TABLE IF NOT EXISTS anchor_receipts (
+                checkpoint_id TEXT PRIMARY KEY,
+                backend TEXT NOT NULL,
+                receipt_json TEXT NOT NULL,
+                published_at TEXT NOT NULL
+            )""",
+            "DROP TRIGGER IF EXISTS trg_anchor_receipts_no_mutation ON anchor_receipts",
+            """CREATE TRIGGER trg_anchor_receipts_no_mutation
+BEFORE UPDATE OR DELETE ON anchor_receipts
+FOR EACH ROW EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
+            "DROP TRIGGER IF EXISTS trg_anchor_receipts_no_truncate ON anchor_receipts",
+            """CREATE TRIGGER trg_anchor_receipts_no_truncate
+BEFORE TRUNCATE ON anchor_receipts
+FOR EACH STATEMENT EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
             "DROP TRIGGER IF EXISTS trg_user_audit_no_mutation ON user_audit_log",
             """CREATE TRIGGER trg_user_audit_no_mutation
 BEFORE UPDATE OR DELETE ON user_audit_log
@@ -427,6 +441,17 @@ class PostgresStorage:
             )
             for r in rows
         ]
+
+    def save_anchor_receipt(
+        self, checkpoint_id: str, backend: str, receipt: Dict[str, Any], published_at: str
+    ) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO anchor_receipts (checkpoint_id, backend, receipt_json, published_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (checkpoint_id, backend, json.dumps(receipt, sort_keys=True), published_at),
+        )
 
     _reconcile_tables = SQLiteStorage._reconcile_tables
     _cached_event_signature_ok = SQLiteStorage._cached_event_signature_ok

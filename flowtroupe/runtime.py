@@ -235,6 +235,9 @@ def run_doctor(paths: ProjectPaths, *, check_ports: bool = True) -> DoctorReport
     try:
         policy = Policy.from_file(paths.policy) if paths.policy and paths.policy.is_file() else Policy()
         with RunLedger(paths.db, policy=policy) as ledger:
+            from flowtroupe.anchoring import attach_anchoring_from_config
+
+            attach_anchoring_from_config(ledger, cfg)
             ok, count, err = ledger.verify_chain()
             report.checks.append(CheckResult("db", True, "ledger reachable"))
             report.checks.append(
@@ -361,6 +364,10 @@ class Supervisor:
                     }
                 )
             attach_notifications_from_config(ledger, cfg)
+        if cfg is not None:
+            from flowtroupe.anchoring import attach_anchoring_from_config
+
+            attach_anchoring_from_config(ledger, cfg)
         return ledger
 
     def _serve(self, name: str) -> None:
