@@ -138,22 +138,37 @@ _JS = r"""
 
   function showLogin(isMultiUser) {
     layout.classList.add("hidden");
+    var navEl = document.querySelector("header nav");
+    if (navEl) navEl.classList.add("hidden");
     document.getElementById("logout-btn").classList.add("hidden");
+    var langBtn = document.getElementById("lang");
+    if (langBtn) langBtn.textContent = t("langBtn");
     clear(app);
-    var card = el("div", { class: "panel login-card" });
-    card.appendChild(el("h2", {}, t("signInTitle")));
-    card.appendChild(el("p", { style: "color:var(--muted);margin:0 0 12px;font-size:13.5px" }, isMultiUser ? t("signInSub") : (lang === "zh" ? "请输入访问令牌登录。" : "Enter the access token printed by FlowTroupe.")));
-    var errBox = el("div", { class: "banner bad hidden" });
+    var card = el("div", "panel login-card");
+    card.appendChild(el("h2", "", t("signInTitle")));
+    var sub = el("p", "", isMultiUser ? t("signInSub") : (lang === "zh" ? "请输入访问令牌登录。" : "Enter the access token printed by FlowTroupe."));
+    sub.style.color = "var(--muted)"; sub.style.margin = "0 0 14px"; sub.style.fontSize = "13.5px";
+    card.appendChild(sub);
+    var errBox = el("div", "banner bad hidden");
     card.appendChild(errBox);
     if (isMultiUser) {
-      var uInp = el("input", { type: "text", autocomplete: "username", placeholder: "admin" });
-      var pInp = el("input", { type: "password", autocomplete: "current-password", placeholder: "••••••••••" });
-      var f1 = el("div", { class: "field" }, [el("label", {}, t("username")), uInp]);
-      var f2 = el("div", { class: "field" }, [el("label", {}, t("password")), pInp]);
-      var btn = el("button", { class: "btn primary", style: "margin-top:16px;width:100%" }, lang === "zh" ? "登录" : "Sign in");
+      var f1 = el("div", "field");
+      f1.appendChild(el("label", "", t("username")));
+      var uInp = el("input", "");
+      uInp.type = "text"; uInp.autocomplete = "username"; uInp.placeholder = "demo-admin";
+      f1.appendChild(uInp);
+
+      var f2 = el("div", "field");
+      f2.appendChild(el("label", "", t("password")));
+      var pInp = el("input", "");
+      pInp.type = "password"; pInp.autocomplete = "current-password"; pInp.placeholder = "••••••••••••";
+      f2.appendChild(pInp);
+
+      var btn = el("button", "btn primary", lang === "zh" ? "登录" : "Sign in");
+      btn.style.marginTop = "18px"; btn.style.width = "100%"; btn.style.padding = "10px 14px";
       function doLogin() {
         errBox.classList.add("hidden");
-        api("/api/session", { method: "POST", body: JSON.stringify({ username: uInp.value.trim(), password: pInp.value }) })
+        api("/api/session", { method: "POST", body: { username: uInp.value.trim(), password: pInp.value } })
           .then(function () { boot(); })
           .catch(function (e) { errBox.textContent = e.message; errBox.classList.remove("hidden"); });
       }
@@ -161,12 +176,16 @@ _JS = r"""
       pInp.addEventListener("keydown", function (ev) { if (ev.key === "Enter") doLogin(); });
       card.appendChild(f1); card.appendChild(f2); card.appendChild(btn);
     } else {
-      var tokInp = el("input", { type: "password", placeholder: "Token" });
-      var f = el("div", { class: "field" }, [el("label", {}, "Token"), tokInp]);
-      var btn2 = el("button", { class: "btn primary", style: "margin-top:16px;width:100%" }, lang === "zh" ? "登录" : "Sign in");
+      var f = el("div", "field");
+      f.appendChild(el("label", "", "Token"));
+      var tokInp = el("input", "");
+      tokInp.type = "password"; tokInp.placeholder = "Token";
+      f.appendChild(tokInp);
+      var btn2 = el("button", "btn primary", lang === "zh" ? "登录" : "Sign in");
+      btn2.style.marginTop = "18px"; btn2.style.width = "100%"; btn2.style.padding = "10px 14px";
       btn2.addEventListener("click", function () {
         errBox.classList.add("hidden");
-        api("/api/session", { method: "POST", body: JSON.stringify({ token: tokInp.value.trim() }) })
+        api("/api/session", { method: "POST", body: { token: tokInp.value.trim() } })
           .then(function () { boot(); })
           .catch(function (e) { errBox.textContent = e.message; errBox.classList.remove("hidden"); });
       });
@@ -177,78 +196,85 @@ _JS = r"""
 
   function renderUsers() {
     clear(main);
-    var p = el("div", { class: "panel" });
-    p.appendChild(el("h3", {}, t("users")));
+    var p = el("div", "panel");
+    p.appendChild(el("h3", "", t("users")));
     if (state.role !== "admin") {
-      p.appendChild(el("p", {}, lang === "zh" ? "仅管理员可管理用户。" : "Admin role is required to manage users."));
+      p.appendChild(el("p", "", lang === "zh" ? "仅管理员可管理用户。" : "Admin role is required to manage users."));
       main.appendChild(p);
       return Promise.resolve();
     }
     return api("/api/users").then(function (data) {
-      // Create user form
-      var form = el("div", { class: "toolbar", style: "margin-top:8px" });
-      var uIn = el("input", { placeholder: t("username"), style: "width:140px" });
-      var dIn = el("input", { placeholder: t("displayName"), style: "width:160px" });
-      var rSel = el("select", {});
-      ["admin", "approver", "operator", "viewer"].forEach(function (r) { rSel.appendChild(el("option", { value: r }, r)); });
-      var pIn = el("input", { type: "password", placeholder: t("password") + " (10+)", style: "width:180px" });
-      var addBtn = el("button", { class: "btn primary" }, t("createUser"));
+      var form = el("div", "toolbar");
+      form.style.marginTop = "8px";
+      var uIn = el("input", ""); uIn.placeholder = t("username"); uIn.style.width = "140px";
+      var dIn = el("input", ""); dIn.placeholder = t("displayName"); dIn.style.width = "170px";
+      var rSel = el("select", "");
+      ["admin", "approver", "operator", "viewer"].forEach(function (r) {
+        var o = el("option", "", r); o.value = r; rSel.appendChild(o);
+      });
+      var pIn = el("input", ""); pIn.type = "password"; pIn.placeholder = t("password") + " (10+)"; pIn.style.width = "180px";
+      var addBtn = el("button", "btn primary", t("createUser"));
       addBtn.addEventListener("click", function () {
-        api("/api/users/create", { method: "POST", body: JSON.stringify({ username: uIn.value.trim(), display_name: dIn.value.trim() || uIn.value.trim(), role: rSel.value, password: pIn.value }) })
+        api("/api/users/create", { method: "POST", write: true, body: { username: uIn.value.trim(), display_name: dIn.value.trim() || uIn.value.trim(), role: rSel.value, password: pIn.value } })
           .then(function () { toast(lang === "zh" ? "用户已创建" : "User created"); renderUsers(); })
           .catch(function (e) { toast(e.message); });
       });
       form.appendChild(uIn); form.appendChild(dIn); form.appendChild(rSel); form.appendChild(pIn); form.appendChild(addBtn);
       p.appendChild(form);
 
-      var tbl = el("table", { class: "users-table" });
-      var thead = el("thead", {}, el("tr", {}, [
-        el("th", {}, t("username")),
-        el("th", {}, t("displayName")),
-        el("th", {}, t("role")),
-        el("th", {}, "Principal"),
-        el("th", {}, lang === "zh" ? "状态" : "Status"),
-        el("th", {}, lang === "zh" ? "操作" : "Actions"),
-      ]));
+      var tbl = el("table", "users-table");
+      var thead = el("thead", "");
+      var htr = el("tr", "");
+      [t("username"), t("displayName"), t("role"), "Principal", lang === "zh" ? "状态" : "Status", lang === "zh" ? "操作" : "Actions"].forEach(function (h) {
+        htr.appendChild(el("th", "", h));
+      });
+      thead.appendChild(htr);
       tbl.appendChild(thead);
-      var tbody = el("tbody", {});
+
+      var tbody = el("tbody", "");
       (data.users || []).forEach(function (u) {
-        var roleSel = el("select", {});
+        var tr = el("tr", "");
+        var tdUser = el("td", "", u.username); tdUser.style.fontWeight = "600";
+        var tdName = el("td", "", u.display_name);
+        var tdRole = el("td", "");
+        var roleSel = el("select", "");
         ["admin", "approver", "operator", "viewer"].forEach(function (r) {
-          var opt = el("option", { value: r }, r);
+          var opt = el("option", "", r); opt.value = r;
           if (r === u.role) opt.selected = true;
           roleSel.appendChild(opt);
         });
         roleSel.addEventListener("change", function () {
-          api("/api/users/set-role", { method: "POST", body: JSON.stringify({ username: u.username, role: roleSel.value }) })
+          api("/api/users/set-role", { method: "POST", write: true, body: { username: u.username, role: roleSel.value } })
             .then(function () { toast(lang === "zh" ? "角色已更新" : "Role updated"); renderUsers(); })
             .catch(function (e) { toast(e.message); renderUsers(); });
         });
-        var toggleBtn = el("button", { class: u.disabled ? "btn" : "btn danger" }, u.disabled ? t("enable") : t("disable"));
+        tdRole.appendChild(roleSel);
+        var tdPid = el("td", "", u.principal_id); tdPid.style.fontFamily = "var(--mono)"; tdPid.style.fontSize = "12px";
+        var tdStat = el("td", "");
+        var statBadge = el("span", "role-badge " + (u.disabled ? "viewer" : "approver"), u.disabled ? (lang === "zh" ? "已禁用" : "Disabled") : (lang === "zh" ? "正常" : "Active"));
+        tdStat.appendChild(statBadge);
+        var tdAct = el("td", "");
+        var toggleBtn = el("button", u.disabled ? "btn" : "btn danger", u.disabled ? t("enable") : t("disable"));
         toggleBtn.addEventListener("click", function () {
-          api(u.disabled ? "/api/users/enable" : "/api/users/disable", { method: "POST", body: JSON.stringify({ username: u.username }) })
+          api(u.disabled ? "/api/users/enable" : "/api/users/disable", { method: "POST", write: true, body: { username: u.username } })
             .then(function () { toast(lang === "zh" ? "状态已更新" : "User updated"); renderUsers(); })
             .catch(function (e) { toast(e.message); });
         });
-        var tr = el("tr", {}, [
-          el("td", { style: "font-weight:600" }, u.username),
-          el("td", {}, u.display_name),
-          el("td", {}, roleSel),
-          el("td", { style: "font-family:var(--mono);font-size:12px" }, u.principal_id),
-          el("td", {}, u.disabled ? (lang === "zh" ? "已禁用" : "Disabled") : (lang === "zh" ? "正常" : "Active")),
-          el("td", {}, toggleBtn),
-        ]);
+        tdAct.appendChild(toggleBtn);
+        tr.appendChild(tdUser); tr.appendChild(tdName); tr.appendChild(tdRole); tr.appendChild(tdPid); tr.appendChild(tdStat); tr.appendChild(tdAct);
         tbody.appendChild(tr);
       });
       tbl.appendChild(tbody);
       p.appendChild(tbl);
       main.appendChild(p);
 
-      var auditPanel = el("div", { class: "panel" });
-      auditPanel.appendChild(el("h3", {}, t("auditLog")));
-      var list = el("div", { style: "font-family:var(--mono);font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:4px" });
+      var auditPanel = el("div", "panel");
+      auditPanel.appendChild(el("h3", "", t("auditLog")));
+      var list = el("div", "");
+      list.style.fontFamily = "var(--mono)"; list.style.fontSize = "12px"; list.style.color = "var(--muted)";
+      list.style.display = "flex"; list.style.flexDirection = "column"; list.style.gap = "5px";
       (data.audit_log || []).slice(0, 15).forEach(function (a) {
-        list.appendChild(el("div", {}, a.occurred_at + " · " + a.event_type + " · user=" + (a.username || "-") + (a.actor_username ? " by=" + a.actor_username : "")));
+        list.appendChild(el("div", "", a.occurred_at + " · " + a.event_type + " · user=" + (a.username || "-") + (a.actor_username ? " by=" + a.actor_username : "")));
       });
       auditPanel.appendChild(list);
       main.appendChild(auditPanel);
@@ -607,8 +633,8 @@ _JS = r"""
     var who = document.getElementById("who");
     clear(who);
     if (state.multiUser && state.user) {
-      who.appendChild(el("span", {}, state.user.display_name || state.user.username));
-      who.appendChild(el("span", { class: "role-badge " + (state.role || "viewer") }, state.role || "viewer"));
+      who.appendChild(el("span", "", state.user.display_name || state.user.username));
+      who.appendChild(el("span", "role-badge " + (state.role || "viewer"), state.role || "viewer"));
     } else {
       who.textContent = state.mode === "write" ? (t("acting") + " " + (state.human || "")) : (lang === "zh" ? "查看模式" : "Viewer mode");
     }
@@ -636,7 +662,7 @@ _JS = r"""
 
   function boot() {
     api("/api/session").then(function (s) {
-      layout.classList.remove("hidden"); clear(app);
+      layout.classList.remove("hidden"); var navEl2 = document.querySelector("header nav"); if (navEl2) navEl2.classList.remove("hidden"); clear(app);
       state.csrf = s.csrf || null; state.mode = s.mode; state.human = s.human_name || s.human_id;
       state.multiUser = !!s.multi_user; state.user = s.user || null; state.role = s.role || "viewer"; state.allowedOps = s.allowed_ops || [];
       if (s.lang && !CFG.langLocked) lang = s.lang;
@@ -649,7 +675,7 @@ _JS = r"""
     });
   }
   document.getElementById("logout-btn").addEventListener("click", function () {
-    api("/api/session/logout", { method: "POST", body: "{}" }).finally(function () { state.user = null; state.csrf = null; showLogin(true); });
+    api("/api/session/logout", { method: "POST", write: true, body: {} }).finally(function () { state.user = null; state.csrf = null; showLogin(true); });
   });
 
   document.querySelectorAll("nav button").forEach(function (b) {

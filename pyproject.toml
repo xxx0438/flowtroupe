@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flowtroupe"
-version = "0.5.0"
-description = "FlowTroupe: cross-framework multi-agent orchestration control layer with an append-only run ledger, Ed25519-authenticated permission gate, idempotent handoffs, and OpenTelemetry export."
+version = "0.6.0"
+description = "Cryptographically signed execution ledger, permission gate, and multi-user RBAC console for multi-agent workflows (MCP + A2A + LangGraph/CrewAI/AutoGen/OpenAI Agents)."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "AGPL-3.0-only"

@@ -356,10 +356,45 @@ def verify(ctx: click.Context, checkpoint_file: Optional[str]) -> None:
 
 
 @main.command()
-def demo() -> None:
-    """Run the built-in fictional multi-agent end-to-end demo."""
-    result = run_demo()
-    click.echo(json.dumps(result, indent=2))
+@click.option("--ui", is_flag=True, default=False, help="Create a temp demo ledger with 4 RBAC accounts and launch the multi-user web console.")
+@click.option("--host", default="127.0.0.1", show_default=True)
+@click.option("--port", default=8765, type=int, show_default=True)
+@click.option("--no-browser", is_flag=True, default=False, help="Do not auto-open a web browser when --ui is set.")
+def demo(ui: bool, host: str, port: int, no_browser: bool) -> None:
+    """Run the built-in fictional multi-agent demo (pass --ui to launch the interactive console)."""
+    if not ui:
+        result = run_demo()
+        click.echo(json.dumps(result, indent=2))
+        return
+
+    import tempfile
+    import webbrowser
+    from flowtroupe.demo import seed_demo_console
+    from flowtroupe.ui import build_ui_server
+
+    tmp_dir = tempfile.mkdtemp(prefix="flowtroupe-demo-")
+    db_path = str(Path(tmp_dir) / "demo.db")
+    info = seed_demo_console(db_path, include_large_run=True)
+    with RunLedger(db_path=db_path) as ledger:
+        server = build_ui_server(ledger, host=host, port=port, multi_user=True)
+        bound_host, bound_port = server.server_address[:2]
+        url = f"http://{bound_host}:{bound_port}"
+        click.echo(f"FlowTroupe demo console running at {url}")
+        click.echo(f"Temp ledger: {db_path}")
+        click.echo("Demo accounts (username / role / password):")
+        for uname, role, pw in info["users"]:
+            click.echo(f"  {uname:<15} {role:<10} {pw}")
+        if not no_browser:
+            try:
+                webbrowser.open(url)
+            except Exception:
+                pass
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
 
 
 @main.command()

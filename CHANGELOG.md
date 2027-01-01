@@ -8,6 +8,8 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
 ### Added
 - Multi-user console: user accounts stored in the ledger DB (SQLite & PostgreSQL) with `hashlib.scrypt` password hashes, per-user Ed25519 signing keys encrypted at rest with AES-256-GCM (unlocked in memory only), server-side RBAC roles (`admin`, `approver`, `operator`, `viewer`), persistent DB sessions surviving restarts, HttpOnly/SameSite=Strict/Secure cookies, login lockout, signed audit events, scoped per-user API tokens (`ftk_...`), CLI `flowtroupe users ...` management, and an Admin Users page. Removed URL `?token=` query-string login.
 - Flowchart polish: high-contrast setup box, non-truncating multi-line label wrapping with full `<title>` tooltips, auto-grouping into phases for large runs (300-1000+ events), localized en/zh legend, and deterministic per-agent lane colors across goal filters.
@@ -227,7 +229,8 @@ Pull request: [#1](https://github.com/xxx0438/flowtroupe/pull/1)
   OpenTelemetry OTLP/JSON export.
 - MCP stdio server, Click CLI, and a fictional multi-agent demo.
 
-[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/xxx0438/flowtroupe/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/xxx0438/flowtroupe/compare/v0.4.5...v0.5.0
 [0.4.5]: https://github.com/xxx0438/flowtroupe/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/xxx0438/flowtroupe/compare/v0.4.3...v0.4.4

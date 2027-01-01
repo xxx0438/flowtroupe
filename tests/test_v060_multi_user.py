@@ -426,3 +426,15 @@ def test_postgres_multi_user_accounts_sessions_and_tokens() -> None:
         assert ok, err
     finally:
         ledger.close()
+
+def test_seed_demo_console_creates_4_rbac_accounts_and_runs(tmp_path: Path) -> None:
+    from flowtroupe.demo import seed_demo_console
+
+    db = tmp_path / "demo_console.db"
+    info = seed_demo_console(str(db), include_large_run=False)
+    assert len(info["users"]) == 4
+    with RunLedger(str(db)) as ledger:
+        ok, count, err = ledger.verify_chain()
+        assert ok, err
+        assert count > 10
+        assert len(UserManager(ledger).list_users()) == 4
