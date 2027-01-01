@@ -62,6 +62,8 @@ Stop over-claiming taint. Record adapter tool-output provenance by default or ma
 
 Each item is intended as one reviewable PR. File lists are likely touch sets, not exclusive.
 
+P0-A through P0-D landed as one enforcement-coverage slice: schema, inventory, reports, and supported-path tests. P0-E landed separately as fail-closed CLI approvals. P0-F and P0-G remain separate.
+
 ### PR P0-A — Honest enforcement language and coverage schema
 
 - **Title:** `docs+schema: enforcement coverage model`

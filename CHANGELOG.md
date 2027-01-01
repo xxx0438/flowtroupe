@@ -10,8 +10,11 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
 
 ### Added
 - Architecture and security documentation: capability audit, threat model, security architecture, architecture-gap report, and execution-assurance roadmap under `docs/strategy/` and `docs/security/`. README English and 中文 link to those documents. This is an analysis record of the current implementation; it does not change runtime behavior.
+- Enforcement coverage inventory and reports: humans register runtimes, adapters, tools, connectors, and known-ungoverned paths; agents cannot mark themselves covered. Classes are `fully_governed`, `partially_governed`, `ungoverned`, and `unknown`. Empty inventory is `unknown`. `flowtroupe coverage report --format json|text|html`, the console Coverage page, and Admin MCP coverage tools return a versioned report with visibility limits. Admin MCP surface is now 18 tools; agent MCP surface stays at 23 tools.
+- Operator notes: [`docs/security/enforcement-coverage.md`](docs/security/enforcement-coverage.md) and a feasibility note for an optional outbound egress gateway ([`docs/security/egress-gateway-feasibility.md`](docs/security/egress-gateway-feasibility.md)). The gateway is not implemented.
 
 ### Security
+- Supported wrap, hook, MCP, A2A, and SMTP/X helper paths have regression tests that fail if a bypass is neither blocked nor detected. Coverage reports never claim universal enforcement. `fully_governed` requires a declared wrap, execute path, and enforced egress.
 - CLI `flowtroupe approve` and `flowtroupe reject` now verify the hash chain and halt on tamper when `fail_closed_on_tamper` is set, matching console and Admin MCP `HumanOps`. `RunLedger.record_approval` is the shared choke point, so library callers fail closed as well. Scripts that approved against a tampered database will start failing; that is intended.
 
 ## [0.11.0] - 2027-01-02

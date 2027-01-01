@@ -18,22 +18,22 @@ No performance numbers are invented here. Where a measurement would be required,
 
 ## 1. Enforcement coverage subsystem
 
-**Current:** missing.
+**Current:** first slice implemented and tested. Not production-validated. The optional egress gateway is still missing.
 
-Adapters, hooks, MCP, and helpers exist. Nothing inventories them, classifies coverage, detects bypass, or reports limits of visibility.
+Adapters, hooks, MCP, and helpers already existed. This slice adds a human-asserted inventory, classification, detective findings, and reports that state visibility limits. FlowTroupe still cannot see unwrapped sockets, subprocesses, or vendor SDKs.
 
 ### Required capabilities and gaps
 
 | Requirement | Status | Notes |
 | --- | --- | --- |
-| Inventory registered runtimes, tools, connectors, execution paths | missing | Principals have a `platform` string; there is no tool/runtime registry |
-| Track which tools are protected | missing | Wrap state lives on tool objects in process memory (`_flowtroupe_gate_wrapped`) |
-| Identify known ungoverned paths | missing | Residuals are documented in reviews, not computed |
-| Detect side effects outside approved interfaces where technically possible | missing | BoxRouter import can record another system's `egress_blocked`; FlowTroupe does not observe packets |
-| Classify fully / partially / ungoverned / unknown | missing | |
-| Enforcement coverage dashboard | missing | Console has story, flowchart, approvals, users, manage |
-| Machine-readable coverage reports | missing | |
-| State visibility limits when interception is impossible | missing as a product report | Reviews and this audit state the limit in prose |
+| Inventory registered runtimes, tools, connectors, execution paths | implemented+tested | Human-only `coverage register`; agents cannot mark themselves covered |
+| Track which tools are protected | partial | Adapters auto-report wrapped names as `unknown`; wrap state still lives in process memory |
+| Identify known ungoverned paths | implemented+tested | Humans record explicit known-ungoverned paths |
+| Detect side effects outside approved interfaces where technically possible | partial | Runtime names missing from human inventory, and helper/MCP calls without a claim, are recorded. Unwrapped sockets remain invisible |
+| Classify fully / partially / ungoverned / unknown | implemented+tested | Empty inventory is `unknown`. `fully_governed` requires wrap, execute path, and egress |
+| Enforcement coverage dashboard | implemented+tested | Console Coverage page and `GET /api/coverage` |
+| Machine-readable coverage reports | implemented+tested | `flowtroupe coverage report --format json\|text\|html`; Admin MCP read |
+| State visibility limits when interception is impossible | implemented+tested | Every report includes `visibility_limits` and `universal_enforcement: false` |
 
 ### Optional outbound gateway / execution proxy — feasibility
 
@@ -59,7 +59,7 @@ A gateway is feasible as an **optional** component. It is not feasible as a sile
 - Coverage reports must say `fully governed` only when both the wrap/hook *and* the egress path are enforced
 - Integrate with existing sandbox or network policy (for example imported BoxRouter records) rather than rebuilding a packet filter
 
-Until that exists, documentation must continue to say that enforcement is limited to integrated paths.
+Until that exists, documentation must continue to say that enforcement is limited to integrated paths. See [`../security/egress-gateway-feasibility.md`](../security/egress-gateway-feasibility.md). The gateway itself is not implemented.
 
 ## 2. External checkpoint anchoring
 

@@ -50,9 +50,9 @@ Severity uses impact on those three questions:
 
 **Remaining risk:** High on unwrapped paths. A malicious agent that never calls FlowTroupe can still invoke tools. Inside wrapped paths, a matching human permission allows execution without a per-action approval. Shadow mode and `record_only` do not block.
 
-**Test coverage:** Strong for ledger and adapter wrap paths. No test that an unwrapped tool call is detected, because detection does not exist.
+**Test coverage:** Strong for ledger and adapter wrap paths. Supported wrap, hook, MCP, A2A, and helper paths are covered by `tests/test_enforcement_coverage.py`. An unwrapped tool call that never enters FlowTroupe is still invisible.
 
-**Planned mitigation:** Enforcement coverage inventory; optional execution proxy; certification tests that supported wrap paths cannot skip the gate.
+**Planned mitigation:** Optional execution proxy. Coverage inventory and supported-path bypass tests are the first slice; they do not close unwrapped I/O.
 
 ### 2. Compromised agent runtime
 
@@ -306,9 +306,9 @@ Severity uses impact on those three questions:
 
 **Remaining risk:** Critical. This is the central enforcement gap. Documentation and architecture must not claim universal enforcement.
 
-**Test coverage:** Missing, because the control is missing. Adapter tests show wrapped paths fail closed; they do not show that unwrapped paths are impossible.
+**Test coverage:** Supported paths are tested fail-closed. Unwrapped gateway bypass remains unpreventable. Coverage reports state that visibility limit.
 
-**Planned mitigation:** Enforcement coverage subsystem; optional outbound gateway; tests that supported paths cannot bypass; public statement of visibility limits.
+**Planned mitigation:** Optional outbound gateway. Coverage inventory, reports, and supported-path tests are implemented; they do not observe packets.
 
 ## Cross-cutting notes
 
