@@ -4432,6 +4432,468 @@ class RunLedger:
         return notification_status_for_action(self, action_id)
 
     # ------------------------------------------------------------------
+    # Enforcement coverage inventory
+    # ------------------------------------------------------------------
+
+    def _coverage_row(self, row: Any) -> Dict[str, Any]:
+        return {
+            "item_id": row["item_id"],
+            "kind": row["kind"],
+            "name": row["name"],
+            "runtime_id": row["runtime_id"] or "",
+            "adapter_id": row["adapter_id"] or "",
+            "wrap_declared": bool(row["wrap_declared"]),
+            "execute_path_declared": bool(row["execute_path_declared"]),
+            "egress_enforced": bool(row["egress_enforced"]),
+            "known_ungoverned": bool(row["known_ungoverned"]),
+            "notes": row["notes"] or "",
+            "metadata": json.loads(row["metadata_json"] or "{}"),
+            "registered_by": row["registered_by"],
+            "registered_at": row["registered_at"],
+            "coverage_class": row["coverage_class"] or "unknown",
+            "asserted_by": row["asserted_by"],
+            "asserted_at": row["asserted_at"],
+        }
+
+    def list_coverage_inventory(self) -> List[Dict[str, Any]]:
+        rows = self.storage.conn.execute(
+            "SELECT * FROM coverage_inventory ORDER BY kind ASC, name ASC, item_id ASC"
+        ).fetchall()
+        return [self._coverage_row(r) for r in rows]
+
+    def list_coverage_observations(self) -> List[Dict[str, Any]]:
+        rows = self.storage.conn.execute(
+            "SELECT * FROM coverage_observations ORDER BY observed_at ASC, observation_id ASC"
+        ).fetchall()
+        return [
+            {
+                "observation_id": r["observation_id"],
+                "kind": r["kind"],
+                "name": r["name"],
+                "adapter": r["adapter"] or "",
+                "principal_id": r["principal_id"] or "",
+                "detail": r["detail"] or "",
+                "observed_at": r["observed_at"],
+            }
+            for r in rows
+        ]
+
+    def _find_coverage_item(
+        self, *, kind: str, name: str, runtime_id: str = ""
+    ) -> Optional[Dict[str, Any]]:
+        row = self.storage.conn.execute(
+            "SELECT * FROM coverage_inventory WHERE kind = ? AND name = ? AND runtime_id = ?",
+            (kind, name, runtime_id or ""),
+        ).fetchone()
+        return self._coverage_row(row) if row is not None else None
+
+    def _upsert_coverage_row(self, item: Dict[str, Any]) -> None:
+        self.storage.conn.execute(
+            """
+            INSERT INTO coverage_inventory (
+                item_id, kind, name, runtime_id, adapter_id, wrap_declared,
+                execute_path_declared, egress_enforced, known_ungoverned, notes,
+                metadata_json, registered_by, registered_at, coverage_class,
+                asserted_by, asserted_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(item_id) DO UPDATE SET
+                wrap_declared = excluded.wrap_declared,
+                execute_path_declared = excluded.execute_path_declared,
+                egress_enforced = excluded.egress_enforced,
+                known_ungoverned = excluded.known_ungoverned,
+                notes = excluded.notes,
+                metadata_json = excluded.metadata_json,
+                coverage_class = excluded.coverage_class,
+                asserted_by = excluded.asserted_by,
+                asserted_at = excluded.asserted_at,
+                adapter_id = excluded.adapter_id
+            """,
+            (
+                item["item_id"],
+                item["kind"],
+                item["name"],
+                item.get("runtime_id") or "",
+                item.get("adapter_id") or "",
+                1 if item.get("wrap_declared") else 0,
+                1 if item.get("execute_path_declared") else 0,
+                1 if item.get("egress_enforced") else 0,
+                1 if item.get("known_ungoverned") else 0,
+                item.get("notes") or "",
+                json.dumps(item.get("metadata") or {}, sort_keys=True, ensure_ascii=False),
+                item["registered_by"],
+                item["registered_at"],
+                item.get("coverage_class") or "unknown",
+                item.get("asserted_by"),
+                item.get("asserted_at"),
+            ),
+        )
+
+    @_serialized_write
+    def register_coverage_item(
+        self,
+        *,
+        kind: str,
+        name: str,
+        actor: SigningKey,
+        runtime_id: str = "",
+        adapter_id: str = "",
+        wrap_declared: bool = False,
+        execute_path_declared: bool = False,
+        egress_enforced: bool = False,
+        known_ungoverned: bool = False,
+        notes: str = "",
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Register an execution path. Only a registered human may write inventory."""
+        from flowtroupe.coverage import CoverageClass, parse_item_kind
+
+        human, signer = self._authenticate_actor(
+            actor, require_human=True, verb="register coverage inventory"
+        )
+        self._assert_chain_writable("Coverage inventory registration")
+        item_kind = parse_item_kind(kind).value
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            raise ValueError("coverage item name must be a non-empty string")
+        existing = self._find_coverage_item(
+            kind=item_kind, name=clean_name, runtime_id=runtime_id or ""
+        )
+        if existing is not None:
+            raise InvalidStateTransitionError(
+                f"Coverage item already registered: {item_kind}:{clean_name}"
+            )
+        now = utc_now().isoformat()
+        item_id = _new_id("cov")
+        coverage_class = (
+            CoverageClass.UNGOVERNED.value if known_ungoverned else CoverageClass.UNKNOWN.value
+        )
+        item = {
+            "item_id": item_id,
+            "kind": item_kind,
+            "name": clean_name,
+            "runtime_id": runtime_id or "",
+            "adapter_id": adapter_id or "",
+            "wrap_declared": bool(wrap_declared),
+            "execute_path_declared": bool(execute_path_declared),
+            "egress_enforced": bool(egress_enforced),
+            "known_ungoverned": bool(known_ungoverned),
+            "notes": str(notes or ""),
+            "metadata": dict(metadata or {}),
+            "registered_by": human.principal_id,
+            "registered_at": now,
+            "coverage_class": coverage_class,
+            "asserted_by": human.principal_id if known_ungoverned else None,
+            "asserted_at": now if known_ungoverned else None,
+        }
+        self._upsert_coverage_row(item)
+        event_type = (
+            "coverage.known_ungoverned" if known_ungoverned else "coverage.item_registered"
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="coverage",
+            entity_id=item_id,
+            event_type=event_type,
+            task_id=None,
+            goal_id=None,
+            payload={
+                "kind": item_kind,
+                "name": clean_name,
+                "runtime_id": item["runtime_id"],
+                "adapter_id": item["adapter_id"],
+                "wrap_declared": item["wrap_declared"],
+                "execute_path_declared": item["execute_path_declared"],
+                "egress_enforced": item["egress_enforced"],
+                "known_ungoverned": item["known_ungoverned"],
+                "coverage_class": coverage_class,
+                "registered_by": human.principal_id,
+                "asserted_by": item["asserted_by"],
+                "notes": item["notes"],
+            },
+            signing_key=signer,
+        )
+        self.storage.conn.commit()
+        return item
+
+    @_serialized_write
+    def assert_coverage_class(
+        self,
+        *,
+        item_id: str,
+        coverage_class: str,
+        actor: SigningKey,
+        wrap_declared: Optional[bool] = None,
+        execute_path_declared: Optional[bool] = None,
+        egress_enforced: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Humans assert coverage. Agents cannot mark themselves covered."""
+        from flowtroupe.coverage import (
+            CoverageClass,
+            assert_fully_governed_allowed,
+            assert_partially_governed_allowed,
+            parse_coverage_class,
+        )
+
+        human, signer = self._authenticate_actor(
+            actor, require_human=True, verb="assert coverage class"
+        )
+        self._assert_chain_writable("Coverage class assertion")
+        row = self.storage.conn.execute(
+            "SELECT * FROM coverage_inventory WHERE item_id = ?", (item_id,)
+        ).fetchone()
+        if row is None:
+            raise NotFoundError(f"Coverage item not found: {item_id}")
+        item = self._coverage_row(row)
+        parsed = parse_coverage_class(coverage_class)
+        if wrap_declared is not None:
+            item["wrap_declared"] = bool(wrap_declared)
+        if execute_path_declared is not None:
+            item["execute_path_declared"] = bool(execute_path_declared)
+        if egress_enforced is not None:
+            item["egress_enforced"] = bool(egress_enforced)
+        if parsed == CoverageClass.FULLY_GOVERNED:
+            assert_fully_governed_allowed(
+                wrap_declared=item["wrap_declared"],
+                execute_path_declared=item["execute_path_declared"],
+                egress_enforced=item["egress_enforced"],
+                known_ungoverned=item["known_ungoverned"],
+            )
+        elif parsed == CoverageClass.PARTIALLY_GOVERNED:
+            assert_partially_governed_allowed(
+                wrap_declared=item["wrap_declared"],
+                known_ungoverned=item["known_ungoverned"],
+            )
+        elif parsed == CoverageClass.UNGOVERNED:
+            item["known_ungoverned"] = True
+        now = utc_now().isoformat()
+        item["coverage_class"] = parsed.value
+        item["asserted_by"] = human.principal_id
+        item["asserted_at"] = now
+        self._upsert_coverage_row(item)
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="coverage",
+            entity_id=item_id,
+            event_type="coverage.class_asserted",
+            task_id=None,
+            goal_id=None,
+            payload={
+                "kind": item["kind"],
+                "name": item["name"],
+                "coverage_class": parsed.value,
+                "wrap_declared": item["wrap_declared"],
+                "execute_path_declared": item["execute_path_declared"],
+                "egress_enforced": item["egress_enforced"],
+                "known_ungoverned": item["known_ungoverned"],
+                "asserted_by": human.principal_id,
+            },
+            signing_key=signer,
+        )
+        self.storage.conn.commit()
+        return item
+
+    @_serialized_write
+    def report_adapter_coverage(
+        self,
+        *,
+        adapter_name: str,
+        tool_names: List[str],
+        actor: SigningKey,
+        runtime_id: str = "",
+    ) -> List[Dict[str, Any]]:
+        """Adapters auto-report wrapped tools. This never asserts coverage class."""
+        principal, signer = self._authenticate_actor(actor, verb="report adapter coverage")
+        self._assert_chain_writable("Adapter coverage report")
+        adapter = str(adapter_name or "").strip()
+        if not adapter:
+            raise ValueError("adapter_name must be a non-empty string")
+        reported: List[Dict[str, Any]] = []
+        now = utc_now().isoformat()
+
+        def _report_one(kind: str, name: str, *, wrap: bool, adapter_id: str) -> Dict[str, Any]:
+            existing = self._find_coverage_item(kind=kind, name=name, runtime_id=runtime_id or "")
+            if existing is None:
+                item = {
+                    "item_id": _new_id("cov"),
+                    "kind": kind,
+                    "name": name,
+                    "runtime_id": runtime_id or "",
+                    "adapter_id": adapter_id,
+                    "wrap_declared": wrap,
+                    "execute_path_declared": wrap,
+                    "egress_enforced": False,
+                    "known_ungoverned": False,
+                    "notes": "adapter auto-report",
+                    "metadata": {"source": "adapter"},
+                    "registered_by": principal.principal_id,
+                    "registered_at": now,
+                    "coverage_class": "unknown",
+                    "asserted_by": None,
+                    "asserted_at": None,
+                }
+            else:
+                item = dict(existing)
+                item["wrap_declared"] = bool(item["wrap_declared"] or wrap)
+                item["execute_path_declared"] = bool(item["execute_path_declared"] or wrap)
+                if adapter_id:
+                    item["adapter_id"] = adapter_id
+            self._upsert_coverage_row(item)
+            self.storage.append_event(
+                event_id=_new_id("evt"),
+                entity_type="coverage",
+                entity_id=item["item_id"],
+                event_type="coverage.adapter_reported",
+                task_id=None,
+                goal_id=None,
+                payload={
+                    "kind": item["kind"],
+                    "name": item["name"],
+                    "runtime_id": item["runtime_id"],
+                    "adapter_id": item["adapter_id"],
+                    "wrap_declared": item["wrap_declared"],
+                    "execute_path_declared": item["execute_path_declared"],
+                    "egress_enforced": item["egress_enforced"],
+                    "known_ungoverned": item["known_ungoverned"],
+                    "coverage_class": "unknown",
+                    "registered_by": item["registered_by"],
+                    "reported_by": principal.principal_id,
+                },
+                signing_key=signer,
+            )
+            return item
+
+        reported.append(_report_one("adapter", adapter, wrap=True, adapter_id=adapter))
+        seen = set()
+        for raw in tool_names:
+            name = str(raw or "").strip()
+            if not name or name.lower() in seen:
+                continue
+            seen.add(name.lower())
+            reported.append(_report_one("tool", name, wrap=True, adapter_id=adapter))
+        self.storage.conn.commit()
+        return reported
+
+    @_serialized_write
+    def observe_execution_attempt(
+        self,
+        *,
+        name: str,
+        actor: SigningKey,
+        kind: str = "uninventoried_runtime_tool",
+        adapter: str = "",
+        claimed: bool = True,
+        detail: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """Record a detectable execution attempt outside approved inventory.
+
+        Returns None when the name is already inventoried and a claim is present.
+        Helper calls without a claim are always recorded.
+        """
+        principal, signer = self._authenticate_actor(actor, verb="observe an execution attempt")
+        self._assert_chain_writable("Coverage observation")
+        clean = str(name or "").strip()
+        if not clean:
+            raise ValueError("observation name must be a non-empty string")
+        inventory = self.list_coverage_inventory()
+        human_ids = {
+            r["principal_id"]
+            for r in self.storage.conn.execute(
+                "SELECT principal_id FROM principals WHERE kind = 'human'"
+            ).fetchall()
+        }
+        human_inventory = [
+            item
+            for item in inventory
+            if item.get("registered_by") in human_ids or item.get("asserted_by")
+        ]
+        inventoried = {
+            str(item["name"]).strip().lower()
+            for item in (human_inventory or inventory)
+            if item["kind"] in {"tool", "connector", "adapter", "external_path", "runtime"}
+        }
+        finding_kind = kind
+        finding_detail = detail
+        if not claimed:
+            finding_kind = "helper_without_claim"
+            finding_detail = finding_detail or (
+                f"Gated helper {clean!r} was invoked without a matching execute claim"
+            )
+        elif not inventory or clean.lower() not in inventoried:
+            finding_kind = kind or "uninventoried_runtime_tool"
+            finding_detail = finding_detail or (
+                f"Runtime saw {clean!r} which is not in the coverage inventory"
+            )
+        else:
+            return None
+        observation_id = _new_id("obs")
+        now = utc_now().isoformat()
+        observation = {
+            "observation_id": observation_id,
+            "kind": finding_kind,
+            "name": clean,
+            "adapter": adapter or "",
+            "principal_id": principal.principal_id,
+            "detail": finding_detail,
+            "observed_at": now,
+        }
+        self.storage.conn.execute(
+            """
+            INSERT INTO coverage_observations (
+                observation_id, kind, name, adapter, principal_id, detail, observed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                observation_id,
+                finding_kind,
+                clean,
+                adapter or "",
+                principal.principal_id,
+                finding_detail,
+                now,
+            ),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="coverage_observation",
+            entity_id=observation_id,
+            event_type="coverage.bypass_observed",
+            task_id=None,
+            goal_id=None,
+            payload={
+                "kind": finding_kind,
+                "name": clean,
+                "adapter": adapter or "",
+                "principal_id": principal.principal_id,
+                "detail": finding_detail,
+                "claimed": bool(claimed),
+            },
+            signing_key=signer,
+        )
+        self.storage.conn.commit()
+        return observation
+
+    def build_coverage_report(self) -> Dict[str, Any]:
+        from flowtroupe.coverage import build_coverage_report
+
+        inventory = self.list_coverage_inventory()
+        findings = [
+            {
+                "kind": obs["kind"],
+                "name": obs["name"],
+                "detail": obs["detail"],
+                "adapter": obs["adapter"],
+                "principal_id": obs["principal_id"],
+                "observed_at": obs["observed_at"],
+            }
+            for obs in self.list_coverage_observations()
+        ]
+        return build_coverage_report(
+            generated_at=utc_now().isoformat(),
+            inventory=inventory,
+            findings=findings,
+        )
+
+    # ------------------------------------------------------------------
     # Internal row mappers
     # ------------------------------------------------------------------
 
