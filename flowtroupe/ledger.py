@@ -86,7 +86,7 @@ from flowtroupe.otel import (
 )
 from flowtroupe.permissions import Permission
 from flowtroupe.policy import Policy
-from flowtroupe.storage import SQLiteStorage, sha256_text
+from flowtroupe.storage import CONSOLE_AUDIT_EVENT_TYPES, SQLiteStorage, sha256_text
 
 
 def _new_id(prefix: str) -> str:
@@ -2501,6 +2501,38 @@ class RunLedger:
 
     def list_checkpoints(self) -> List[Checkpoint]:
         return self.storage.list_checkpoints()
+
+    @_serialized_write
+    def append_console_audit_event(
+        self,
+        *,
+        event_type: str,
+        entity_id: str,
+        payload: Dict[str, Any],
+        actor: SigningKey,
+    ) -> None:
+        """Append a signed human console/user-audit event to the hash chain."""
+        if event_type not in CONSOLE_AUDIT_EVENT_TYPES:
+            raise ValueError(f"Unsupported console audit event type: {event_type!r}")
+        if getattr(self.policy, "fail_closed_on_tamper", True):
+            ok, _count, reason = self.verify_chain()
+            if not ok:
+                raise LedgerIntegrityError(
+                    "ledger verification failed; operations are blocked until the ledger is restored (fail closed): "
+                    + str(reason)
+                )
+        _, signer = self._authenticate_actor(actor, require_human=True, verb="record a console audit event")
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="user",
+            entity_id=entity_id,
+            event_type=event_type,
+            task_id=None,
+            goal_id=None,
+            payload=payload,
+            signing_key=signer,
+        )
+        self.storage.conn.commit()
 
     def verify_chain(
         self,

@@ -121,7 +121,7 @@ def test_password_policy_and_encrypted_keys_at_rest(tmp_path: Path) -> None:
             ("agent_bot", "Bot", "admin", "agent_bot", str(row["password_hash"]), str(row["encrypted_private_key"]), "2027-01-01T00:00:00Z"),
         )
         ledger.storage.conn.commit()
-        with pytest.raises(AuthenticationError, match="human"):
+        with pytest.raises(AuthenticationError, match="Invalid username or password"):
             um.authenticate_password("agent_bot", "StrongPassword1!")
     finally:
         ledger.close()
@@ -156,7 +156,8 @@ def test_rbac_role_x_route_matrix_and_per_user_signatures(tmp_path: Path) -> Non
 
         srv, base, _ = _start_server(ledger, multi_user=True)
         try:
-            # Verify cookie flags including Secure when X-Forwarded-Proto: https
+            # Cookie flags: HttpOnly + SameSite=Strict. Spoofed X-Forwarded-Proto is ignored
+            # unless the server is started with trust_proxy=True.
             sessions = {}
             for uname, pw in [
                 ("admin1", "AdminPass123!"),
@@ -166,7 +167,8 @@ def test_rbac_role_x_route_matrix_and_per_user_signatures(tmp_path: Path) -> Non
             ]:
                 cookie, csrf, hdrs, _ = _login(base, uname, pw, extra_headers={"X-Forwarded-Proto": "https"})
                 sc = hdrs.get("Set-Cookie", "")
-                assert "HttpOnly" in sc and "SameSite=Strict" in sc and "Secure" in sc
+                assert "HttpOnly" in sc and "SameSite=Strict" in sc
+                assert "Secure" not in sc
                 sessions[uname] = {"Cookie": cookie, "X-CSRF-Token": csrf}
 
             # Read routes: all 4 roles allowed on /api/story, only admin on /api/users
@@ -342,7 +344,7 @@ def test_persistent_session_survives_restart_lockout_and_scoped_api_tokens(tmp_p
                 st_f, _, _ = _http(f"{base2}/api/session", method="POST", body={"username": "connie", "password": "WrongPassword9!"})
                 assert st_f in (401, 429)
             st_locked, _, err_locked = _http(f"{base2}/api/session", method="POST", body={"username": "connie", "password": "Str0ng!Key998"})
-            assert st_locked == 429 and "locked" in err_locked["error"].lower()
+            assert st_locked == 401 and err_locked["error"] == "Invalid username or password."
         finally:
             srv2.shutdown()
             srv2.server_close()
@@ -391,7 +393,10 @@ def test_cli_users_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     r7 = runner.invoke(cli_main, ["--db", str(db), "users", "token", "list", "ops1"])
     assert r7.exit_code == 0 and tid in r7.output and "ftk_" not in r7.output
 
-    r8 = runner.invoke(cli_main, ["--db", str(db), "users", "token", "revoke", tid])
+    r8 = runner.invoke(
+        cli_main,
+        ["--db", str(db), "users", "token", "revoke", tid, "--admin-user", "boss", "--admin-password-env", "FT_ADMIN_PW"],
+    )
     assert r8.exit_code == 0
 
     r9 = runner.invoke(cli_main, ["--db", str(db), "users", "disable", "ops1", "--admin-user", "boss", "--admin-password-env", "FT_ADMIN_PW"])

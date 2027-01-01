@@ -148,6 +148,14 @@ FOR EACH ROW EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
             """CREATE TRIGGER trg_checkpoints_no_truncate
 BEFORE TRUNCATE ON checkpoints
 FOR EACH STATEMENT EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
+            "DROP TRIGGER IF EXISTS trg_user_audit_no_mutation ON user_audit_log",
+            """CREATE TRIGGER trg_user_audit_no_mutation
+BEFORE UPDATE OR DELETE ON user_audit_log
+FOR EACH ROW EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
+            "DROP TRIGGER IF EXISTS trg_user_audit_no_truncate ON user_audit_log",
+            """CREATE TRIGGER trg_user_audit_no_truncate
+BEFORE TRUNCATE ON user_audit_log
+FOR EACH STATEMENT EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
         ]
     )
     return stmts

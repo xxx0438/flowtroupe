@@ -316,6 +316,16 @@ def describe_event(ev: Dict[str, Any], ctx: _Ctx, lang: str = "en") -> str:
         return (actor + " 导入了一条执行记录") if zh else (actor + " imported an execution record")
     if etype == "checkpoint.created":
         return (actor + " 创建了账本检查点") if zh else (actor + " created a ledger checkpoint")
+    if etype.startswith("user."):
+        return describe_audit_event(
+            {
+                "event_type": etype,
+                "username": p.get("username") or entity,
+                "actor_username": p.get("actor_username"),
+                "details": p,
+            },
+            lang=lang,
+        )
     # Fallback: readable event type, attributed.
     label = etype.replace(".", " ").replace("_", " ")
     return (actor + "：" + label) if zh else (actor + ": " + label)

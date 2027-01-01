@@ -15,6 +15,7 @@ import hmac
 import json
 import re
 import secrets
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -23,7 +24,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from flowtroupe.auth import SigningKey
-from flowtroupe.errors import AuthenticationError, AuthorizationError
+from flowtroupe.errors import AuthenticationError, AuthorizationError, LedgerIntegrityError
 from flowtroupe.ledger import RunLedger
 from flowtroupe.models import PrincipalKind
 
@@ -37,6 +38,13 @@ MAX_FAILED_LOGINS = 5
 LOCKOUT_SECONDS = 900  # 15 minutes
 DEFAULT_SESSION_TTL_SECONDS = 86400  # 24 hours
 DEFAULT_SESSION_IDLE_SECONDS = 7200  # 2 hours
+MAX_PASSWORD_LENGTH = 256
+SCRYPT_N_MIN = 2**10
+SCRYPT_N_MAX = 2**16
+SCRYPT_R_MAX = 16
+SCRYPT_P_MAX = 4
+_SCRYPT_SLOTS = threading.BoundedSemaphore(4)
+_GENERIC_AUTH_ERROR = "Invalid username or password."
 
 _USERNAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,62}$")
 
@@ -64,6 +72,9 @@ ROLE_ALLOWED_OPS: Dict[str, FrozenSet[str]] = {
             "assign_task",
             "mark_untrusted",
             "feedback",
+            "record_input",
+            "record_outcome",
+            "counterfactual",
         }
     ),
     UserRole.APPROVER.value: frozenset(
@@ -72,6 +83,9 @@ ROLE_ALLOWED_OPS: Dict[str, FrozenSet[str]] = {
             "assign_task",
             "mark_untrusted",
             "feedback",
+            "record_input",
+            "record_outcome",
+            "counterfactual",
             "approve",
             "deny",
             "execute",
@@ -85,6 +99,9 @@ ROLE_ALLOWED_OPS: Dict[str, FrozenSet[str]] = {
             "assign_task",
             "mark_untrusted",
             "feedback",
+            "record_input",
+            "record_outcome",
+            "counterfactual",
             "approve",
             "deny",
             "execute",
@@ -92,6 +109,7 @@ ROLE_ALLOWED_OPS: Dict[str, FrozenSet[str]] = {
             "set_budget",
             "grant_permission",
             "revoke_permission",
+            "edit_permission",
             "register_principal",
             "change_principal_kind",
             "clear_taint",
@@ -125,6 +143,8 @@ def validate_username(username: str) -> str:
 def validate_password_policy(password: str, *, username: Optional[str] = None) -> None:
     if not isinstance(password, str) or len(password) < 10:
         raise ValueError("Password must be at least 10 characters long.")
+    if len(password) > MAX_PASSWORD_LENGTH:
+        raise ValueError(f"Password must be at most {MAX_PASSWORD_LENGTH} characters long.")
     if password.strip() != password or not password.strip():
         raise ValueError("Password must not start or end with whitespace.")
     if username and username.lower() in password.lower():
@@ -146,15 +166,20 @@ def validate_password_policy(password: str, *, username: Optional[str] = None) -
 
 
 def _scrypt_derive(secret: str, salt: bytes) -> bytes:
-    return hashlib.scrypt(
-        secret.encode("utf-8"),
-        salt=salt,
-        n=SCRYPT_N,
-        r=SCRYPT_R,
-        p=SCRYPT_P,
-        maxmem=SCRYPT_MAXMEM,
-        dklen=SCRYPT_DKLEN,
-    )
+    with _SCRYPT_SLOTS:
+        return hashlib.scrypt(
+            secret.encode("utf-8"),
+            salt=salt,
+            n=SCRYPT_N,
+            r=SCRYPT_R,
+            p=SCRYPT_P,
+            maxmem=SCRYPT_MAXMEM,
+            dklen=SCRYPT_DKLEN,
+        )
+
+
+def _password_too_long(password: str) -> bool:
+    return (not isinstance(password, str)) or len(password) > MAX_PASSWORD_LENGTH
 
 
 def hash_password(password: str) -> str:
@@ -172,6 +197,16 @@ def hash_password(password: str) -> str:
     )
 
 
+_DUMMY_PASSWORD_HASH: Optional[str] = None
+
+
+def _dummy_password_hash() -> str:
+    global _DUMMY_PASSWORD_HASH
+    if _DUMMY_PASSWORD_HASH is None:
+        _DUMMY_PASSWORD_HASH = hash_password("NotARealConsolePassword1!")
+    return _DUMMY_PASSWORD_HASH
+
+
 def verify_password(password: str, encoded: str) -> bool:
     try:
         alg, n_s, r_s, p_s, salt_b64, dk_b64 = encoded.split("$")
@@ -179,15 +214,23 @@ def verify_password(password: str, encoded: str) -> bool:
             return False
         salt = base64.b64decode(salt_b64)
         expected = base64.b64decode(dk_b64)
-        actual = hashlib.scrypt(
-            password.encode("utf-8"),
-            salt=salt,
-            n=int(n_s),
-            r=int(r_s),
-            p=int(p_s),
-            maxmem=SCRYPT_MAXMEM,
-            dklen=len(expected),
-        )
+        n, r, p = int(n_s), int(r_s), int(p_s)
+        if n < SCRYPT_N_MIN or n > SCRYPT_N_MAX or (n & (n - 1)) != 0:
+            return False
+        if r < 1 or r > SCRYPT_R_MAX or p < 1 or p > SCRYPT_P_MAX:
+            return False
+        if _password_too_long(password):
+            return False
+        with _SCRYPT_SLOTS:
+            actual = hashlib.scrypt(
+                password.encode("utf-8"),
+                salt=salt,
+                n=n,
+                r=r,
+                p=p,
+                maxmem=SCRYPT_MAXMEM,
+                dklen=len(expected),
+            )
         return hmac.compare_digest(actual, expected)
     except Exception:
         return False
@@ -224,15 +267,21 @@ def decrypt_private_key(principal_id: str, encoded: str, secret: str) -> Signing
         salt = base64.b64decode(salt_b64)
         nonce = base64.b64decode(nonce_b64)
         ct = base64.b64decode(ct_b64)
-        aes_key = hashlib.scrypt(
-            secret.encode("utf-8"),
-            salt=salt,
-            n=int(n_s),
-            r=int(r_s),
-            p=int(p_s),
-            maxmem=SCRYPT_MAXMEM,
-            dklen=SCRYPT_DKLEN,
-        )
+        n, r, p = int(n_s), int(r_s), int(p_s)
+        if n < SCRYPT_N_MIN or n > SCRYPT_N_MAX or (n & (n - 1)) != 0:
+            raise AuthenticationError("Failed to unlock signing key")
+        if r < 1 or r > SCRYPT_R_MAX or p < 1 or p > SCRYPT_P_MAX:
+            raise AuthenticationError("Failed to unlock signing key")
+        with _SCRYPT_SLOTS:
+            aes_key = hashlib.scrypt(
+                secret.encode("utf-8"),
+                salt=salt,
+                n=n,
+                r=r,
+                p=p,
+                maxmem=SCRYPT_MAXMEM,
+                dklen=SCRYPT_DKLEN,
+            )
         pem_bytes = AESGCM(aes_key).decrypt(nonce, ct, b"flowtroupe-user-ed25519-v1")
         return SigningKey.from_pem(principal_id, pem_bytes)
     except AuthenticationError:
@@ -311,22 +360,27 @@ class UserManager:
             self.ledger.storage.conn.commit()
         if signing_key is not None:
             try:
-                with self.ledger.storage.lock:
-                    self.ledger.storage.begin_write()
-                    try:
-                        self.ledger._append_event(
-                            event_type=event_type,
-                            entity_type="user",
-                            entity_id=username or audit_id,
-                            payload=payload,
-                            actor=signing_key,
-                        )
-                        self.ledger.storage.commit()
-                    except Exception:
-                        self.ledger.storage.rollback()
-                        raise
-            except Exception:
-                pass
+                self.ledger.append_console_audit_event(
+                    event_type=event_type,
+                    entity_id=username or audit_id,
+                    payload=payload,
+                    actor=signing_key,
+                )
+            except LedgerIntegrityError:
+                if event_type != "user.login_succeeded":
+                    raise
+
+    def _assert_ledger_writable(self) -> None:
+        if getattr(self.ledger.policy, "fail_closed_on_tamper", True):
+            ok, _count, reason = self.ledger.verify_chain()
+            if not ok:
+                raise LedgerIntegrityError(
+                    "ledger verification failed; operations are blocked until the ledger is restored (fail closed): "
+                    + str(reason)
+                )
+
+    def _active_admin_count(self) -> int:
+        return sum(1 for u in self.list_users() if u["role"] == "admin" and not u["disabled"])
 
     def has_users(self) -> bool:
         with self.ledger.storage.lock:
@@ -371,6 +425,7 @@ class UserManager:
         dname = str(display_name or uname).strip() or uname
         norm_role = normalize_role(role)
         validate_password_policy(password, username=uname)
+        self._assert_ledger_writable()
 
         if self.get_user(uname) is not None:
             raise ValueError(f"User {uname!r} already exists.")
@@ -436,6 +491,9 @@ class UserManager:
         u = self.get_user(username)
         if u is None:
             raise ValueError(f"Unknown user: {username!r}")
+        self._assert_ledger_writable()
+        if u["role"] == "admin" and not u["disabled"] and self._active_admin_count() <= 1:
+            raise ValueError("Cannot disable the last active admin.")
         now = _iso(_utc_now())
         with self.ledger.storage.lock:
             self.ledger.storage.conn.execute(
@@ -469,6 +527,7 @@ class UserManager:
         u = self.get_user(username)
         if u is None:
             raise ValueError(f"Unknown user: {username!r}")
+        self._assert_ledger_writable()
         with self.ledger.storage.lock:
             self.ledger.storage.conn.execute(
                 "UPDATE users SET disabled_at = NULL, failed_login_count = 0, locked_until = NULL WHERE username = ?",
@@ -495,8 +554,11 @@ class UserManager:
         u = self.get_user(username)
         if u is None:
             raise ValueError(f"Unknown user: {username!r}")
+        self._assert_ledger_writable()
         norm = normalize_role(new_role)
         old_role = u["role"]
+        if old_role == "admin" and norm != "admin" and not u["disabled"] and self._active_admin_count() <= 1:
+            raise ValueError("Cannot demote the last active admin.")
         with self.ledger.storage.lock:
             self.ledger.storage.conn.execute(
                 "UPDATE users SET role = ? WHERE username = ?", (norm, username)
@@ -521,6 +583,7 @@ class UserManager:
         actor_username: Optional[str] = None,
     ) -> Dict[str, Any]:
         validate_password_policy(new_password, username=username)
+        self._assert_ledger_writable()
         with self.ledger.storage.lock:
             row = self.ledger.storage.conn.execute(
                 "SELECT * FROM users WHERE username = ?", (username,)
@@ -568,6 +631,10 @@ class UserManager:
                 "UPDATE user_sessions SET revoked_at = ? WHERE username = ? AND revoked_at IS NULL",
                 (now, username),
             )
+            self.ledger.storage.conn.execute(
+                "UPDATE user_api_tokens SET revoked_at = ? WHERE username = ? AND revoked_at IS NULL",
+                (now, username),
+            )
             self.ledger.storage.conn.commit()
 
         self._record_audit(
@@ -593,13 +660,16 @@ class UserManager:
             ).fetchone()
 
         if row is None:
+            verify_password(password if isinstance(password, str) else "", _dummy_password_hash())
             self._record_audit(
                 "user.login_failed",
                 username=uname or None,
                 client_ip=client_ip,
                 details={"reason": "unknown_user"},
             )
-            raise AuthenticationError("Invalid username or password.")
+            raise AuthenticationError(_GENERIC_AUTH_ERROR)
+
+        password_ok = verify_password(password, str(row["password_hash"]))
 
         if row["disabled_at"]:
             self._record_audit(
@@ -608,7 +678,7 @@ class UserManager:
                 client_ip=client_ip,
                 details={"reason": "disabled"},
             )
-            raise AuthenticationError("Account is disabled.")
+            raise AuthenticationError(_GENERIC_AUTH_ERROR)
 
         now_dt = _utc_now()
         locked_until = _parse_iso(row["locked_until"])
@@ -619,7 +689,7 @@ class UserManager:
                 client_ip=client_ip,
                 details={"reason": "locked"},
             )
-            raise AuthenticationError("Account is temporarily locked due to too many failed logins.")
+            raise AuthenticationError(_GENERIC_AUTH_ERROR)
 
         principal = self.ledger.get_principal(str(row["principal_id"]))
         if principal is None or principal.kind != PrincipalKind.HUMAN:
@@ -629,9 +699,9 @@ class UserManager:
                 client_ip=client_ip,
                 details={"reason": "non_human_principal"},
             )
-            raise AuthenticationError("Only human principals may sign in.")
+            raise AuthenticationError(_GENERIC_AUTH_ERROR)
 
-        if not verify_password(password, str(row["password_hash"])):
+        if not password_ok:
             fails = int(row["failed_login_count"] or 0) + 1
             new_lock = _iso(now_dt + timedelta(seconds=LOCKOUT_SECONDS)) if fails >= MAX_FAILED_LOGINS else None
             with self.ledger.storage.lock:
@@ -646,7 +716,7 @@ class UserManager:
                 client_ip=client_ip,
                 details={"reason": "bad_password", "failed_count": fails, "locked": bool(new_lock)},
             )
-            raise AuthenticationError("Invalid username or password.")
+            raise AuthenticationError(_GENERIC_AUTH_ERROR)
 
         key = decrypt_private_key(str(row["principal_id"]), str(row["encrypted_private_key"]), password)
         with self.ledger.storage.lock:
@@ -755,6 +825,7 @@ class UserManager:
         user = self.get_user(username)
         if user is None:
             raise ValueError(f"Unknown user: {username!r}")
+        self._assert_ledger_writable()
         if user["disabled"]:
             raise ValueError("Cannot create API token for disabled user.")
         eff_role = normalize_role(role) if role is not None else str(user["role"])
@@ -821,6 +892,8 @@ class UserManager:
             if principal is None or principal.kind != PrincipalKind.HUMAN:
                 return None
             key = decrypt_private_key(str(urow["principal_id"]), str(row["encrypted_private_key"]), raw_token)
+            if principal.public_key != key.public_key:
+                return None
             self.ledger.storage.conn.execute(
                 "UPDATE user_api_tokens SET last_used_at = ? WHERE token_id = ?",
                 (_iso(now), str(row["token_id"])),
@@ -851,6 +924,7 @@ class UserManager:
         acting_admin_key: Optional[SigningKey] = None,
         actor_username: Optional[str] = None,
     ) -> None:
+        self._assert_ledger_writable()
         now = _iso(_utc_now())
         with self.ledger.storage.lock:
             row = self.ledger.storage.conn.execute(
