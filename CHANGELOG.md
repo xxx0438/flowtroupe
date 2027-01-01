@@ -8,6 +8,10 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-01
+
+- **5-minute quickstart & realistic fictional examples**: added end-to-end quickstart in `README.md` (EN + ZH) and 3 runnable fictional scenarios in `examples/` (customer-support out-of-scope refund gate, procurement budget & vendor guard, multi-agent research handoff with shared-memory rollback).
+
 - **Shared multi-user / multi-host PostgreSQL ledger (`flowtroupe[postgres]`)**: added `PostgresStorage` (via optional `psycopg[binary]>=3.1` extra; SQLite remains default) using `pg_advisory_xact_lock` for safe concurrent multi-process / multi-host writes with identical Ed25519-signed SHA-256 hash-chain semantics; `RunLedger` and CLI `--db` auto-detect `postgresql://` / `postgres://` DSNs.
 - **Fail-closed tamper response**: `RunLedger.execute_action` verifies ledger chain/signature integrity before allowing gate execution; when tampering is detected, it records a signed `ledger.tamper_detected` audit event and halts with `LedgerIntegrityError` (`Policy.fail_closed_on_tamper=True` by default; configurable).
 
@@ -202,7 +206,8 @@ Pull request: [#1](https://github.com/xxx0438/flowtroupe/pull/1)
   OpenTelemetry OTLP/JSON export.
 - MCP stdio server, Click CLI, and a fictional multi-agent demo.
 
-[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.4.5...HEAD
+[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/xxx0438/flowtroupe/compare/v0.4.5...v0.5.0
 [0.4.5]: https://github.com/xxx0438/flowtroupe/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/xxx0438/flowtroupe/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/xxx0438/flowtroupe/compare/v0.4.2...v0.4.3
