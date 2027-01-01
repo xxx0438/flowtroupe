@@ -21,6 +21,7 @@ When multiple AI agents hand off tasks and call real tools (email, payments, web
 - **Fail-closed permission & approval gate**: Agents cannot execute external side effects outside human-granted scopes; tainted inputs automatically escalate to human approval.
 - **Per-user Ed25519 signatures & multi-user RBAC console**: Every human logs in with their own account (`admin`, `approver`, `operator`, `viewer`); private keys are encrypted at rest with `scrypt -> AES-256-GCM` and unlocked only in memory. Agents can never log in or self-approve.
 - **Tamper-evident hash chain & checkpoints**: Append-only SQLite or PostgreSQL event log with SHA-256 hash chaining, Ed25519 signatures, taint propagation, shared-memory rollback, and OCSF SIEM / OpenTelemetry export.
+- **Readable console for large runs**: The flowchart keeps type at a readable size and scrolls sideways instead of shrinking; large runs collapse into compact phase cards with per-person done / blocked / tainted counts, a phase list and mini-map, and click-to-expand steps. The Users page writes sign-in and account changes as plain sentences in local time, and keeps the raw audit rows on the Technical log. English and 中文.
 - **Framework & protocol native**: Drop-in adapters for **LangGraph**, **CrewAI** (with thread-safe context propagation), **AutoGen**, and **OpenAI Agents SDK**, plus **MCP** (23 agent tools + 11 admin tools) and **A2A 1.0**.
 
 ### Console Preview
@@ -29,7 +30,7 @@ When multiple AI agents hand off tasks and call real tools (email, payments, web
 | --- | --- |
 | ![Login](docs/images/console-login.png) | ![Admin Users](docs/images/console-users-admin.png) |
 
-| Story View (EN / 中文) | Large-Run Flowchart (Auto-Phases & Legend) |
+| Story View (EN / 中文) | Large-Run Flowchart (readable phases, expand, mini-map) |
 | --- | --- |
 | ![Story ZH](docs/images/console-story-zh.png) | ![Flowchart Large](docs/images/console-flowchart-large.png) |
 
@@ -203,7 +204,7 @@ flowchart LR
 
 - **默认拦截闸门（Fail-Closed）**：智能体超出人工授权范围，或读取了不可信输入（如外部邮件/网页）时，执行前自动拦截并升级为人工审批。
 - **多人登录与 RBAC 权限管理台**：支持 `admin`（管理员）、`approver`（审批人）、`operator`（操作员）、`viewer`（只读观察者）四种角色；每位成员拥有独立的 Ed25519 签名密钥，静态加密存储在账本数据库中（`scrypt -> AES-256-GCM`），仅在登录会话期间解锁于内存。智能体永远无法登录或自批。
-- **防篡改哈希链与可视化流程图**：支持 SQLite 和 PostgreSQL，提供中英文双语「动态故事」「流程图（大运行自动按阶段聚合、完整悬停提示、统一智能体配色、图例）」「审批队列」「用户管理」和「技术日志」。
+- **防篡改哈希链与可视化流程图**：支持 SQLite 和 PostgreSQL，提供中英文双语「动态故事」「流程图（大运行按阶段聚合、默认可读缩放并在图内横向滚动、阶段卡片按内容收缩、按参与者汇总已完成/已拦截/受污染、点击展开步骤、阶段列表与迷你导航）」「审批队列」「用户管理（审计记录显示为本地时间的完整句子，失败登录高亮；原始记录保留在技术日志）」和「技术日志」。
 - **生态兼容**：内置 LangGraph、CrewAI（支持跨线程上下文传播与缺失上下文默认拦截）、AutoGen、OpenAI Agents SDK 适配器，以及 MCP（23 个智能体工具 + 11 个管理员工具）与 A2A 1.0。
 
 ### 60 秒快速体验

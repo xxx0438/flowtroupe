@@ -20,6 +20,8 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 
 ### Changed
 - Bumped GitHub Actions workflows (`ci.yml` and `release.yml`) to current major versions (`actions/checkout@v7`, `actions/setup-python@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `softprops/action-gh-release@v3`, `pypa/gh-action-pypi-publish@v1.14.3`) to eliminate Node 20 deprecation warnings.
+- Large-run flowchart: default zoom stays readable (about 12px type) with horizontal scroll inside the chart; phase cards size to their content instead of stretching the full lane height; each phase shows a compact per-person summary of done / blocked / tainted counts; click a phase to expand its steps; phase list and mini-map for navigation. English and Chinese.
+- Users admin audit: “Recent auth & user audit” now shows plain-language sentences in the viewer’s local time (for example “21:42 Alex Rivera signed in successfully” / “Alex Rivera 创建了用户 Jordan Lee（只读）”), with failed sign-ins highlighted. The raw UTC timestamps and event names remain on the Technical log.
 
 ## [0.5.0] - 2027-01-01
 

@@ -74,7 +74,27 @@ pre { font-family:var(--mono); font-size:12px; background:var(--panel2); padding
 .layout > * { min-width:0; }
 .flowwrap { overflow:auto; max-width:100%; max-height:78vh; }
 .flowwrap svg { display:block; }
-.zoombar button { min-width:36px; } border:1px solid var(--border); border-radius:12px; background:var(--panel); }
+.zoombar { display:inline-flex; gap:6px; align-items:center; flex-wrap:wrap; }
+.zoombar button { min-width:36px; }
+.flow-hint { font-size:13px; color:var(--muted); margin:0 0 10px; }
+.phase-nav { display:flex; flex-direction:column; gap:10px; margin:0 0 12px; }
+.phase-map { display:flex; gap:4px; align-items:stretch; min-height:18px; }
+.phase-map button { flex:1; min-width:18px; height:18px; border:0; border-radius:4px; cursor:pointer; padding:0; background:#cbd5e1; }
+.phase-map button.blocked { background:#f97316; }
+.phase-map button.tainted { background:#f59e0b; }
+.phase-map button.done { background:#22c55e; }
+.phase-map button.expanded { outline:2px solid var(--accent); outline-offset:1px; }
+.phase-list { display:flex; flex-direction:row; gap:8px; overflow-x:auto; padding-bottom:4px; }
+.phase-list button { text-align:left; border:1px solid var(--border); background:var(--panel); color:var(--text); border-radius:10px; padding:8px 10px; cursor:pointer; font:inherit; min-width:210px; max-width:260px; flex:0 0 auto; }
+.phase-list button.active { border-color:var(--accent); background:var(--accent-soft); }
+.phase-list .ph-title { font-weight:650; font-size:13.5px; }
+.phase-list .ph-lanes { font-size:12.5px; color:var(--muted); margin-top:2px; }
+.audit-list { display:flex; flex-direction:column; gap:8px; }
+.audit-row { display:grid; grid-template-columns:72px 1fr; gap:12px; padding:10px 12px; border:1px solid var(--border); border-radius:10px; background:var(--panel); }
+.audit-row .when { font-variant-numeric:tabular-nums; font-weight:650; color:var(--muted); }
+.audit-row .what { font-size:14.5px; }
+.audit-row.failed { background:var(--danger-bg); border-color:color-mix(in srgb, var(--danger) 40%, var(--border)); }
+.audit-row.failed .when, .audit-row.failed .what { color:var(--danger); }
 .ops-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:16px; }
 .ops-grid form { display:flex; flex-direction:column; gap:8px; }
 .ops-grid label { font-size:13px; color:var(--muted); display:flex; flex-direction:column; gap:3px; }
@@ -99,7 +119,7 @@ _JS = r"""
     zh: { story: "动态", flow: "流程图", approvals: "审批", manage: "管理", users: "用户管理", signOut: "退出登录", username: "用户名", password: "密码", signInTitle: "登录 FlowTroupe 管理台", signInSub: "您的每一步操作都将使用个人 Ed25519 密钥签名存证。", createUser: "新建用户", displayName: "显示名称", role: "角色", disable: "禁用", enable: "启用", resetPw: "重置密码", auditLog: "近期登录与用户审计", log: "技术日志", runs: "运行", summary: "发生了什么", attention: "需要关注", byAgent: "按参与者", byTask: "按任务", byTime: "按时间", all: "全部", details: "显示技术细节", setup: "条设置记录已折叠", exportJson: "导出 JSON", exportJsonl: "导出 JSONL", approve: "批准", deny: "拒绝", execute: "执行", reason: "理由（可选）", nothing: "目前没有等待审批的动作。", signin: "请输入访问令牌", signinBtn: "继续", viewer: "查看模式：操作已关闭。使用 --as <human_id> --key-file <pem> 启动服务后，人员即可在页面上操作。", acting: "当前操作人", verified: "账本校验通过", failed: "账本校验失败", openLog: "在技术日志中查看", run: "运行", saved: "已完成", langBtn: "EN" }
   };
   function t(k) { return (L[lang] || L.en)[k] || k; }
-  var state = { goal: null, view: CFG.view || "story", group: "task", agent: null, csrf: null, mode: null, lastSeq: -1, story: null };
+  var state = { goal: null, view: CFG.view || "story", group: "task", agent: null, csrf: null, mode: null, lastSeq: -1, story: null, expandPhases: [] };
   var layout = document.getElementById("app-layout");
   var app = document.getElementById("app");
 
@@ -128,6 +148,15 @@ _JS = r"""
     var local = d.toLocaleString(lang === "zh" ? "zh-CN" : "en-GB", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
     return rel + " · " + local;
   }
+  function localClock(iso) {
+    var d = new Date(iso); if (isNaN(d.getTime())) return "";
+    var now = new Date();
+    var opts = { hour: "2-digit", minute: "2-digit", hour12: false };
+    var time = d.toLocaleTimeString(lang === "zh" ? "zh-CN" : "en-GB", opts);
+    if (d.toDateString() === now.toDateString()) return time;
+    return d.toLocaleString(lang === "zh" ? "zh-CN" : "en-GB", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  }
+  function auditSentence(a) { return lang === "zh" ? (a.sentence_zh || "") : (a.sentence_en || ""); }
   function sentence(ev) { return lang === "zh" ? ev.sentence_zh : ev.sentence_en; }
   function bucketLabel(bucket) {
     if (bucket === "agent") return lang === "zh" ? "智能体 " : "Agent ";
@@ -270,11 +299,14 @@ _JS = r"""
 
       var auditPanel = el("div", "panel");
       auditPanel.appendChild(el("h3", "", t("auditLog")));
-      var list = el("div", "");
-      list.style.fontFamily = "var(--mono)"; list.style.fontSize = "12px"; list.style.color = "var(--muted)";
-      list.style.display = "flex"; list.style.flexDirection = "column"; list.style.gap = "5px";
-      (data.audit_log || []).slice(0, 15).forEach(function (a) {
-        list.appendChild(el("div", "", a.occurred_at + " · " + a.event_type + " · user=" + (a.username || "-") + (a.actor_username ? " by=" + a.actor_username : "")));
+      var list = el("div", "audit-list");
+      var rows = (data.audit_log || []).slice(0, 15);
+      if (!rows.length) list.appendChild(el("p", "meta", lang === "zh" ? "还没有登录或用户变更记录。" : "No sign-in or user changes yet."));
+      rows.forEach(function (a) {
+        var row = el("div", "audit-row" + (a.failed ? " failed" : ""));
+        row.appendChild(el("div", "when", localClock(a.occurred_at)));
+        row.appendChild(el("div", "what", auditSentence(a)));
+        list.appendChild(row);
       });
       auditPanel.appendChild(list);
       main.appendChild(auditPanel);
@@ -300,7 +332,7 @@ _JS = r"""
         var bits = [r.task_count + (lang === "zh" ? " 个任务" : (r.task_count === 1 ? " task" : " tasks"))];
         if (r.blocked_executions) bits.push(r.blocked_executions + (lang === "zh" ? " 个被拦截" : " blocked"));
         c.appendChild(el("div", "m", bits.join(" · ")));
-        c.addEventListener("click", function () { state.goal = r.goal_id; state.agent = null; refresh(true); });
+        c.addEventListener("click", function () { state.goal = r.goal_id; state.agent = null; state.expandPhases = []; refresh(true); });
         list.appendChild(c);
       });
     });
@@ -410,17 +442,19 @@ _JS = r"""
 
   function renderFlow() {
     var main = document.getElementById("main"); clear(main);
-    return api("/api/flow" + qs({ goal_id: state.goal, lang: lang, format: "json" })).then(function (model) {
+    var expand = (state.expandPhases || []).join(",");
+    return api("/api/flow" + qs({ goal_id: state.goal, lang: lang, format: "json", expand: expand })).then(function (model) {
       var panel = el("section", "panel");
       panel.appendChild(el("h2", null, model.title));
       var tb = el("div", "toolbar");
       ["svg", "mermaid", "json"].forEach(function (f) {
         var a = el("a", "chip", (lang === "zh" ? "下载 " : "Download ") + f.toUpperCase());
-        a.href = "/api/flow" + qs({ goal_id: state.goal, lang: lang, format: f, download: 1 });
+        a.href = "/api/flow" + qs({ goal_id: state.goal, lang: lang, format: f, download: 1, expand: expand });
         tb.appendChild(a);
       });
       var zb = el("span", "zoombar");
       var zoom = 1;
+      var minZoom = 12 / 12.5;
       function applyZoom(svg) {
         if (!svg) return;
         var base = parseFloat(svg.getAttribute("data-w") || svg.getAttribute("width") || "0");
@@ -433,43 +467,116 @@ _JS = r"""
         b.addEventListener("click", function () { fn(); applyZoom(wrap.querySelector("svg")); });
         zb.appendChild(b);
       }
-      zoomBtn("−", lang === "zh" ? "缩小" : "Zoom out", function () { zoom = Math.max(0.25, zoom - 0.25); });
+      zoomBtn("−", lang === "zh" ? "缩小" : "Zoom out", function () { zoom = Math.max(minZoom, zoom - 0.25); });
       zoomBtn("+", lang === "zh" ? "放大" : "Zoom in", function () { zoom = Math.min(3, zoom + 0.25); });
-      zoomBtn(lang === "zh" ? "适应宽度" : "Fit width", lang === "zh" ? "适应宽度" : "Fit width", function () {
+      zoomBtn(lang === "zh" ? "适应宽度" : "Fit width", lang === "zh" ? "适应宽度（可能缩小文字）" : "Fit width (may shrink text)", function () {
         var svg = wrap.querySelector("svg"); if (!svg) return;
         var base = parseFloat(svg.getAttribute("data-w") || svg.getAttribute("width") || "0");
         if (base) { if (!svg.getAttribute("data-w")) svg.setAttribute("data-w", String(base)); zoom = Math.max(0.1, (wrap.clientWidth - 4) / base); }
       });
       zoomBtn("100%", lang === "zh" ? "原始大小" : "Actual size", function () { zoom = 1; });
+      if ((state.expandPhases || []).length) {
+        zoomBtn(lang === "zh" ? "收起阶段" : "Show overview", lang === "zh" ? "收起已展开的阶段" : "Collapse expanded phases", function () {
+          state.expandPhases = [];
+          renderFlow();
+        });
+      }
       tb.appendChild(zb);
       panel.appendChild(tb);
+      panel.appendChild(el("p", "flow-hint", lang === "zh"
+        ? "默认按可读大小显示，可在图内左右滑动。点击阶段可展开其中的步骤。"
+        : "Shown at a readable size. Scroll sideways inside the chart. Click a phase to expand its steps."));
+
+      function togglePhase(pid) {
+        var cur = state.expandPhases || [];
+        if (cur.indexOf(pid) >= 0) state.expandPhases = cur.filter(function (x) { return x !== pid; });
+        else state.expandPhases = cur.concat([pid]);
+        renderFlow();
+      }
+      function scrollToStep(id) {
+        var g = wrap.querySelector('[data-step="' + id + '"]');
+        if (g) {
+          var gr = g.getBoundingClientRect();
+          var wr = wrap.getBoundingClientRect();
+          wrap.scrollLeft += (gr.left - wr.left) - 24;
+        }
+      }
+
       var wrap = el("div", "flowwrap");
+      if ((model.phases || []).length) {
+        var nav = el("div", "phase-nav");
+        var map = el("div", "phase-map");
+        map.setAttribute("aria-label", lang === "zh" ? "阶段导航" : "Phase map");
+        (model.phases || []).forEach(function (ph) {
+          var b = el("button", (ph.blocked ? "blocked" : ph.tainted ? "tainted" : "done") + (ph.expanded ? " expanded" : ""));
+          b.type = "button";
+          b.title = ph.text || ph.id;
+          b.addEventListener("click", function () { scrollToStep(ph.expanded ? ((ph.child_steps || [])[0] || {}).id : ph.id); });
+          map.appendChild(b);
+        });
+        nav.appendChild(map);
+        var plist = el("div", "phase-list");
+        (model.phases || []).forEach(function (ph) {
+          var btn = el("button", ph.expanded ? "active" : "");
+          btn.type = "button";
+          var title = (lang === "zh" ? "阶段 " : "Phase ") + ph.index + " · " + ph.step_count + (lang === "zh" ? " 步" : " steps");
+          if (ph.blocked) title += lang === "zh" ? " · 已拦截 " + ph.blocked : " · " + ph.blocked + " blocked";
+          btn.appendChild(el("div", "ph-title", title + (ph.expanded ? (lang === "zh" ? " · 已展开" : " · expanded") : "")));
+          var lanes = (ph.lane_summaries || []).map(function (x) { return x.text; }).join(lang === "zh" ? "；" : "; ");
+          if (lanes) btn.appendChild(el("div", "ph-lanes", lanes));
+          btn.addEventListener("click", function () { togglePhase(ph.id); });
+          plist.appendChild(btn);
+        });
+        nav.appendChild(plist);
+        panel.appendChild(nav);
+      }
+
       panel.appendChild(wrap);
       var detail = el("div", "panel"); detail.style.marginTop = "14px"; detail.id = "flow-detail";
-      detail.appendChild(el("div", "meta", lang === "zh" ? "点击流程图中的方框查看说明。" : "Click a box in the flowchart to see what happened."));
+      detail.appendChild(el("div", "meta", lang === "zh" ? "点击流程图中的方框查看说明。点击阶段会展开该阶段的步骤。" : "Click a box in the flowchart to see what happened. Click a phase to expand its steps."));
       panel.appendChild(detail);
       main.appendChild(panel);
-      return fetch("/api/flow" + qs({ goal_id: state.goal, lang: lang, format: "svg" }), { credentials: "same-origin" }).then(function (r) { return r.text(); }).then(function (svgText) {
+      return fetch("/api/flow" + qs({ goal_id: state.goal, lang: lang, format: "svg", expand: expand }), { credentials: "same-origin" }).then(function (r) { return r.text(); }).then(function (svgText) {
         var doc = new DOMParser().parseFromString(svgText, "image/svg+xml");
         var node = document.importNode(doc.documentElement, true);
         wrap.appendChild(node);
         if (node.getAttribute("width")) node.setAttribute("data-w", node.getAttribute("width"));
-        var nat = parseFloat(node.getAttribute("data-w") || "0");
-        if (nat && nat > wrap.clientWidth - 4) {
-          zoom = Math.max(0.1, (wrap.clientWidth - 4) / nat);
-          applyZoom(node);
-        }
+        zoom = 1;
+        applyZoom(node);
         node.querySelectorAll("[data-step]").forEach(function (g) {
           g.style.cursor = "pointer";
           g.addEventListener("click", function () {
             var id = g.getAttribute("data-step");
+            var kind = g.getAttribute("data-kind");
             var st = (model.steps || []).filter(function (s) { return s.id === id; })[0];
+            var phase = (model.phases || []).filter(function (p) { return p.id === id; })[0];
+            if (kind === "phase" || phase) {
+              togglePhase(id);
+              return;
+            }
             clear(detail);
             if (!st) return;
             detail.appendChild(el("p", null, st.text));
             if (st.seq) { var a = el("a", null, t("openLog") + " (#" + st.seq + ")"); a.href = "/log#seq-" + st.seq; detail.appendChild(a); }
           });
         });
+        if ((state.expandPhases || []).length) {
+          var first = state.expandPhases[0];
+          var ph = (model.phases || []).filter(function (p) { return p.id === first; })[0];
+          var childId = ph && ph.child_steps && ph.child_steps[0] ? ph.child_steps[0].id : first;
+          scrollToStep(childId);
+          clear(detail);
+          detail.appendChild(el("p", null, lang === "zh" ? "已展开该阶段的步骤。再次点击阶段列表可收起。" : "This phase is expanded. Click it again in the phase list to collapse."));
+          ((ph && ph.child_steps) || []).forEach(function (cs) {
+            var line = el("div", "ev");
+            line.appendChild(el("div", "bar"));
+            var body = el("div");
+            body.appendChild(el("div", "s", cs.text || ""));
+            if (cs.seq) body.appendChild(el("div", "meta", "#" + cs.seq));
+            line.appendChild(body);
+            detail.appendChild(line);
+          });
+        }
       });
     });
   }
@@ -625,6 +732,21 @@ _JS = r"""
       panel.appendChild(table);
       main.appendChild(panel);
       if (location.hash) { var target = document.getElementById(location.hash.slice(1)); if (target) { target.scrollIntoView(); target.style.outline = "2px solid var(--accent)"; } }
+      if (state.role === "admin" && state.multiUser) {
+        return api("/api/users").then(function (udata) {
+          var ap = el("section", "panel");
+          ap.appendChild(el("h3", null, lang === "zh" ? "用户与登录审计（原始记录）" : "Auth & user audit (raw)"));
+          var rawList = el("div", "");
+          rawList.style.fontFamily = "var(--mono)"; rawList.style.fontSize = "12px"; rawList.style.color = "var(--muted)";
+          rawList.style.display = "flex"; rawList.style.flexDirection = "column"; rawList.style.gap = "5px";
+          (udata.audit_log || []).forEach(function (a) {
+            rawList.appendChild(el("div", "", (a.occurred_at || "") + " · " + (a.event_type || "") + " · user=" + (a.username || "-") + (a.actor_username ? " by=" + a.actor_username : "")));
+          });
+          ap.appendChild(rawList);
+          main.appendChild(ap);
+        });
+      }
+      return null;
     });
   }
 

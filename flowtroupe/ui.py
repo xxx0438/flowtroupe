@@ -1376,11 +1376,14 @@ def _handle_read_app(self: "_UIRequestHandler", head_only: bool = False) -> None
         if auth["role"] != "admin":
             self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden: admin role required."}, head_only=head_only)
             return
+        from flowtroupe.ui_story import enrich_audit_log
+
+        users = server.user_manager.list_users()
         self._send_json(
             HTTPStatus.OK,
             {
-                "users": server.user_manager.list_users(),
-                "audit_log": server.user_manager.list_audit_log(limit=50),
+                "users": users,
+                "audit_log": enrich_audit_log(server.user_manager.list_audit_log(limit=50), users),
             },
             head_only=head_only,
         )
@@ -1406,7 +1409,17 @@ def _handle_read_app(self: "_UIRequestHandler", head_only: bool = False) -> None
             from flowtroupe.flowchart import build_flow_model, render_json, render_mermaid, render_svg
 
             fmt = (_first_param(qs, "format") or "json").lower()
-            model = build_flow_model(ledger, goal_id=goal_id, lang=lang, include_raw=server.include_raw)
+            expand_vals = _list_param(qs, "expand") or []
+            expand_raw = _first_param(qs, "expand")
+            if expand_raw and expand_raw not in expand_vals:
+                expand_vals = list(expand_vals) + [expand_raw]
+            model = build_flow_model(
+                ledger,
+                goal_id=goal_id,
+                lang=lang,
+                include_raw=server.include_raw,
+                expand_phases=expand_vals,
+            )
             extra = {"Content-Disposition": "attachment; filename=flowtroupe-flow." + (fmt if fmt in ("svg", "mermaid", "json") else "json")} if _first_param(qs, "download") else None
             if fmt == "svg":
                 _send_bytes(self, HTTPStatus.OK, "image/svg+xml; charset=utf-8", render_svg(model).encode("utf-8"), head_only=head_only, extra=extra)
