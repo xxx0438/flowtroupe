@@ -260,6 +260,11 @@ class PostgresStorage:
         self.db_path = dsn
         self.lock_key = int(lock_key)
         self.lock = threading.RLock()
+        # Same verification caches as SQLiteStorage.verify_chain, which this class reuses.
+        self._sig_ok_cache: Dict[int, Tuple[str, str]] = {}
+        self._verified_event_fps: Dict[int, Tuple[Any, ...]] = {}
+        self._action_hash_ok: Dict[str, Tuple[str, str, str, str]] = {}
+        self._verify_snapshot: Optional[Dict[str, Any]] = None
         pg_conn = psycopg.connect(dsn, autocommit=False)
         self.conn = _PostgresConnAdapter(pg_conn)
         try:
@@ -419,4 +424,6 @@ class PostgresStorage:
         ]
 
     _reconcile_tables = SQLiteStorage._reconcile_tables
+    _cached_event_signature_ok = SQLiteStorage._cached_event_signature_ok
+    _verify_single_checkpoint = SQLiteStorage._verify_single_checkpoint
     verify_chain = SQLiteStorage.verify_chain

@@ -144,6 +144,16 @@ def test_postgres_sql_translation_and_schema_builder() -> None:
     assert all("PRAGMA" not in s.upper() for s in stmts)
 
 
+def test_postgres_reuses_sqlite_verify_helpers() -> None:
+    from flowtroupe.postgres_storage import PostgresStorage
+    from flowtroupe.storage import SQLiteStorage
+
+    assert PostgresStorage.verify_chain is SQLiteStorage.verify_chain
+    assert PostgresStorage._reconcile_tables is SQLiteStorage._reconcile_tables
+    assert PostgresStorage._cached_event_signature_ok is SQLiteStorage._cached_event_signature_ok
+    assert PostgresStorage._verify_single_checkpoint is SQLiteStorage._verify_single_checkpoint
+
+
 def _pg_worker_process(dsn: str, goal_id: str, worker_idx: int, pem: str, count: int) -> int:
     key = SigningKey.from_pem(f"agent_{worker_idx}", pem)
     written = 0
