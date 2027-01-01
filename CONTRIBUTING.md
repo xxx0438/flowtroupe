@@ -59,6 +59,8 @@ python -m pip install --upgrade pip
 pip install -e '.[dev,postgres]'
 ```
 
+To try a released build with no project checkout, run `flowtroupe quickstart` after any of the install one-liners in the README.
+
 Python 3.11, 3.12, and 3.13 are supported. PostgreSQL tests need
 `FLOWTROUPE_TEST_POSTGRES_DSN` (CI uses
 `postgresql://flowtroupe:flowtroupe@127.0.0.1:5432/flowtroupe`).

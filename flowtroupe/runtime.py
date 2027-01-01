@@ -201,8 +201,10 @@ def run_doctor(paths: ProjectPaths, *, check_ports: bool = True) -> DoctorReport
     elif not keys_dir.is_dir():
         report.checks.append(CheckResult("keys_dir", False, f"missing keys dir {keys_dir}"))
     else:
+        from flowtroupe.fsperm import unix_private_bits_ok
+
         mode = _mode(keys_dir)
-        ok = (mode & 0o077) == 0
+        ok = unix_private_bits_ok(keys_dir)
         report.checks.append(
             CheckResult("keys_dir", ok, f"{keys_dir} mode {oct(mode)}" + ("" if ok else " (expected 0700)"))
         )
@@ -213,7 +215,7 @@ def run_doctor(paths: ProjectPaths, *, check_ports: bool = True) -> DoctorReport
                 bad_keys.append(f"{pem.name} is a symlink")
                 continue
             kmode = _mode(pem)
-            if kmode & 0o077:
+            if not unix_private_bits_ok(pem):
                 bad_keys.append(f"{pem.name} mode {oct(kmode)}")
         report.checks.append(
             CheckResult("key_files", not bad_keys, "all keys 0600" if not bad_keys else "; ".join(bad_keys))
@@ -380,11 +382,14 @@ class Supervisor:
         ledger = self._open_ledger()
         server = None
         try:
+            bind_host = str(cfg.console.host).strip().lower()
+            allow_remote = bind_host not in {"127.0.0.1", "localhost", "::1"}
             server = build_ui_server(
                 ledger,
                 host=cfg.console.host,
                 port=cfg.console.port,
                 multi_user=True,
+                allow_remote=allow_remote,
             )
             with self._lock:
                 self._servers["console"] = server

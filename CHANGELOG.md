@@ -17,6 +17,23 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
 - Supported wrap, hook, MCP, A2A, and SMTP/X helper paths have regression tests that fail if a bypass is neither blocked nor detected. Coverage reports never claim universal enforcement. `fully_governed` requires a declared wrap, execute path, and enforced egress.
 - CLI `flowtroupe approve` and `flowtroupe reject` now verify the hash chain and halt on tamper when `fail_closed_on_tamper` is set, matching console and Admin MCP `HumanOps`. `RunLedger.record_approval` is the shared choke point, so library callers fail closed as well. Scripts that approved against a tampered database will start failing; that is intended.
 
+## [0.12.0] - 2027-01-02
+
+### Added
+- One-line first run: `flowtroupe quickstart` creates `$FLOWTROUPE_HOME` or `~/.flowtroupe` with SQLite, signing keys, a console admin, and a clearly labeled fictional demo agent. It starts the existing `up` supervisor, opens a browser when possible, and prints the console URL, how to stop, and a dry-run MCP config snippet. A second run reuses existing state and does not reprint the admin password. Flags: `--no-browser`, `--port`, `--demo/--no-demo`.
+- POSIX installer `install.sh` and Windows `install.ps1`, published on GitHub Pages with SHA-256 files. The scripts detect uv, pipx, or Python, install FlowTroupe with uv tool or pipx, and then run `flowtroupe quickstart`. uv is installed with the official installer only when neither uv nor pipx is present.
+- Container image workflow that publishes `ghcr.io/xxx0438/flowtroupe` on `v*` tags. `docker run --rm -p 8080:8080 ghcr.io/xxx0438/flowtroupe quickstart` starts the console. The default container command remains the MCP stdio server.
+- `docs/quickstart.md` five-minute tutorial: install, watch the fictional demo agent blocked and approved in the console, then connect an agent through an adapter or MCP.
+
+### Changed
+- README English and 中文 now open with the install one-liner, then the `uvx`, `pipx`, `pip`, Docker, and PowerShell alternatives.
+- On the development Linux VM, after the package was already installed, three first `flowtroupe quickstart` runs reached a healthy console in 0.48, 0.60, and 0.74 seconds. The CLI reported console ready in 0.29 to 0.36 seconds. Install time is extra.
+- Console and agent-report HTTP bind no longer call reverse DNS, so first-run on macOS does not stall on `socket.getfqdn("127.0.0.1")`.
+- Quickstart, init, and key writes use permission helpers that work on Windows, where `chmod(..., follow_symlinks=False)` and `os.fchmod` are unavailable.
+
+### Security
+- Quickstart refuses a symlink home, keeps keys at `0600` inside a `0700` directory, prints the generated admin password once, and never writes third-party MCP client configs unless `--install-mcp` is passed. `mcp-config` stays dry-run by default.
+
 ## [0.11.0] - 2027-01-02
 
 ### Added
@@ -327,7 +344,8 @@ Pull request: [#1](https://github.com/xxx0438/flowtroupe/pull/1)
   OpenTelemetry OTLP/JSON export.
 - MCP stdio server, Click CLI, and a fictional multi-agent demo.
 
-[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/xxx0438/flowtroupe/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/xxx0438/flowtroupe/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/xxx0438/flowtroupe/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/xxx0438/flowtroupe/compare/v0.9.0...v0.9.1

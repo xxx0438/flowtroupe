@@ -228,6 +228,11 @@ def check_record_freshness(ledger: Any, payload: Dict[str, Any], agent_id: str) 
 class AgentReportServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
+    def server_bind(self) -> None:
+        from flowtroupe.httpbind import bind_http_server
+
+        bind_http_server(self)
+
     def __init__(
         self,
         server_address: Tuple[str, int],

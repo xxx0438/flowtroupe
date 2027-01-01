@@ -345,6 +345,11 @@ class UIServer(ThreadingHTTPServer):
 
     allow_reuse_address = True
 
+    def server_bind(self) -> None:
+        from flowtroupe.httpbind import bind_http_server
+
+        bind_http_server(self)
+
     def __init__(
         self,
         server_address: Tuple[str, int],

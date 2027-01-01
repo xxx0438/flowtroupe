@@ -25,6 +25,7 @@ import yaml
 
 from flowtroupe.auth import SigningKey
 from flowtroupe.config import FlowTroupeConfig
+from flowtroupe.fsperm import chmod_nofollow, fchmod_fd, unix_private_bits_ok
 from flowtroupe.ledger import RunLedger
 from flowtroupe.models import GateMode, PrincipalKind
 from flowtroupe.policy import Policy
@@ -223,7 +224,7 @@ def _ensure_private_dir(path: Path, mode: int = 0o700) -> None:
         except FileExistsError:
             if path.is_symlink() or not path.is_dir():
                 raise InitError(f"Refusing symlink directory: {path}")
-    os.chmod(path, mode, follow_symlinks=False)
+    chmod_nofollow(path, mode)
 
 
 def _unique_backup_path(path: Path) -> Path:
@@ -257,7 +258,7 @@ def _backup_existing(path: Path, backups: List[str], *, mode: Optional[int] = No
         except OSError as exc:
             raise InitError(f"Refusing backup path {backup}: {exc}") from exc
         try:
-            os.fchmod(dst_fd, dst_mode)
+            fchmod_fd(dst_fd, dst_mode)
             while True:
                 chunk = os.read(src_fd, 65536)
                 if not chunk:
@@ -282,7 +283,7 @@ def _write_file(path: Path, content: str, *, mode: int = 0o644, force: bool, bac
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(str(path), flags, mode)
     try:
-        os.fchmod(fd, mode)
+        fchmod_fd(fd, mode)
         os.write(fd, content.encode("utf-8"))
     finally:
         os.close(fd)
@@ -797,8 +798,8 @@ def run_init(
         if path.exists() and force:
             _backup_existing(path, backups, mode=0o600)
         key.save(path)
-        os.chmod(path, 0o600, follow_symlinks=False)
-    os.chmod(keys_dir, 0o700, follow_symlinks=False)
+        chmod_nofollow(path, 0o600)
+    chmod_nofollow(keys_dir, 0o700)
     _copy_template_handoffs(answers, handoff_dir)
 
     env_names = [line.split("=", 1)[0] for line in env_text.splitlines() if line and not line.startswith("#") and "=" in line]
@@ -936,5 +937,4 @@ def format_next_steps(result: InitResult) -> str:
 
 
 def key_mode_ok(path: Path) -> bool:
-    mode = stat.S_IMODE(path.stat().st_mode)
-    return (mode & 0o077) == 0
+    return unix_private_bits_ok(path)

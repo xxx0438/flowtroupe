@@ -30,6 +30,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 from pydantic import BaseModel
 
+from flowtroupe.fsperm import fchmod_fd
+
 ED25519_PREFIX = "ed25519:"
 
 
@@ -171,7 +173,7 @@ class SigningKey:
         except OSError as exc:
             raise ValueError(f"Refusing to open key path {p}: {exc}") from exc
         try:
-            os.fchmod(fd, 0o600)
+            fchmod_fd(fd, 0o600)
             os.write(fd, pem_bytes)
         finally:
             os.close(fd)

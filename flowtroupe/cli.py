@@ -275,6 +275,45 @@ def init(
     click.echo(format_next_steps(result))
 
 
+@main.command("quickstart")
+@click.option("--home", "home_dir", default=None, help="State directory (default: $FLOWTROUPE_HOME or ~/.flowtroupe).")
+@click.option("--port", default=None, type=int, help="Console port (default: 8765, or 8080 in Docker).")
+@click.option("--demo/--no-demo", default=True, show_default=True, help="Seed the fictional blocked-and-approved demo flow.")
+@click.option("--no-browser", is_flag=True, default=False, help="Do not open a web browser.")
+@click.option("--no-serve", is_flag=True, default=False, help="Initialize state without starting the console.")
+@click.option("--serve-seconds", default=None, type=float, help="Stop the console after N seconds (for CI and smoke tests).")
+@click.option(
+    "--install-mcp",
+    type=click.Choice(["claude-desktop", "cursor", "vscode", "windsurf"]),
+    default=None,
+    help="Write MCP client config. Default is dry-run print only.",
+)
+def quickstart_cmd(
+    home_dir: Optional[str],
+    port: Optional[int],
+    demo: bool,
+    no_browser: bool,
+    no_serve: bool,
+    serve_seconds: Optional[float],
+    install_mcp: Optional[str],
+) -> None:
+    """Install-free first run: create local state, start the console, print MCP config."""
+    from flowtroupe.quickstart import QuickstartError, run_quickstart
+
+    try:
+        run_quickstart(
+            home=home_dir,
+            port=port,
+            demo=demo,
+            no_browser=no_browser,
+            serve=not no_serve,
+            serve_seconds=serve_seconds,
+            install_mcp=install_mcp,
+        )
+    except QuickstartError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
 @main.command("up")
 @click.option("--project-dir", default=".", show_default=True)
 @click.option("--only", default=None, help="Comma-separated components: console,notifier,handoffs,report")
