@@ -244,7 +244,7 @@ Severity uses impact on those three questions:
 
 **Test coverage:** Strong for detection. Prevention of a privileged rewrite is incomplete without external anchors.
 
-**Planned mitigation:** External anchoring; fail-closed chain check on every human write including CLI approve; offline verifier.
+**Planned mitigation:** External anchoring (P0-G). CLI `approve` / `reject` already fail closed on tamper. Offline audit-package export and `flowtroupe-verify` exist; they do not by themselves stop a host administrator from rewriting the live database.
 
 ### 14. Database rollback
 

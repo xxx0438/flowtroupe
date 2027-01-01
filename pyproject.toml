@@ -69,6 +69,10 @@ dev = ["pytest>=8.0", "pytest-cov>=5.0", "hypothesis>=6.0"]
 flowtroupe = "flowtroupe.cli:main"
 flowtroupe-mcp = "flowtroupe.mcp_server:main"
 flowtroupe-admin-mcp = "flowtroupe.mcp_server:main_admin"
+flowtroupe-verify = "flowtroupe_verify:main"
+
+[tool.setuptools]
+py-modules = ["flowtroupe_verify"]
 
 [tool.setuptools.packages.find]
 where = ["."]

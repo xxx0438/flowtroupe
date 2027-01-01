@@ -65,7 +65,7 @@ When multiple AI agents hand off tasks and call real tools (email, payments, web
 - **Readable console for large runs**: The flowchart keeps type at a readable size and scrolls sideways instead of shrinking; large runs collapse into compact phase cards with per-person done / blocked / tainted counts, a phase list and mini-map, and click-to-expand steps. The Users page writes sign-in and account changes as plain sentences in local time, and keeps the raw audit rows on the Technical log. English and 中文.
 - **Framework & protocol native**: Drop-in adapters for **LangGraph / LangChain tools**, **CrewAI tools**, **OpenAI Agents SDK** function tools, **Claude Code** PreToolUse/PostToolUse hooks, and **AutoGen**, plus **MCP** (23 agent tools + 18 admin tools) and **A2A 1.0**. Wrap existing tools in a few lines; permission checks, approval gates, and signed audit records apply before the tool runs. Adapters record duration and any token usage the framework exposes; missing values stay unknown.
 - **Permission templates and policy dry-run**: built-in role templates (`researcher`, `content-drafter`, `outbound-sender`, `code-agent`, `finance-procurement`, `admin`) are starting grants on the existing permission model. `flowtroupe policy dry-run` replays recorded operations against a candidate policy with no ledger writes. `mode: shadow` evaluates and logs would-be decisions without blocking.
-- **Per-agent metrics, run export, and MCP client setup**: `flowtroupe metrics` and the flowchart/story views show duration, tokens, and cost per participant. `flowtroupe export <run> --format html|pdf` writes a self-contained audit report. `flowtroupe mcp-config --client claude-desktop|cursor|vscode|windsurf|generic` prints (or, with `--install`, merges) MCP client config.
+- **Per-agent metrics, run export, and MCP client setup**: `flowtroupe metrics` and the flowchart/story views show duration, tokens, and cost per participant. `flowtroupe export <run> --format html|pdf` writes a self-contained audit report. `flowtroupe audit export --out DIR` writes a `flowtroupe-audit-v1` package that `flowtroupe-verify` can check without the database. `flowtroupe mcp-config --client claude-desktop|cursor|vscode|windsurf|generic` prints (or, with `--install`, merges) MCP client config.
 - **Approval notifications and dogfood adapters**: pending approvals notify humans over stdout, SMTP, or a signed webhook; timeouts escalate and default to auto-deny. File handoffs, gated `send_email` / `post_x` / `reply_x`, and `flowtroupe record` support chat-based teams that are not on LangGraph/CrewAI.
 - **Mobile approval page**: email and webhook links open a phone-sized page for one action. The page shows the agent, tool, redacted payload summary, and payload hash, with large Approve / Deny buttons. The link alone never approves.
 - **Enforcement coverage**: humans register runtimes, adapters, tools, connectors, and known-ungoverned paths. `flowtroupe coverage report --format json|text|html` and the console Coverage page classify inventory as fully governed, partially governed, ungoverned, or unknown. Empty inventory is unknown. Every report states visibility limits and never claims universal enforcement. See [`docs/security/enforcement-coverage.md`](docs/security/enforcement-coverage.md).
@@ -278,6 +278,9 @@ Competitor descriptions above are limited to their publicly stated tracing and o
 ```bash
 flowtroupe --db ./ledger.db metrics --goal GOAL_ID
 flowtroupe --db ./ledger.db export GOAL_ID --format html -o run.html
+flowtroupe --db ./ledger.db audit export --out ./audit-package
+flowtroupe-verify ./audit-package --json
+python3 tools/flowtroupe_audit_verify.py ./audit-package --json
 # PDF needs the optional extra:
 pip install 'flowtroupe[pdf]'   # requires reportlab>=5.1.3
 flowtroupe --db ./ledger.db export GOAL_ID --format pdf -o run.pdf
@@ -396,6 +399,7 @@ Shadow mode evaluates each agent action, logs `policy.shadow_decision` with the 
 - [docs/permission-templates-and-dry-run.md](docs/permission-templates-and-dry-run.md) — permission templates and policy dry-run
 - [docs/security/enforcement-coverage.md](docs/security/enforcement-coverage.md) — coverage inventory, reports, and visibility limits
 - [docs/security/egress-gateway-feasibility.md](docs/security/egress-gateway-feasibility.md) — optional outbound gateway feasibility (not implemented)
+- [docs/spec/audit-package-v1.md](docs/spec/audit-package-v1.md) — offline audit package format and standalone verification
 
 ### Community
 
@@ -463,7 +467,7 @@ docker run --rm -p 8080:8080 ghcr.io/xxx0438/flowtroupe quickstart
 - **防篡改哈希链与可视化流程图**：支持 SQLite 和 PostgreSQL，提供中英文双语「动态故事」「流程图（大运行按阶段聚合、默认可读缩放并在图内横向滚动、阶段卡片按内容收缩、按参与者汇总已完成/已拦截/受污染、点击展开步骤、阶段列表与迷你导航）」「审批队列」「用户管理（审计记录显示为本地时间的完整句子，失败登录高亮；原始记录保留在技术日志）」和「技术日志」。
 - **生态兼容**：内置 LangGraph / LangChain 工具、CrewAI 工具、OpenAI Agents SDK 函数工具、Claude Code PreToolUse/PostToolUse 钩子，以及 AutoGen 适配器，还有 MCP（23 个智能体工具 + 18 个管理员工具）与 A2A 1.0。现有应用只需包一层工具即可接入权限检查、人工审批和签名审计；闸门出错时默认拦截。适配器会记录耗时，并在框架提供时记录 token；缺失值显示为未知，不会编造。
 - **权限模板与策略试运行**：内置角色模板（`researcher`、`content-drafter`、`outbound-sender`、`code-agent`、`finance-procurement`、`admin`）是现有权限模型上的起点授权。`flowtroupe policy dry-run` 用候选策略回放已记录操作，不写账本。`mode: shadow` 只评估并记录本应作出的决定，不拦截。
-- **指标、审计导出与 MCP 客户端配置**：`flowtroupe metrics` 与流程图/动态页展示各参与者的耗时、token 与成本。`flowtroupe export <run> --format html|pdf` 导出含时间线、流程图、审批签名人、验链结果和指标的审计报告。`flowtroupe mcp-config` 可生成 Claude Desktop、Cursor、VS Code、Windsurf 配置（默认只打印，`--install` 会先备份再写入）。
+- **指标、审计导出与 MCP 客户端配置**：`flowtroupe metrics` 与流程图/动态页展示各参与者的耗时、token 与成本。`flowtroupe export <run> --format html|pdf` 导出含时间线、流程图、审批签名人、验链结果和指标的审计报告。`flowtroupe audit export --out DIR` 导出 `flowtroupe-audit-v1` 离线审计包，可用 `flowtroupe-verify` 在不打开数据库的情况下核验。`flowtroupe mcp-config` 可生成 Claude Desktop、Cursor、VS Code、Windsurf 配置（默认只打印，`--install` 会先备份再写入）。
 - **审批通知与非框架团队适配**：待审批动作可通过标准输出、SMTP 或带 HMAC 签名的 Webhook 通知审批人；超时后升级，默认自动拒绝。文件交接、`send_email` / `post_x` / `reply_x` 闸门助手，以及 `flowtroupe record` 支持不依赖 LangGraph/CrewAI 的对话式团队。
 - **手机审批页**：邮件和 Webhook 链接打开针对单个动作的手机页面，展示智能体、工具、脱敏后的载荷摘要和载荷哈希，并提供大号「批准 / 拒绝」按钮。仅打开链接不会批准。
 - **执行覆盖范围**：人员登记运行时、适配器、工具、连接器和已知未治理路径。`flowtroupe coverage report --format json|text|html` 与控制台「覆盖范围」页将清单分为全面治理、部分治理、未治理或未知。空清单视为未知。每份报告都写明可见性限制，从不声称全面强制执行。见 [`docs/security/enforcement-coverage.md`](docs/security/enforcement-coverage.md)。
@@ -534,6 +538,9 @@ LangSmith 与 AgentOps 是追踪 / 可观测性产品：它们记录追踪、延
 ```bash
 flowtroupe --db ./ledger.db metrics --goal GOAL_ID
 flowtroupe --db ./ledger.db export GOAL_ID --format html -o run.html
+flowtroupe --db ./ledger.db audit export --out ./audit-package
+flowtroupe-verify ./audit-package --json
+python3 tools/flowtroupe_audit_verify.py ./audit-package --json
 # PDF 需要可选依赖：
 pip install 'flowtroupe[pdf]'   # 需要 reportlab>=5.1.3
 flowtroupe --db ./ledger.db export GOAL_ID --format pdf -o run.pdf
@@ -646,6 +653,7 @@ Claude Code 把 [`examples/claude_code/settings.json`](examples/claude_code/sett
 - [docs/permission-templates-and-dry-run.md](docs/permission-templates-and-dry-run.md) — 权限模板与策略试运行
 - [docs/security/enforcement-coverage.md](docs/security/enforcement-coverage.md) — 覆盖清单、报告与可见性限制
 - [docs/security/egress-gateway-feasibility.md](docs/security/egress-gateway-feasibility.md) — 可选出站网关可行性说明（尚未实现）
+- [docs/spec/audit-package-v1.md](docs/spec/audit-package-v1.md) — 离线审计包格式与独立校验
 
 ### 社区
 

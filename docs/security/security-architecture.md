@@ -106,6 +106,7 @@ Controls are preventive (stop or constrain), detective (notice), or evidentiary 
 | Approval signatures bound to content hash | `record_approval` | Fail-closed chain check on CLI, console, and Admin MCP |
 | Execution receipts on `action.executed` | `execute_action` | Receipt is caller-supplied JSON |
 | HTML/PDF reports | `export_run.py` | Human view, not an independent verifier |
+| Offline audit package v1 | `audit_package.py`, `flowtroupe-verify` | Independent of the live DB; still trusts the verifier implementation the auditor runs |
 | OCSF / OTLP export | `siem.py`, `otel.py` | Copies of ledger facts |
 
 ## Enforcement model (honest)
@@ -179,8 +180,9 @@ Humans and automation skip steps 3–4 by policy. That is intentional and must s
 2. `verify_chain` checks continuity, signatures, signer policy, checkpoints, and table reconciliation.
 3. A human may export a checkpoint JSON file.
 4. `flowtroupe verify --checkpoint-file` can check the live DB against that file.
+5. `flowtroupe audit export` writes a `flowtroupe-audit-v1` package. `flowtroupe-verify` or `tools/flowtroupe_audit_verify.py` checks that package without the ledger database.
 
-Independent verification today still requires the FlowTroupe library (or a reimplementation of its formats) and the ledger database. HTML/PDF reports help humans; they are not a substitute for cryptographic verification. Checkpoints stored only inside the database do not survive a full database rollback.
+HTML/PDF reports help humans; they are not a substitute for cryptographic verification. The auditor still trusts the verifier source they run. Checkpoints stored only inside the database do not survive a full database rollback.
 
 Application timestamps are not independent timestamps. Signed time proves the signer asserted that time, not that a timestamp authority witnessed it.
 

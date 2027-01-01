@@ -62,7 +62,7 @@ No new performance numbers were measured for this audit. Where a prior document 
 | Mobile human approval | implemented+tested | Yes | Yes | No |
 | Signed checkpoints with optional external file | partial | Partial | Yes | No |
 | External checkpoint anchoring backends | interface-only | Comments / CLI file export | Truncation-vs-file test only | No |
-| Standalone offline verifier | partial | CLI `verify` needs FlowTroupe + DB | Yes, as CLI | No |
+| Standalone offline verifier | implemented | `flowtroupe-verify` checks `flowtroupe-audit-v1` without the DB; live `flowtroupe verify` still needs the DB | Yes | No |
 | Trusted / independent timestamps | missing | Application clocks only | N/A | No |
 | Enforcement coverage subsystem | missing at audit baseline; first slice later implemented+tested | Inventory, reports, dashboard | Yes, after the coverage slice | No |
 | Deep causal lineage graph | partial | Task tree + sticky taint | Yes, for current taint | No |
@@ -292,8 +292,9 @@ No new performance numbers were measured for this audit. Where a prior document 
 
 **Known limits**
 
-- Reports are human-readable views. They are not a signed, self-contained audit package that an independent verifier can check without the FlowTroupe application and the live database.
-- Export includes a chain-verification result from the running library, which an auditor who distrusts the application should re-verify independently.
+- HTML/PDF reports are human-readable views. They are not a substitute for `flowtroupe-audit-v1`.
+- `flowtroupe audit export` writes a package that `flowtroupe-verify` can check without the live database. Event `payload_json` is exported as stored.
+- Export includes a chain-verification result from the running library, which an auditor who distrusts the application should re-verify with the standalone verifier.
 
 ### Policy templates, shadow mode, and policy dry-run
 
@@ -342,7 +343,7 @@ No new performance numbers were measured for this audit. Where a prior document 
 
 **Status:** partial as an offline verifier.
 
-The CLI verifies a live database and optionally a checkpoint file, prints JSON, and exits non-zero on failure. It requires the FlowTroupe package and the ledger database. It does not import a portable audit package, and it is not a separate minimal verifier that an auditor can run without trusting the application that wrote the ledger.
+The CLI verifies a live database and optionally a checkpoint file, prints JSON, and exits non-zero on failure. Separately, `flowtroupe audit export` writes a `flowtroupe-audit-v1` package and `flowtroupe-verify` / `tools/flowtroupe_audit_verify.py` check that package without the ledger database. The auditor still trusts the verifier source they run.
 
 ### BoxRouter execution import
 
@@ -369,7 +370,6 @@ These are absent from product code on `main`:
 - Optional outbound execution gateway / egress proxy
 - Detection of side effects that never enter FlowTroupe (unwrapped sockets, subprocesses, vendor SDKs)
 - Pluggable external checkpoint anchoring backends
-- Standalone offline verifier over an exported audit package
 - RFC 3161 or other independent timestamping
 - Retention lock, write-once archival, and archival signing-key history
 - Persistent causal graph with direct / inherited / unverified influence and confidence

@@ -86,27 +86,27 @@ External integrations must stay optional. A laptop SQLite deployment should stil
 
 ## 3. Standalone offline verifier
 
-**Current:** partial.
+**Current:** implemented for `flowtroupe-audit-v1` packages. Live-database `flowtroupe verify` remains a separate operator command.
 
-`flowtroupe verify` checks a live database, prints JSON, and exits 1 on failure. That is useful. It is not the target verifier.
+`flowtroupe audit export --out DIR` writes a versioned package. `flowtroupe-verify` and `tools/flowtroupe_audit_verify.py` check that package without a running server or the ledger database. Spec: `docs/spec/audit-package-v1.md`.
 
 | Requirement | Status |
 | --- | --- |
-| Import an exported audit package | missing (export today is HTML/PDF or SIEM JSONL, not a verification package) |
-| Verify SHA-256 hash chains | present, but against the live DB |
-| Verify Ed25519 signatures | present, same constraint |
-| Verify checkpoint signatures | present |
-| Verify event ordering and continuity | present |
-| Verify approved action content hashes | partial (`execute_action` checks live rows; verifier does not re-bind an exported package) |
-| Detect missing, modified, duplicated, or reordered events | present on the live DB |
-| Validate externally anchored checkpoints when available | partial (file path, no anchor protocol) |
-| Human-readable verification report | partial (JSON + error string) |
-| Machine-readable JSON | present |
-| Non-zero exit on failure | present |
-| No running FlowTroupe server required | CLI does not need `ui`, but it does need the package and DB |
-| Independent of trusting the writing application | missing as a separately specified, minimal verifier |
+| Import an exported audit package | implemented: `flowtroupe audit export` writes `flowtroupe-audit-v1`; `flowtroupe-verify` imports it without the database |
+| Verify SHA-256 hash chains | implemented on the exported package and on the live DB |
+| Verify Ed25519 signatures | implemented on the exported package and on the live DB |
+| Verify checkpoint signatures | implemented; signer must be a human in event-replayed public-key history |
+| Verify event ordering and continuity | implemented |
+| Verify approved action content hashes | implemented: approval, action, and signed-event hashes must match; raw content is recomputed when exported |
+| Detect missing, modified, duplicated, or reordered events | implemented on the package and on the live DB |
+| Validate externally anchored checkpoints when available | implemented as an optional `--anchor` checkpoint JSON; pluggable WORM backends are P0-G |
+| Human-readable verification report | implemented |
+| Machine-readable JSON | implemented |
+| Non-zero exit on failure | implemented |
+| No running FlowTroupe server required | implemented for `flowtroupe-verify` |
+| Independent of trusting the writing application | partial: the auditor can read `tools/flowtroupe_audit_verify.py`; they still trust the verifier they run |
 
-An auditor today must trust that the installed FlowTroupe version implements verification correctly, and must obtain the database. The target is a package an auditor can verify with a small tool whose source they can read.
+The auditor still trusts the verifier source they execute. Event `payload_json` is exported as stored, so a package is confidential if the ledger holds confidential payloads. Raw action content is omitted unless the operator requests it.
 
 ## 4. Trusted timestamp model
 
