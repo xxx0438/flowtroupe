@@ -591,10 +591,12 @@ _MAX_BODY = 64 * 1024
 
 
 def _is_https(handler: "_UIRequestHandler") -> bool:
-    proto = (handler.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
-    if proto == "https":
+    if bool(getattr(handler.server, "https", False)):
         return True
-    return bool(getattr(handler.server, "https", False))
+    if not bool(getattr(handler.server, "trust_proxy", False)):
+        return False
+    proto = (handler.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+    return proto == "https"
 
 
 def _session_cookie_header(handler: "_UIRequestHandler", value: str, *, clear: bool = False) -> str:
@@ -699,6 +701,7 @@ def _server_init(
     generated_token: bool = False,
     multi_user: bool = False,
     https: bool = False,
+    trust_proxy: bool = False,
 ) -> None:
     from flowtroupe.users import UserManager
 
@@ -710,6 +713,7 @@ def _server_init(
     self.generated_token = generated_token
     self.multi_user = bool(multi_user)
     self.https = bool(https)
+    self.trust_proxy = bool(trust_proxy)
     self.user_manager = UserManager(ledger)
     self.auth_failures: Dict[str, List[float]] = {}
     self.auth_lock = threading.Lock()
@@ -998,8 +1002,7 @@ def _handle_post(self: "_UIRequestHandler") -> None:
                 )
             except AuthenticationError as exc:
                 _auth_failed(self)
-                status = HTTPStatus.TOO_MANY_REQUESTS if "locked" in str(exc).lower() else HTTPStatus.UNAUTHORIZED
-                self._send_json(status, {"error": str(exc)})
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"error": str(exc)})
                 return
             raw_sid, s_hash, csrf, exp = server.user_manager.create_session(user["username"])
             with server._ledger_lock:
@@ -1074,6 +1077,13 @@ def _handle_post(self: "_UIRequestHandler") -> None:
 
     # --- Unlock signing key after server restart ---
     if parsed.path == "/api/session/unlock":
+        if _auth_blocked(self):
+            self._send_json(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {"error": "Too many failed sign-in attempts. Try again in a minute."},
+                extra={"Retry-After": "60"},
+            )
+            return
         if not mu or not auth["authenticated"] or auth["method"] != "cookie":
             self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: active session required."})
             return
@@ -1112,6 +1122,17 @@ def _handle_post(self: "_UIRequestHandler") -> None:
         if not mu:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "User management requires multi-user mode."})
             return
+        if getattr(server.ledger.policy, "fail_closed_on_tamper", True):
+            ok, _count, reason = server.ledger.verify_chain()
+            if not ok:
+                self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {
+                        "ok": False,
+                        "error": "LedgerIntegrityError: ledger verification failed; operations are blocked until the ledger is restored (fail closed).",
+                    },
+                )
+                return
         action = parsed.path[len("/api/users/"):]
         actor_user = auth["user"]
         actor_role = auth["role"]
@@ -1140,6 +1161,9 @@ def _handle_post(self: "_UIRequestHandler") -> None:
 
         if action == "tokens/revoke":
             tid = str(body.get("token_id") or "")
+            if actor_key is None:
+                self._send_json(HTTPStatus.LOCKED, {"ok": False, "error": "Signing key locked after server restart; please unlock.", "needs_unlock": True})
+                return
             if actor_role != "admin":
                 owned = {t["token_id"] for t in server.user_manager.list_api_tokens(actor_user["username"])}
                 if tid not in owned:
@@ -1213,6 +1237,16 @@ def _handle_post(self: "_UIRequestHandler") -> None:
         except (ValueError, AuthenticationError, AuthorizationError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
             return
+        except Exception as exc:
+            from flowtroupe.errors import LedgerIntegrityError
+
+            if isinstance(exc, LedgerIntegrityError):
+                self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {"ok": False, "error": "LedgerIntegrityError: ledger verification failed; operations are blocked until the ledger is restored (fail closed)."},
+                )
+                return
+            raise
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
         return
@@ -1223,6 +1257,7 @@ def _handle_post(self: "_UIRequestHandler") -> None:
         return
 
     op = parsed.path[len("/api/ops/"):]
+    op = {"mark_untrusted": "record_input", "feedback": "record_outcome"}.get(op, op)
     if mu:
         role = str(auth["role"] or "viewer")
         if not role_can_op(role, op):
@@ -1283,7 +1318,7 @@ def _handle_read_app(self: "_UIRequestHandler", head_only: bool = False) -> None
     auth = _resolve_auth(self, qs)
 
     if path == "/api/health":
-        if server.token and not auth["authenticated"]:
+        if (server.token or mu) and not auth["authenticated"]:
             self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: valid token required."}, head_only=head_only, extra={"WWW-Authenticate": "Bearer"})
             return
         self._send_json(HTTPStatus.OK, {"status": "ok", "multi_user": mu}, head_only=head_only)
@@ -1518,6 +1553,7 @@ def _build_ui_server(
     allow_remote: bool = False,
     multi_user: bool = False,
     https: bool = False,
+    trust_proxy: bool = False,
 ) -> UIServer:
     """Create the web app server.
 
@@ -1554,6 +1590,7 @@ def _build_ui_server(
         generated_token=generated,
         multi_user=eff_multi_user,
         https=https,
+        trust_proxy=trust_proxy,
     )
 
 

@@ -36,6 +36,27 @@ HUMAN_ONLY_EVENT_TYPES = frozenset(
         "checkpoint.created",
         "principal.taint_cleared",
         "budget.updated",
+        "user.created",
+        "user.disabled",
+        "user.enabled",
+        "user.role_changed",
+        "user.password_reset",
+        "user.login_succeeded",
+        "user.token_created",
+        "user.token_revoked",
+    }
+)
+
+CONSOLE_AUDIT_EVENT_TYPES = frozenset(
+    {
+        "user.created",
+        "user.disabled",
+        "user.enabled",
+        "user.role_changed",
+        "user.password_reset",
+        "user.login_succeeded",
+        "user.token_created",
+        "user.token_revoked",
     }
 )
 
@@ -83,6 +104,14 @@ EVENT_ALLOWED_SIGNER_KINDS: Dict[str, frozenset[str]] = {
     "memory.rolled_back": _ALL_REGISTERED_KINDS,
     "principal.tainted": _ALL_REGISTERED_KINDS,
     "ledger.tamper_detected": _ALL_REGISTERED_KINDS,
+    "user.created": frozenset({"human"}),
+    "user.disabled": frozenset({"human"}),
+    "user.enabled": frozenset({"human"}),
+    "user.role_changed": frozenset({"human"}),
+    "user.password_reset": frozenset({"human"}),
+    "user.login_succeeded": frozenset({"human"}),
+    "user.token_created": frozenset({"human"}),
+    "user.token_revoked": frozenset({"human"}),
 }
 
 SCHEMA_SQL = """
@@ -416,6 +445,18 @@ CREATE TABLE IF NOT EXISTS user_audit_log (
     occurred_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_user_audit_occurred ON user_audit_log(occurred_at);
+
+CREATE TRIGGER IF NOT EXISTS trg_user_audit_no_update
+BEFORE UPDATE ON user_audit_log
+BEGIN
+    SELECT RAISE(ABORT, 'FlowTroupe user_audit_log table is append-only: UPDATE is forbidden');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_user_audit_no_delete
+BEFORE DELETE ON user_audit_log
+BEGIN
+    SELECT RAISE(ABORT, 'FlowTroupe user_audit_log table is append-only: DELETE is forbidden');
+END;
 """
 
 

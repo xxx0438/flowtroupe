@@ -8,6 +8,17 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 
 ## [Unreleased]
 
+### Security
+- Console audit: `user.*` account events and successful logins are now Ed25519-signed hash-chain events (`EVENT_ALLOWED_SIGNER_KINDS` default-deny). Failed logins stay in `user_audit_log`, which is append-only on SQLite and PostgreSQL.
+- User-management writes (`/api/users/*`, CLI, `UserManager`) fail closed with `409` / `LedgerIntegrityError` when the ledger is tampered, matching `HumanOps`.
+- Login returns a generic `Invalid username or password.` for unknown, disabled, locked, and non-human accounts, and unknown usernames still run `scrypt` to reduce timing enumeration.
+- `scrypt` work is capped (4 concurrent hashes), passwords are limited to 256 characters, and stored `scrypt` parameters outside the allowed range are rejected.
+- `X-Forwarded-Proto` is honored only with `--trust-proxy`; `--https` marks the console as TLS-terminated. Spoofed forwarded-proto headers no longer set `Secure` on plain HTTP.
+- Admin password reset revokes that user's `ftk_` API tokens as well as sessions, and token authentication rejects a key whose public key no longer matches the current principal.
+- The last active admin cannot be disabled or demoted from the HTTP API, CLI, or `UserManager`. CLI user disable/enable/set-role/reset-password and token revoke require admin credentials.
+- RBAC now allows the console operation names `record_input`, `record_outcome`, `edit_permission`, and `counterfactual`. `/api/health` requires authentication in multi-user mode. Cookie-authenticated API token revoke requires an unlocked signing key (`423` after restart).
+- `flowtroupe demo --ui` warns that the printed demo passwords are public.
+
 ## [0.6.0] - 2027-01-01
 
 ### Added

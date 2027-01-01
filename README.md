@@ -47,7 +47,7 @@ pip install flowtroupe
 flowtroupe demo --ui
 ```
 
-This creates a temporary ledger populated with fictional multi-agent runs (including a 360+ event batch run) and 4 demo RBAC accounts (`demo-admin`, `demo-approver`, `demo-operator`, `demo-viewer`), prints their credentials, and opens the multi-user web console at `http://127.0.0.1:8765`.
+This creates a temporary ledger populated with fictional multi-agent runs (including a 360+ event batch run) and 4 demo RBAC accounts (`demo-admin`, `demo-approver`, `demo-operator`, `demo-viewer`), prints their credentials, and opens the multi-user web console at `http://127.0.0.1:8765`. Those demo passwords are public; keep the demo bound to loopback.
 
 Run any bundled fictional example directly from a PyPI install:
 
@@ -89,9 +89,14 @@ flowtroupe --db ./ledger.db ui
 #### Scoped API Tokens for CI / Automation
 
 ```bash
+# Prompts for carol's password (or pass --password-env CAROL_PW).
 flowtroupe --db ./ledger.db users token create carol --label ci-pipeline --role operator
 # Use via HTTP header (URL ?token= login was removed in v0.6.0):
 curl -H "Authorization: Bearer ftk_..." http://127.0.0.1:8765/api/story
+# Behind TLS termination:
+# flowtroupe --db ./ledger.db ui --https
+# Behind a trusted reverse proxy that sets X-Forwarded-Proto:
+# flowtroupe --db ./ledger.db ui --trust-proxy
 ```
 
 #### Migrating from Legacy Single-Key Mode (`--as/--key-file`)
@@ -153,10 +158,10 @@ flowchart LR
 
 ### Security Model
 
-- **Per-user Ed25519 keys encrypted at rest**: Each human account's Ed25519 private key is encrypted in the DB using `scrypt -> AES-256-GCM` derived from their password, and unlocked only in server memory for active sessions. After a server restart, persistent DB sessions stay valid for reads while writes return `423 Locked` until the user unlocks their key via `POST /api/session/unlock`.
-- **Agents cannot log in or self-approve**: Only `HUMAN` principals may hold console accounts or sign approvals/permission grants.
-- **Session & transport hardening**: `HttpOnly; SameSite=Strict` cookies (with `Secure` under HTTPS / `X-Forwarded-Proto: https`), double-submit CSRF tokens, strict `Host` allowlist (DNS-rebinding protection), `Origin`/`Referer` checks, `Cache-Control: no-store`, strict CSP, login rate limiting + 5-failure account lockout, password policy, and removal of URL `?token=` query-string login.
-- **Fail-closed tamper detection**: Both the web console and `AdminMCPServer` route through `HumanOps`, which refuses mutations if ledger chain verification fails.
+- **Per-user Ed25519 keys encrypted at rest**: Each human account's Ed25519 private key is encrypted in the DB using `scrypt -> AES-256-GCM` derived from their password, and unlocked only in server memory for active sessions. Logout, disable, and password reset evict the in-memory key. After a server restart, persistent DB sessions stay valid for reads while writes return `423 Locked` until the user unlocks their key via `POST /api/session/unlock`. An admin password reset rotates the principal (`user_<name>_v2`, …), revokes that user's sessions and `ftk_` API tokens, and later signatures use the new principal.
+- **Agents cannot log in or self-approve**: Only `HUMAN` principals may hold console accounts or sign approvals/permission grants. Login errors are generic (`Invalid username or password.`) for unknown, disabled, locked, and non-human accounts.
+- **Session & transport hardening**: `HttpOnly; SameSite=Strict` cookies (`Secure` when the console is started with `--https`, or with `--trust-proxy` behind a reverse proxy that sets `X-Forwarded-Proto: https`), double-submit CSRF tokens on every cookie-authenticated write, strict `Host` allowlist (DNS-rebinding protection), `Origin`/`Referer` checks, `Cache-Control: no-store`, strict CSP, per-IP login rate limiting, 5-failure account lockout, password policy (including a 256-character maximum), bounded `scrypt` parameters, a cap on concurrent `scrypt` work, and removal of URL `?token=` query-string login. `/api/health` requires a signed-in session in multi-user mode.
+- **Signed console audit & fail-closed tamper detection**: Account changes and successful logins are Ed25519-signed `user.*` events on the hash chain. Failed logins are recorded in the append-only `user_audit_log`. User-management writes, `HumanOps`, and `AdminMCPServer` refuse mutations if ledger chain verification fails. The last active admin cannot be disabled or demoted.
 
 ---
 
@@ -203,7 +208,7 @@ flowchart LR
 **FlowTroupe** 提供轻量级、可自托管的**多智能体执行闸门 + 防篡改签名账本 + 多人登录管理台**：
 
 - **默认拦截闸门（Fail-Closed）**：智能体超出人工授权范围，或读取了不可信输入（如外部邮件/网页）时，执行前自动拦截并升级为人工审批。
-- **多人登录与 RBAC 权限管理台**：支持 `admin`（管理员）、`approver`（审批人）、`operator`（操作员）、`viewer`（只读观察者）四种角色；每位成员拥有独立的 Ed25519 签名密钥，静态加密存储在账本数据库中（`scrypt -> AES-256-GCM`），仅在登录会话期间解锁于内存。智能体永远无法登录或自批。
+- **多人登录与 RBAC 权限管理台**：支持 `admin`（管理员）、`approver`（审批人）、`operator`（操作员）、`viewer`（只读观察者）四种角色；每位成员拥有独立的 Ed25519 签名密钥，静态加密存储在账本数据库中（`scrypt -> AES-256-GCM`），仅在登录会话期间解锁于内存。退出登录、禁用账号或重置密码会立即清除内存中的密钥。智能体永远无法登录或自批。登录失败一律返回相同错误信息。会话 Cookie 仅在 `--https` 或受信任反向代理（`--trust-proxy`）下附加 `Secure`。用户管理写操作与账本变更在检测到篡改时一律拒绝（fail-closed）。
 - **防篡改哈希链与可视化流程图**：支持 SQLite 和 PostgreSQL，提供中英文双语「动态故事」「流程图（大运行按阶段聚合、默认可读缩放并在图内横向滚动、阶段卡片按内容收缩、按参与者汇总已完成/已拦截/受污染、点击展开步骤、阶段列表与迷你导航）」「审批队列」「用户管理（审计记录显示为本地时间的完整句子，失败登录高亮；原始记录保留在技术日志）」和「技术日志」。
 - **生态兼容**：内置 LangGraph、CrewAI（支持跨线程上下文传播与缺失上下文默认拦截）、AutoGen、OpenAI Agents SDK 适配器，以及 MCP（23 个智能体工具 + 11 个管理员工具）与 A2A 1.0。
 
@@ -214,7 +219,7 @@ pip install flowtroupe
 flowtroupe demo --ui
 ```
 
-该命令会自动生成包含虚构示例运行（含 360+ 事件的大规模批量运行）与 4 个不同角色演示账号的临时账本，并启动多人登录管理台（`http://127.0.0.1:8765`）。
+该命令会自动生成包含虚构示例运行（含 360+ 事件的大规模批量运行）与 4 个不同角色演示账号的临时账本，并启动多人登录管理台（`http://127.0.0.1:8765`）。演示密码是公开的，请只绑定本机回环地址。
 
 也可以直接运行内置示例：
 
