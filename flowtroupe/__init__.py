@@ -3,6 +3,18 @@
 
 """FlowTroupe: cross-framework multi-agent orchestration control layer."""
 
+from flowtroupe.adapters import (
+    AdapterBridge,
+    DEFAULT_SIDE_EFFECT_TOOLS,
+    FlowTroupeAutoGenIntervention,
+    FlowTroupeCrewAIAdapter,
+    FlowTroupeLangGraphCallback,
+    FlowTroupeOpenAIAgentsHooks,
+    attach_crewai,
+    autogen_intervention,
+    openai_agents_hooks,
+    wrap_langgraph,
+)
 from flowtroupe.a2a import A2AClient, A2AHttpAdapter, build_a2a_http_server
 from flowtroupe.auth import Checkpoint, SignatureEnvelope, SigningKey
 from flowtroupe.costs import BudgetAlert, CostCategory, CostEntry, GoalBudget

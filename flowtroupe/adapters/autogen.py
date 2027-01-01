@@ -1,0 +1,126 @@
+# Copyright (C) 2027 MachineryAEO.
+# SPDX-License-Identifier: AGPL-3.0-only
+
+"""One-line AutoGen Core InterventionHandler adapter for FlowTroupe."""
+
+from __future__ import annotations
+
+from typing import Any, Callable, Mapping, Optional, Sequence
+
+from flowtroupe.adapters.base import AdapterBridge
+from flowtroupe.auth import SigningKey
+from flowtroupe.errors import ApprovalRequiredError
+from flowtroupe.ledger import RunLedger
+from flowtroupe.models import ActionType
+
+try:
+    from autogen_core import DefaultInterventionHandler as _DefaultInterventionHandler
+    from autogen_core import DropMessage as _DropMessage
+except ImportError:  # pragma: no cover - optional extra
+    class _DefaultInterventionHandler:  # type: ignore[no-redef]
+        """Lightweight fallback base when autogen-core is not installed."""
+
+    class _DropMessage:  # type: ignore[no-redef]
+        """Sentinel fallback when autogen-core is not installed."""
+
+
+class FlowTroupeAutoGenIntervention(_DefaultInterventionHandler):
+    """AutoGen Core InterventionHandler that records handoffs and gates side-effect messages.
+
+    Pass directly to SingleThreadedAgentRuntime(intervention_handlers=[FlowTroupeAutoGenIntervention(...)]).
+    Messages with a tool_name attribute or dict key matching side_effect_tools are gated
+    before delivery; blocked messages either drop (DropMessage) or raise ApprovalRequiredError.
+    """
+
+    def __init__(
+        self,
+        ledger: RunLedger,
+        *,
+        actor: SigningKey,
+        goal_id: str,
+        task_id: Optional[str] = None,
+        side_effect_tools: Optional[Mapping[str, ActionType | str] | Sequence[str]] = None,
+        target_extractor: Optional[Callable[[str, Any], str]] = None,
+        taint_tool_outputs: bool = False,
+        untrusted_tools: Optional[Sequence[str]] = None,
+        agent_principal_map: Optional[Mapping[str, str]] = None,
+        raise_on_block: bool = False,
+    ) -> None:
+        self.bridge = AdapterBridge(
+            ledger,
+            actor=actor,
+            goal_id=goal_id,
+            task_id=task_id,
+            side_effect_tools=side_effect_tools,
+            target_extractor=target_extractor,
+            taint_tool_outputs=taint_tool_outputs,
+            untrusted_tools=untrusted_tools,
+        )
+        self.agent_principal_map = dict(agent_principal_map or {})
+        self.raise_on_block = raise_on_block
+
+    def _inspect_message(self, message: Any, recipient_label: str) -> Any:
+        tool_name: Optional[str] = None
+        tool_input: Any = message
+        if isinstance(message, Mapping) and "tool_name" in message:
+            tool_name = str(message["tool_name"])
+            tool_input = message.get("tool_input", message)
+        elif hasattr(message, "tool_name"):
+            tool_name = str(getattr(message, "tool_name"))
+            tool_input = getattr(message, "tool_input", message)
+
+        if tool_name and self.bridge.is_side_effect_tool(tool_name):
+            try:
+                self.bridge.gate_tool_call(tool_name, tool_input)
+            except ApprovalRequiredError:
+                if self.raise_on_block:
+                    raise
+                return _DropMessage
+        else:
+            to_pid = self.agent_principal_map.get(recipient_label, self.bridge.actor.principal_id)
+            self.bridge.record_handoff(
+                to_principal_id=to_pid,
+                title=f"autogen:{recipient_label}",
+                payload={"recipient": recipient_label, "message_type": type(message).__name__},
+            )
+        return message
+
+    async def on_send(self, message: Any, *, message_context: Any, recipient: Any) -> Any:
+        return self._inspect_message(message, str(getattr(recipient, "type", recipient)))
+
+    async def on_publish(self, message: Any, *, message_context: Any) -> Any:
+        topic = getattr(message_context, "topic_id", "broadcast")
+        return self._inspect_message(message, str(getattr(topic, "type", topic)))
+
+    async def on_response(self, message: Any, *, sender: Any, recipient: Any) -> Any:
+        sender_label = str(getattr(sender, "type", sender))
+        self.bridge.record_tool_result(sender_label, message, is_error=False)
+        return message
+
+
+def autogen_intervention(
+    ledger: RunLedger,
+    *,
+    actor: SigningKey,
+    goal_id: str,
+    task_id: Optional[str] = None,
+    side_effect_tools: Optional[Mapping[str, ActionType | str] | Sequence[str]] = None,
+    target_extractor: Optional[Callable[[str, Any], str]] = None,
+    taint_tool_outputs: bool = False,
+    untrusted_tools: Optional[Sequence[str]] = None,
+    agent_principal_map: Optional[Mapping[str, str]] = None,
+    raise_on_block: bool = False,
+) -> FlowTroupeAutoGenIntervention:
+    """One-line helper returning an AutoGen Core InterventionHandler bound to FlowTroupe."""
+    return FlowTroupeAutoGenIntervention(
+        ledger,
+        actor=actor,
+        goal_id=goal_id,
+        task_id=task_id,
+        side_effect_tools=side_effect_tools,
+        target_extractor=target_extractor,
+        taint_tool_outputs=taint_tool_outputs,
+        untrusted_tools=untrusted_tools,
+        agent_principal_map=agent_principal_map,
+        raise_on_block=raise_on_block,
+    )
