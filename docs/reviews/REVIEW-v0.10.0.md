@@ -11,7 +11,7 @@
 | Stage | Verdict |
 | --- | --- |
 | `7b69e42` as shipped | **FAIL** — one High finding (the CLA workflow used `pull_request_target`, which GitHub blocks by default on this public repository, so every CLA run ended in `startup_failure` and the check never started) and one Medium finding (mobile approval details still loaded after ledger hash-chain tamper) |
-| After the fixes in this review | **PASS** — every High and Medium finding is fixed and covered by tests; remaining items are Low residual risk |
+| After the fixes in this review | **PASS** — every High and Medium finding is fixed and covered by tests, including the missing `cla-signatures` branch discovered once the CLA workflow actually ran; remaining items are Low residual risk |
 
 PASS is issued only because the High/Medium findings below were fixed and re-verified. This review does **not** tag or release v0.10.0.
 
@@ -21,7 +21,7 @@ PASS is issued only because the High/Medium findings below were fixed and re-ver
 | --- | --- | --- |
 | `pull_request_target` safety: no checkout or execution of PR code, no extra secrets, least privilege, pinned SHA | **PASS** | The shipped workflow already pinned `contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08`, used only `GITHUB_TOKEN`, and did not check out pull-request code. It never ran: GitHub's December 2026 default policy blocked `pull_request_target` on this public repo. The workflow now triggers on `pull_request` and `issue_comment`, still with no checkout and the same pin |
 | Comment-trigger spoofing and allowlist bypass | **PASS** | The job starts only for `recheck` or the exact sign phrase. CLA Assistant records a signature only when the commenter's GitHub user id matches an unsigned committer. The allowlist is exact logins, with no wildcard |
-| Signature branch tampering | **PASS** | Signatures live on `cla-signatures`, which the action requires to stay unprotected. `cla-signatures` did not exist at review time because the workflow never completed. Residual: a collaborator with write access can edit that branch |
+| Signature branch tampering | **PASS** | Signatures live on `cla-signatures`, which the action requires to stay unprotected. After this review the workflow creates that branch when it is missing. Residual: a collaborator with write access can edit that branch |
 | Dependabot config sanity | **PASS** | Weekly `pip` and `github-actions` updates, `open-pull-requests-limit: 5`, label `dependencies`. No extra ecosystems or unbounded PR floods |
 | Mobile GET side effects | **PASS** | `GET /m/approve?...&decision=approve` returned 200, left the action `awaiting_approval`, and did not consume the open token. `GET /api/mobile/decide` returned 401 |
 | Open-token entropy, hashing, expiry, single-use, binding | **PASS** | Tokens are `secrets.token_urlsafe(32)` (43 characters), stored as SHA-256, default TTL 15 minutes, single-use via `used_at IS NULL`, and bound to `action_id`. A token presented for a different action returned 401. Reuse returned 401 |
@@ -71,6 +71,12 @@ Browser exercise of `/m/approve` showed Chinese field labels, while the status v
 
 **Fix:** Status values are localized in English and 中文. After a decision the subtitle states that the action is no longer awaiting a decision, and a single localized status banner is shown. Regression: `test_open_token_is_hashed_bound_single_use_and_expires`, `test_mobile_html_renderer_uses_textcontent_for_untrusted_payload`. Browser re-check: 中文 status `待审批` then `已批准`, EN toggle `Approved`, hash still fully visible.
 
+### F6 — CLA Assistant cannot create a missing `cla-signatures` branch (Medium) — FIXED
+
+Once F1 made the workflow run, the first `pull_request` CLA job on this review PR failed with `Branch cla-signatures not found`. CLA Assistant calls the contents API with `branch: cla-signatures` and does not create that ref. The shipped workflow never reached this error because it never started. Without the branch, the check cannot write `signatures/cla.json` or pass.
+
+**Fix:** Before CLA Assistant runs, the workflow creates `refs/heads/cla-signatures` from the default-branch tip when the ref is missing. The step uses `GITHUB_TOKEN`, does not check out pull-request code, and leaves the branch unprotected. Regression: `tests/test_v010_community.py::test_cla_workflow_is_pinned_and_does_not_run_pr_code`.
+
 ## Attack-surface checklist
 
 | Item | Result at `7b69e42` | After fixes |
@@ -81,7 +87,7 @@ Browser exercise of `/m/approve` showed Chinese field labels, while the status v
 | CLA permissions | contents, pull-requests, statuses, actions: write | Unchanged; needed to comment, set status, and write `cla-signatures` |
 | Comment spoofing | Job starts on the exact phrase; action matches commenter id to committer id | Unchanged |
 | Allowlist bypass | Exact names; `cursoragent` is GitHub user Cursor Agent | Unchanged |
-| Signature branch | Action requires an unprotected branch; branch absent because CLA never completed | Unchanged design; residual Low |
+| Signature branch | Action requires an unprotected branch; branch absent because CLA never completed | Workflow creates `cla-signatures` when missing; branch stays unprotected |
 | Dependabot | Weekly pip + github-actions, limit 5 | Unchanged |
 | GET decide / GET open | No approval; token not consumed | Unchanged |
 | Open token | urlsafe 32-byte, SHA-256, 15 min, single-use, bound to `action_id` | Unchanged |
@@ -181,4 +187,4 @@ Agent MCP tools confirmed in process (23): `ledger_assign_task`, `ledger_registe
 
 ## Conclusion
 
-v0.10.0 at `7b69e42` added CLA documents and community files, plus the mobile approval page. The High CLA-workflow finding and the Medium tamper-view finding are fixed on this branch with regression tests, along with cheap Low fixes for CSP framing, the `/v1/record` handler, and mobile status i18n. Independent verification of the patched tree passed. **Verdict: PASS.** Do not treat this document as a release; v0.10.0 is still untagged.
+v0.10.0 at `7b69e42` added CLA documents and community files, plus the mobile approval page. The High CLA-workflow finding and the Medium tamper-view finding are fixed on this branch with regression tests, along with cheap Low fixes for CSP framing, the `/v1/record` handler, and mobile status i18n. After the CLA workflow started, a Medium missing-`cla-signatures` finding was also fixed. Independent verification of the patched tree passed. **Verdict: PASS.** Do not treat this document as a release; v0.10.0 is still untagged.

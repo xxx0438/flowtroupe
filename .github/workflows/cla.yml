@@ -6,6 +6,9 @@
 # pull-request code. Fork pull_request tokens are read-only; signing still
 # works through issue_comment, which runs in the base repository.
 # Signatures are stored on the unprotected cla-signatures branch.
+# CLA Assistant can create signatures/cla.json only after that branch
+# exists, so the first same-repository run creates the branch from the
+# default-branch tip when it is missing.
 #
 # After the repository owner enables an Actions event policy that allows
 # pull_request_target for this file only, the trigger can be switched back
@@ -40,6 +43,23 @@ jobs:
         )
       )
     steps:
+      - name: Ensure unprotected cla-signatures branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if curl -fsS -o /dev/null -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPO}/git/ref/heads/cla-signatures"; then
+            exit 0
+          fi
+          sha=$(curl -fsS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPO}/git/ref/heads/${DEFAULT_BRANCH}" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')
+          curl -fsS -X POST -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPO}/git/refs" \
+            -d "{\"ref\":\"refs/heads/cla-signatures\",\"sha\":\"${sha}\"}"
       - name: CLA Assistant
         uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
         env:
