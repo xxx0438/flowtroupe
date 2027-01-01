@@ -13,7 +13,10 @@ from flowtroupe.adapters import (
     attach_crewai,
     autogen_intervention,
     openai_agents_hooks,
+    wrap_crewai_tools,
+    wrap_langchain_tools,
     wrap_langgraph,
+    wrap_openai_function_tools,
 )
 from flowtroupe.a2a import A2AClient, A2AHttpAdapter, build_a2a_http_server
 from flowtroupe.auth import Checkpoint, SignatureEnvelope, SigningKey

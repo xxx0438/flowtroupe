@@ -17,6 +17,14 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
 - Policy `mode: shadow` evaluates live agent actions, logs `policy.shadow_decision` with the would-be result, and does not block.
 - Admin MCP tools `admin_list_permission_templates`, `admin_apply_permission_template`, and `admin_policy_dry_run`. Admin MCP surface is now 14 tools; agent MCP surface stays at 23 tools.
 - Optional permission `max_amount_usd` so a grant can allow spend at or under a cap and escalate amounts above it. Missing amounts fail closed.
+- Framework tool adapters for existing agent apps: `wrap_langchain_tools` (LangGraph / LangChain), `wrap_crewai_tools` (CrewAI `BaseTool.run` / `arun`), and `wrap_openai_function_tools` (OpenAI Agents SDK `FunctionTool.on_invoke_tool`, plus `openai_tool_input_guardrail`). Each wrapper applies permission checks and approval gates before the tool runs, records the call and result on the signed ledger, reuses a pending or approved action when the same payload is retried, keeps a denied payload denied, and fails closed on gate errors.
+- Claude Code command hooks: `flowtroupe claude-hook` reads one PreToolUse / PostToolUse / PostToolUseFailure JSON event from stdin. PreToolUse returns `permissionDecision` `allow` or `deny`. Pending FlowTroupe approvals deny until a human approves. A ready-to-copy snippet lives in `examples/claude_code/settings.json` and uses `onFailure: "block"`.
+- Optional extras remain lazy: `flowtroupe[langgraph]`, `flowtroupe[crewai]`, `flowtroupe[openai-agents]` (`openai-agents>=0.7`), `flowtroupe[autogen]`, and `flowtroupe[adapters]`. Importing core FlowTroupe does not import those frameworks.
+- Fictional runnable examples: `examples/04_langgraph_tool_gate.py`, `examples/05_crewai_tool_gate.py`, `examples/06_openai_agents_tool_gate.py`, and `examples/07_claude_code_hooks.py`.
+
+### Changed
+- Adapter `gate_tool_call` now submits blocked drafts for approval so retries can match the original action after a human decision.
+- CI installs the framework extras on Python 3.12 and runs the adapter integration tests. Core CI on 3.11–3.13 still stubs missing frameworks.
 
 ## [0.10.0] - 2027-01-02
 

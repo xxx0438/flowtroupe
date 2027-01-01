@@ -5,18 +5,19 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from flowtroupe.adapters.base import AdapterBridge
+from flowtroupe.adapters.wrap import ainvoke_gated, is_wrapped, mark_wrapped, set_instance_attr
 from flowtroupe.auth import SigningKey
+from flowtroupe.errors import ApprovalRequiredError
 from flowtroupe.ledger import RunLedger
 from flowtroupe.models import ActionType, TaskStatus
 
-try:
-    from agents import RunHooks as _RunHooks
-except ImportError:  # pragma: no cover - optional extra
-    class _RunHooks:  # type: ignore[no-redef]
-        """Lightweight fallback base when openai-agents is not installed."""
+
+class _RunHooks:
+    """Duck-typed RunHooks base so importing this module never requires openai-agents."""
 
 
 class FlowTroupeOpenAIAgentsHooks(_RunHooks):  # type: ignore[type-arg]
@@ -120,3 +121,111 @@ def openai_agents_hooks(
         agent_principal_map=agent_principal_map,
         metrics_config=metrics_config,
     )
+
+
+def _parse_tool_arguments(raw: Any) -> Any:
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text.startswith("{") or text.startswith("["):
+            try:
+                return json.loads(text)
+            except json.JSONDecodeError:
+                return raw
+        return raw
+    return raw
+
+
+def wrap_openai_function_tool(tool: Any, bridge: AdapterBridge) -> Any:
+    """Wrap a FunctionTool ``on_invoke_tool`` so the SDK cannot skip the gate."""
+    if is_wrapped(tool):
+        return tool
+    original = getattr(tool, "on_invoke_tool", None)
+    if original is None:
+        raise TypeError("OpenAI Agents tool is missing on_invoke_tool")
+    name = str(getattr(tool, "name", None) or "tool")
+
+    async def gated_invoke(ctx: Any, args: Any) -> Any:
+        payload = _parse_tool_arguments(args)
+        if payload in (None, "", {}):
+            payload = getattr(ctx, "tool_arguments", payload)
+            payload = _parse_tool_arguments(payload)
+        return await ainvoke_gated(
+            bridge, name, payload, lambda: original(ctx, args)
+        )
+
+    set_instance_attr(tool, "on_invoke_tool", gated_invoke)
+    return mark_wrapped(tool)
+
+
+def wrap_openai_function_tools(
+    tools: Sequence[Any],
+    ledger: RunLedger,
+    *,
+    actor: SigningKey,
+    goal_id: str,
+    task_id: Optional[str] = None,
+    side_effect_tools: Optional[Mapping[str, ActionType | str] | Sequence[str]] = None,
+    target_extractor: Optional[Callable[[str, Any], str]] = None,
+    taint_tool_outputs: bool = False,
+    untrusted_tools: Optional[Sequence[str]] = None,
+    read_only_tools: Optional[Sequence[str]] = None,
+    metrics_config: Optional[Any] = None,
+    bridge: Optional[AdapterBridge] = None,
+) -> list[Any]:
+    """Wrap each OpenAI Agents function tool with FlowTroupe gates."""
+    shared = bridge or AdapterBridge(
+        ledger,
+        actor=actor,
+        goal_id=goal_id,
+        task_id=task_id,
+        side_effect_tools=side_effect_tools,
+        target_extractor=target_extractor,
+        taint_tool_outputs=taint_tool_outputs,
+        untrusted_tools=untrusted_tools,
+        read_only_tools=read_only_tools,
+        metrics_config=metrics_config,
+    )
+    return [wrap_openai_function_tool(tool, shared) for tool in tools]
+
+
+def openai_tool_input_guardrail(bridge: AdapterBridge) -> Any:
+    """Return a tool input guardrail that applies FlowTroupe permission checks.
+
+    When openai-agents is installed, the guardrail uses ``ToolGuardrailFunctionOutput``.
+    Otherwise it returns a callable that yields ``allow`` / ``reject`` mappings.
+    """
+
+    def _decide(data: Any) -> Any:
+        context = getattr(data, "context", data)
+        tool_name = str(
+            getattr(context, "tool_name", None)
+            or getattr(data, "tool_name", None)
+            or "tool"
+        )
+        raw_args = getattr(context, "tool_arguments", None)
+        payload = _parse_tool_arguments(raw_args if raw_args is not None else {})
+        try:
+            bridge.gate_tool_call(tool_name, payload)
+            allowed = True
+            reason = "allowed"
+        except ApprovalRequiredError as exc:
+            allowed = False
+            reason = str(exc)
+        except Exception as exc:
+            allowed = False
+            reason = f"FlowTroupe gate failed closed: {exc}"
+        try:
+            from agents import ToolGuardrailFunctionOutput
+        except ImportError:
+            if allowed:
+                return {"behavior": "allow", "reason": reason}
+            return {"behavior": "reject_content", "reason": reason}
+        if allowed:
+            return ToolGuardrailFunctionOutput.allow()
+        return ToolGuardrailFunctionOutput.reject_content(reason)
+
+    try:
+        from agents import tool_input_guardrail
+    except ImportError:
+        return _decide
+    return tool_input_guardrail(_decide)

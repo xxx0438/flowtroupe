@@ -62,6 +62,8 @@ pip install -e '.[dev,postgres]'
 Python 3.11, 3.12, and 3.13 are supported. PostgreSQL tests need
 `FLOWTROUPE_TEST_POSTGRES_DSN` (CI uses
 `postgresql://flowtroupe:flowtroupe@127.0.0.1:5432/flowtroupe`).
+Framework extras stay optional: `pip install -e '.[dev,langgraph,crewai,openai-agents,autogen]'`.
+Core tests stub those packages; CI installs the extras on Python 3.12 and runs the adapter integration tests.
 
 ## Tests
 

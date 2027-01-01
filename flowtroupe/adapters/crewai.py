@@ -11,6 +11,13 @@ import threading
 from typing import Any, Callable, Mapping, Optional, Sequence, TypeVar
 
 from flowtroupe.adapters.base import AdapterBridge
+from flowtroupe.adapters.wrap import (
+    ainvoke_gated,
+    invoke_gated,
+    is_wrapped,
+    mark_wrapped,
+    set_instance_attr,
+)
 from flowtroupe.auth import SigningKey
 from flowtroupe.errors import ApprovalRequiredError
 from flowtroupe.ledger import RunLedger
@@ -261,3 +268,67 @@ def attach_crewai(
         fail_closed_without_context=fail_closed_without_context,
         metrics_config=metrics_config,
     )
+
+
+def wrap_crewai_tool(tool: Any, bridge: AdapterBridge) -> Any:
+    """Wrap a CrewAI tool's ``run`` / ``arun`` so standalone calls still hit the gate.
+
+    CrewAI ``BaseTool.run`` does not dispatch ``PRE_TOOL_CALL`` hooks, so wrapping
+    the tool is required when the tool is invoked outside a crew kickoff.
+    """
+    if is_wrapped(tool):
+        return tool
+    name = str(getattr(tool, "name", None) or getattr(tool, "__name__", None) or "tool")
+    original_run = getattr(tool, "run", None)
+    original_arun = getattr(tool, "arun", None)
+    if original_run is None and callable(tool):
+        from flowtroupe.adapters.wrap import wrap_sync_callable
+
+        return wrap_sync_callable(tool, bridge, tool_name=name)
+
+    if original_run is not None:
+        def gated_run(*args: Any, **kwargs: Any) -> Any:
+            payload: Any = kwargs if kwargs else (args[0] if len(args) == 1 else list(args))
+            return invoke_gated(bridge, name, payload, lambda: original_run(*args, **kwargs))
+
+        set_instance_attr(tool, "run", gated_run)
+    if original_arun is not None:
+        async def gated_arun(*args: Any, **kwargs: Any) -> Any:
+            payload: Any = kwargs if kwargs else (args[0] if len(args) == 1 else list(args))
+            return await ainvoke_gated(
+                bridge, name, payload, lambda: original_arun(*args, **kwargs)
+            )
+
+        set_instance_attr(tool, "arun", gated_arun)
+    return mark_wrapped(tool)
+
+
+def wrap_crewai_tools(
+    tools: Sequence[Any],
+    ledger: RunLedger,
+    *,
+    actor: SigningKey,
+    goal_id: str,
+    task_id: Optional[str] = None,
+    side_effect_tools: Optional[Mapping[str, ActionType | str] | Sequence[str]] = None,
+    target_extractor: Optional[Callable[[str, Any], str]] = None,
+    taint_tool_outputs: bool = False,
+    untrusted_tools: Optional[Sequence[str]] = None,
+    read_only_tools: Optional[Sequence[str]] = None,
+    metrics_config: Optional[Any] = None,
+    bridge: Optional[AdapterBridge] = None,
+) -> list[Any]:
+    """Wrap each CrewAI tool with FlowTroupe permission and approval checks."""
+    shared = bridge or AdapterBridge(
+        ledger,
+        actor=actor,
+        goal_id=goal_id,
+        task_id=task_id,
+        side_effect_tools=side_effect_tools,
+        target_extractor=target_extractor,
+        taint_tool_outputs=taint_tool_outputs,
+        untrusted_tools=untrusted_tools,
+        read_only_tools=read_only_tools,
+        metrics_config=metrics_config,
+    )
+    return [wrap_crewai_tool(tool, shared) for tool in tools]

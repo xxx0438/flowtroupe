@@ -49,7 +49,7 @@ def test_contributing_documents_setup_tests_pr_order_and_cla() -> None:
 
 def test_security_and_code_of_conduct() -> None:
     security = _read("SECURITY.md")
-    assert "0.10.x" in security
+    assert "0.11.x" in security
     assert "Private Vulnerability Reporting" in security
     assert "liuyizhi774@gmail.com" in security
     assert "3 business days" in security
