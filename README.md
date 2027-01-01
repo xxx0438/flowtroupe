@@ -183,6 +183,8 @@ LangSmith and AgentOps are tracing / observability products: they record traces,
 | Multi-user RBAC & per-human signing | Dashboard access control | **Yes** (RBAC + per-human encrypted Ed25519 keys) |
 | Best used together? | Yes — export FlowTroupe events to OTLP/SIEM alongside your existing tracer | — |
 
+Competitor descriptions above are limited to their publicly stated tracing and observability role. FlowTroupe does not claim customer logos, benchmarks, or unpublished feature comparisons.
+
 ---
 
 ### Metrics, export, and MCP client config
@@ -281,6 +283,44 @@ flowtroupe --db ./ledger.db ui
 ```
 
 旧版单密钥模式（`--as/--key-file`）仍保留为废弃兼容路径；推荐尽快迁移至多人账号模式。URL `?token=` 登录已在 v0.6.0 移除，自动化场景请使用 `flowtroupe users token create` 生成按角色受限的 API Token 并通过 `Authorization: Bearer` 请求头传递。
+
+### 与仅做追踪的工具如何区分
+
+LangSmith 与 AgentOps 是追踪 / 可观测性产品：它们记录追踪、延迟和 token 用量，便于事后查看一次运行。FlowTroupe 的职责是为多智能体团队提供权限、人工审批和签名审计账本。两者可以一起使用。
+
+| 能力 | LangSmith / AgentOps（追踪与可观测性） | FlowTroupe |
+| --- | --- | --- |
+| 主要职责 | 事后遥测、延迟与 token 排查 | 执行前权限闸门 + 签名问责账本 |
+| 执行前拦截越权动作 | 追踪记录已经发生的事 | **是**（`BLOCK` 模式下失败即拦截） |
+| 密码学证明谁批准/执行 | 不是密码学审批账本 | **是**（Ed25519 签名 + SHA-256 哈希链 + 校验点） |
+| 不可信输入污染传播 | 需手工标记 | **是**（自动升级为人工审批 + 记忆回滚） |
+| 多人 RBAC 与每人签名 | 仪表盘访问控制 | **是**（RBAC + 每人加密 Ed25519 密钥） |
+| 是否适合一起用？ | 可以——把 FlowTroupe 事件导出到 OTLP/SIEM，与现有追踪工具并列 | — |
+
+以上对竞品的描述仅限于其公开的追踪与可观测性定位，不包含客户案例、基准测试或未公开的功能对比。
+
+### 指标、导出与 MCP 客户端配置
+
+```bash
+flowtroupe --db ./ledger.db metrics --goal GOAL_ID
+flowtroupe --db ./ledger.db export GOAL_ID --format html -o run.html
+# PDF 需要可选依赖：
+pip install 'flowtroupe[pdf]'
+flowtroupe --db ./ledger.db export GOAL_ID --format pdf -o run.pdf
+
+# 默认 dry-run，只打印合并后的 Claude Desktop / Cursor / VS Code / Windsurf 配置
+flowtroupe --db ./ledger.db mcp-config --client cursor \
+  --agent-principal-id agent_lead --agent-key-file ./agent_lead.pem \
+  --admin-principal-id human_ops --admin-key-file ./human_ops.pem
+# 仅在加上 --install 时写入；写入前会先备份已有文件
+```
+
+可选的按模型计价表（`FLOWTROUPE_METRICS_CONFIG`）在模型、输入/输出 token 和价格都齐全时才估算美元成本；任一缺失则成本保持未知。
+
+### MCP 服务（23 个智能体工具 + 11 个管理员工具）
+
+- **智能体 MCP 服务（`flowtroupe-mcp`，23 个工具）**：任务交接、动作草稿、权限检查、执行回执、不可信输入记录、共享记忆读写、Jev 决策导入、时间线与校验读取。
+- **管理员 MCP 服务（`flowtroupe-admin-mcp`，11 个工具）**：主体注册/类型变更、权限授予/撤销、人工审批、校验点、清除污染（`admin_clear_principal_taint`）、记忆回滚（`admin_rollback_memory`）、账本校验（`admin_verify_ledger`）——与网页控制台共用同一套 `HumanOps` 服务层。
 
 ### 许可证
 

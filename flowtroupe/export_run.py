@@ -281,6 +281,23 @@ def render_run_pdf(report: Dict[str, Any]) -> bytes:
             f"{_unknown(lang) if cost is None else ('$' + format(float(cost), '.4f'))}"
         )
     _line("")
+    _line("流程图" if zh else "Flowchart", size=13, gap=18)
+    flow = report.get("flow") or {}
+    lanes = {str(ln.get("id")): ln for ln in (flow.get("lanes") or [])}
+    steps = flow.get("steps") or []
+    if not steps:
+        _line("没有流程图步骤" if zh else "No flowchart steps")
+    for step in steps:
+        lane = lanes.get(str(step.get("lane") or ""))
+        lane_name = ""
+        if lane:
+            lane_name = str(lane.get("name") or lane.get("label") or lane.get("id") or "")
+        metrics_label = ((step.get("metrics") or {}).get("label")) or ""
+        text = str(step.get("text") or step.get("id") or "")
+        prefix = (lane_name + " · ") if lane_name else ""
+        suffix = (" · " + metrics_label) if metrics_label else ""
+        _line(prefix + text + suffix)
+    _line("")
     _line("审批" if zh else "Approvals", size=13, gap=18)
     approvals = report.get("approvals") or []
     if not approvals:

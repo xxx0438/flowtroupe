@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import urllib.error
@@ -15,22 +16,27 @@ from types import SimpleNamespace
 import pytest
 from click.testing import CliRunner
 
-from flowtroupe.adapters import wrap_langgraph
+from flowtroupe.adapters import FlowTroupeCrewAIAdapter, autogen_intervention, openai_agents_hooks, wrap_langgraph
 from flowtroupe.cli import main as cli_main
 from flowtroupe.demo import seed_demo_console
 from flowtroupe.errors import AuthorizationError
 from flowtroupe.export_run import PDF_EXTRA_HINT, PdfExportUnavailable, export_run, render_run_html, collect_run_report
 from flowtroupe.flowchart import build_flow_model, render_json, render_mermaid, render_svg
 from flowtroupe.ledger import RunLedger
-from flowtroupe.mcp_config import render_mcp_config
+from flowtroupe.mcp_config import default_config_path, render_mcp_config
 from flowtroupe.metrics import (
     MetricsConfig,
     ModelPrice,
+    _as_float,
+    _as_int,
     build_run_metrics,
+    duration_ms_between,
     estimate_cost_usd,
     extract_token_usage,
+    format_duration,
     format_metrics_line,
     load_metrics_config,
+    parse_iso,
 )
 from flowtroupe.ui import build_ui_server
 from flowtroupe.ui_story import build_story_payload
@@ -407,3 +413,472 @@ def test_demo_site_files_are_labeled_example_data_and_bilingual() -> None:
 def test_format_metrics_line_unknown() -> None:
     assert "unknown" in format_metrics_line({}, "en")
     assert "未知" in format_metrics_line({}, "zh")
+
+
+def test_metrics_helpers_never_invent_and_cover_config_edges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _as_int(True) is None
+    assert _as_int(-1) is None
+    assert _as_int(3.0) == 3
+    assert _as_int("12") == 12
+    assert _as_int("nope") is None
+    assert _as_float(True) is None
+    assert _as_float("1.5") == 1.5
+    assert _as_float("bad") is None
+    assert _as_float(-0.1) is None
+    assert parse_iso(None) is None
+    assert parse_iso("") is None
+    assert parse_iso("not-a-date") is None
+    naive = parse_iso("2027-01-01T00:00:00")
+    assert naive is not None and naive.tzinfo is not None
+    assert duration_ms_between("2027-01-01T00:00:01Z", "2027-01-01T00:00:00Z") is None
+    assert "ms" in format_duration(12, "en")
+    assert "s" in format_duration(1500, "en")
+    assert "s" in format_duration(12000, "en")
+    assert "min" in format_duration(125000, "en")
+    assert "分" in format_duration(125000, "zh")
+    usage = extract_token_usage(
+        SimpleNamespace(
+            usage_metadata={"input_tokens": 4, "output_tokens": 2},
+            response_metadata={"model_name": "AttrModel"},
+            generations=[[SimpleNamespace(usage={"prompt_tokens": 9})]],
+        )
+    )
+    assert usage["input_tokens"] == 4
+    assert usage["output_tokens"] == 2
+    assert usage["model"] == "AttrModel"
+    nested = extract_token_usage({"llm_output": {"token_usage": {"prompt_tokens": 5, "completion_tokens": 1}}})
+    assert nested["input_tokens"] == 5
+    generated = extract_token_usage({"generations": [[{"usage_metadata": {"input_tokens": 7, "output_tokens": 1}}]]})
+    assert generated["input_tokens"] == 7
+
+    missing = tmp_path / "missing.yaml"
+    with pytest.raises(FileNotFoundError):
+        load_metrics_config(str(missing))
+    bad = tmp_path / "bad.json"
+    bad.write_text("[1, 2]", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_metrics_config(str(bad))
+    bare = tmp_path / "bare.json"
+    bare.write_text(json.dumps({"Demo-Model": {"input_usd_per_million": 1, "output_usd_per_million": 2}}), encoding="utf-8")
+    cfg = load_metrics_config(str(bare))
+    assert cfg.price_for("demo-model") is not None
+    monkeypatch.setenv("FLOWTROUPE_METRICS_CONFIG", str(bare))
+    assert load_metrics_config().price_for("DEMO-MODEL") is not None
+    empty = tmp_path / "empty.yaml"
+    empty.write_text("", encoding="utf-8")
+    assert load_metrics_config(str(empty)).models == {}
+
+
+def test_cost_rows_and_negative_metrics_and_tamper_detection() -> None:
+    ledger, task_id, keys = seeded_ledger()
+    try:
+        ledger.record_cost(
+            task_id=task_id,
+            cost_usd=0.02,
+            actor=keys["agent_mail"],
+            input_tokens=10,
+            output_tokens=4,
+            metadata={"model": "demo-model", "step_name": "legacy-cost"},
+        )
+        packed = build_run_metrics(ledger, goal_id=ledger.get_task(task_id).goal_id)
+        assert packed["run"]["input_tokens"] == 10
+        assert packed["run"]["cost_usd"] == 0.02
+        with pytest.raises(ValueError):
+            ledger.record_step_metrics(task_id=task_id, actor=keys["agent_mail"], duration_ms=-1)
+        with pytest.raises(ValueError):
+            ledger.record_step_metrics(task_id=task_id, actor=keys["agent_mail"], input_tokens=-2)
+        with pytest.raises(ValueError):
+            ledger.record_step_metrics(task_id=task_id, actor=keys["agent_mail"], output_tokens=-3)
+        with pytest.raises(ValueError):
+            ledger.record_step_metrics(task_id=task_id, actor=keys["agent_mail"], cost_usd=-0.1)
+        row = ledger.record_step_metrics(
+            task_id=task_id,
+            actor=keys["human_alex"],
+            principal_id="agent_lead",
+            step_name="human-attributed",
+            duration_ms=9,
+        )
+        assert row.principal_id == "agent_lead"
+        ledger.storage.conn.execute("UPDATE step_metrics SET duration_ms = 999 WHERE metrics_id = ?", (row.metrics_id,))
+        ledger.storage.conn.commit()
+        ok, _, err = ledger.verify_chain()
+        assert ok is False
+        assert err is not None and "step_metrics" in err
+    finally:
+        ledger.close()
+
+
+def test_adapters_capture_framework_usage_when_exposed() -> None:
+    ledger, task_id, keys = seeded_ledger()
+    try:
+        goal_id = ledger.get_task(task_id).goal_id
+        adapter = FlowTroupeCrewAIAdapter(
+            ledger,
+            actor=keys["agent_mail"],
+            goal_id=goal_id,
+            task_id=task_id,
+            read_only_tools=["lookup"],
+        )
+        ctx = SimpleNamespace(
+            tool_name="lookup",
+            tool_input={},
+            tool_result="ok",
+            usage_metrics={"prompt_tokens": 6, "completion_tokens": 2},
+            model="crew-model",
+        )
+        assert adapter.before_tool_call(ctx) is None
+        assert adapter.after_tool_call(ctx) is None
+        crew_rows = [r for r in ledger.list_step_metrics(task_id=task_id) if r.source == "crewai"]
+        assert crew_rows and crew_rows[-1].input_tokens == 6
+
+        hooks = openai_agents_hooks(ledger, actor=keys["agent_mail"], goal_id=goal_id, task_id=task_id)
+
+        async def _openai() -> None:
+            agent = SimpleNamespace(name="MailAgent")
+            ctx = SimpleNamespace(usage={"input_tokens": 8, "output_tokens": 3}, context={})
+            await hooks.on_agent_start(ctx, agent)
+            await hooks.on_agent_end(ctx, agent, "done")
+
+        asyncio.run(_openai())
+        openai_rows = [r for r in ledger.list_step_metrics(task_id=task_id) if r.source == "openai-agents"]
+        assert openai_rows and openai_rows[-1].output_tokens == 3
+
+        handler = autogen_intervention(ledger, actor=keys["agent_mail"], goal_id=goal_id, task_id=task_id)
+
+        async def _autogen() -> None:
+            msg = SimpleNamespace(models_usage={"prompt_tokens": 14, "completion_tokens": 5}, content="hi")
+            sender = SimpleNamespace(type="writer")
+            assert await handler.on_response(msg, sender=sender, recipient=sender) is msg
+
+        asyncio.run(_autogen())
+        auto_rows = [r for r in ledger.list_step_metrics(task_id=task_id) if r.source == "autogen"]
+        assert auto_rows and auto_rows[-1].input_tokens == 14
+        bare = SimpleNamespace(content="no usage")
+        asyncio.run(handler.on_response(bare, sender=SimpleNamespace(type="writer"), recipient=SimpleNamespace(type="writer")))
+        later = [r for r in ledger.list_step_metrics(task_id=task_id) if r.source == "autogen"]
+        assert len(later) == len(auto_rows)
+        assert later[-1].input_tokens == 14
+        assert ledger.verify_chain()[0] is True
+    finally:
+        ledger.close()
+
+
+def test_mcp_config_client_paths_and_cli_install(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    cwd = tmp_path / "cwd"
+    home.mkdir()
+    cwd.mkdir()
+    assert default_config_path("generic", home=home, cwd=cwd) is None
+    assert default_config_path("claude-desktop", home=home, cwd=cwd) is not None
+    assert default_config_path("windsurf", home=home, cwd=cwd).name == "mcp_config.json"
+    with pytest.raises(ValueError):
+        default_config_path("nope", home=home, cwd=cwd)
+    with pytest.raises(ValueError):
+        render_mcp_config(
+            client="generic",
+            agent_principal_id="a",
+            agent_key_file="a.pem",
+            admin_principal_id="h",
+            admin_key_file="h.pem",
+            db="db",
+            install=True,
+            home=home,
+            cwd=cwd,
+        )
+    bad = tmp_path / "bad.json"
+    bad.write_text("[1]", encoding="utf-8")
+    with pytest.raises(ValueError):
+        render_mcp_config(
+            client="cursor",
+            agent_principal_id="a",
+            agent_key_file="a.pem",
+            admin_principal_id="h",
+            admin_key_file="h.pem",
+            db="db",
+            config_path=str(bad),
+            home=home,
+            cwd=cwd,
+        )
+    empty = tmp_path / "empty.json"
+    empty.write_text("  ", encoding="utf-8")
+    text, written, backup = render_mcp_config(
+        client="windsurf",
+        agent_principal_id="a",
+        agent_key_file="a.pem",
+        admin_principal_id="h",
+        admin_key_file="h.pem",
+        db="db",
+        install=True,
+        config_path=str(empty),
+        home=home,
+        cwd=cwd,
+    )
+    assert written == empty
+    assert backup is not None
+    assert "flowtroupe-admin" in json.loads(text)["mcpServers"]
+
+    runner = CliRunner()
+    dest = tmp_path / "cursor-mcp.json"
+    installed = runner.invoke(
+        cli_main,
+        [
+            "--db",
+            str(tmp_path / "ledger.db"),
+            "mcp-config",
+            "--client",
+            "cursor",
+            "--install",
+            "--config-path",
+            str(dest),
+        ],
+    )
+    assert installed.exit_code == 0, installed.output
+    assert dest.is_file()
+    fail = runner.invoke(cli_main, ["mcp-config", "--client", "generic", "--install"])
+    assert fail.exit_code != 0
+
+
+def test_export_pdf_file_html_svg_and_console_pdf(tmp_path: Path) -> None:
+    db = tmp_path / "export2.db"
+    ledger, task_id, keys = seeded_ledger(db=str(db))
+    goal_id = ledger.get_task(task_id).goal_id
+    html = export_run(ledger, goal_id=goal_id, fmt="html", lang="en").decode("utf-8")
+    assert "<svg" in html
+    assert "Flowchart" in html
+    with pytest.raises(ValueError):
+        export_run(ledger, fmt="xml")
+    try:
+        import reportlab  # noqa: F401
+    except ImportError:
+        pdf_ok = False
+    else:
+        pdf_ok = True
+        pdf = export_run(ledger, goal_id=goal_id, fmt="pdf", lang="zh")
+        assert pdf.startswith(b"%PDF")
+    ledger.close()
+
+    runner = CliRunner()
+    zh = runner.invoke(cli_main, ["--db", str(db), "metrics", "--goal", goal_id, "--lang", "zh"])
+    assert zh.exit_code == 0
+    assert "未知" in zh.output or "耗时" in zh.output
+    html_out = tmp_path / "stdout-check.html"
+    html_cli = runner.invoke(cli_main, ["--db", str(db), "export", goal_id, "--format", "html", "-o", str(html_out)])
+    assert html_cli.exit_code == 0
+    if pdf_ok:
+        pdf_out = tmp_path / "run.pdf"
+        pdf_cli = runner.invoke(
+            cli_main, ["--db", str(db), "export", goal_id, "--format", "pdf", "--lang", "zh", "-o", str(pdf_out)]
+        )
+        assert pdf_cli.exit_code == 0, pdf_cli.output
+        assert pdf_out.read_bytes().startswith(b"%PDF")
+
+    info = seed_demo_console(str(tmp_path / "console2.db"), include_large_run=False)
+    ledger = RunLedger(str(tmp_path / "console2.db"))
+    from flowtroupe.ui import build_ui_server
+
+    srv = build_ui_server(ledger, host="127.0.0.1", port=0, multi_user=True)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        login = urllib.request.Request(
+            base + "/api/session",
+            data=json.dumps({"username": "demo-viewer", "password": "DemoViewer!2027"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(login, timeout=10) as resp:
+            cookie = resp.headers.get("Set-Cookie", "").split(";", 1)[0]
+        bad = urllib.request.Request(
+            base + "/api/run-export?format=xml",
+            headers={"Cookie": cookie},
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(bad, timeout=10)
+        assert exc.value.code == 400
+        pdf_req = urllib.request.Request(
+            base + "/api/run-export?goal_id=" + info["goal_id"] + "&format=pdf",
+            headers={"Cookie": cookie},
+        )
+        if pdf_ok:
+            with urllib.request.urlopen(pdf_req, timeout=20) as resp:
+                assert resp.read().startswith(b"%PDF")
+        else:
+            with pytest.raises(urllib.error.HTTPError) as pdf_exc:
+                urllib.request.urlopen(pdf_req, timeout=10)
+            assert pdf_exc.value.code == 501
+        flow_req = urllib.request.Request(
+            base + "/api/flow?goal_id=" + info["goal_id"] + "&format=json",
+            headers={"Cookie": cookie},
+        )
+        with urllib.request.urlopen(flow_req, timeout=10) as resp:
+            model = json.loads(resp.read().decode("utf-8"))
+        assert model["metrics"]["agents"]
+        assert any((lane.get("metrics") or {}).get("label") for lane in model.get("lanes") or [])
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        ledger.close()
+
+
+def test_large_demo_seed_and_failed_export_banner(tmp_path: Path) -> None:
+    db = tmp_path / "large.db"
+    info = seed_demo_console(str(db), include_large_run=True)
+    ledger = RunLedger(str(db))
+    try:
+        assert info["large_goal_id"]
+        packed = build_run_metrics(ledger, goal_id=info["goal_id"], lang="en")
+        billing = next(a for a in packed["agents"] if a["principal_id"] == "agent_billing")
+        assert billing["input_tokens"] is None
+        assert billing["cost_usd"] is None
+        assert ledger.verify_chain()[0] is True
+    finally:
+        ledger.close()
+
+    html = render_run_html(
+        {
+            "lang": "en",
+            "title": "Tampered",
+            "verification": {"ok": False, "events": 1, "error": "broken"},
+            "story": {"summary": []},
+            "metrics": {"run": {}, "agents": []},
+            "svg": "<svg><script>alert(1)</script></svg>",
+            "approvals": [],
+            "timeline": [],
+        }
+    )
+    assert "Ledger verification failed" in html
+    assert "<script>" not in html
+    zh_html = render_run_html(
+        {
+            "lang": "zh",
+            "title": None,
+            "verification": {"ok": False, "events": 0, "error": "坏了"},
+            "story": {"summary": ["摘要"]},
+            "metrics": {"run": {}, "agents": []},
+            "svg": "",
+            "approvals": [],
+            "timeline": [
+                {
+                    "seq": 1,
+                    "event_id": "e1",
+                    "occurred_at": "t",
+                    "event_type": "x",
+                    "signature_valid": False,
+                }
+            ],
+        }
+    )
+    assert "账本校验失败" in zh_html
+    assert extract_token_usage(None) == {}
+    assert extract_token_usage({"generations": [{"prompt_tokens": 3}]})["input_tokens"] == 3
+
+    ledger, task_id, keys = seeded_ledger()
+    try:
+        from flowtroupe.adapters.base import AdapterBridge
+
+        bridge = AdapterBridge(
+            ledger,
+            actor=keys["agent_mail"],
+            goal_id=ledger.get_task(task_id).goal_id,
+            task_id=task_id,
+        )
+        bridge.record_usage({"cost_usd": "not-a-number"}, step_name="bad-cost", duration_ms=4)
+        bridge.record_usage({"cost_usd": 0.01, "model": "demo-model"}, step_name="explicit-cost")
+        rows = ledger.list_step_metrics(task_id=task_id)
+        assert rows[-1].cost_usd == 0.01
+        assert ledger.verify_chain()[0] is True
+    finally:
+        ledger.close()
+
+
+def test_metrics_partial_tokens_linked_costs_and_pdf_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from flowtroupe.metrics import _add_optional_float, _add_optional_int, _empty_bucket, _finalize_bucket, _observe_sample
+
+    bucket = _empty_bucket()
+    _add_optional_int(bucket, "duration_ms", None)
+    _add_optional_float(bucket, "cost_usd", None)
+    assert bucket["partial"] is True
+    observed = _empty_bucket()
+    _observe_sample(observed, {"duration_ms": None, "input_tokens": 4, "output_tokens": None, "cost_usd": None})
+    packed = _finalize_bucket(observed, any_samples=True)
+    assert packed["duration_ms"] is None
+    assert packed["partial"] is True
+
+    ledger, task_id, keys = seeded_ledger()
+    try:
+        cost = ledger.record_cost(task_id=task_id, cost_usd=0.03, actor=keys["agent_mail"], input_tokens=2, output_tokens=1)
+        ledger.record_step_metrics(
+            task_id=task_id,
+            actor=keys["agent_mail"],
+            step_name="linked",
+            duration_ms=11,
+            metadata={"cost_id": cost.cost_id},
+        )
+        metrics = build_run_metrics(ledger, goal_id=ledger.get_task(task_id).goal_id)
+        assert metrics["run"]["duration_ms"] == 11
+        from flowtroupe.export_run import render_run_pdf
+
+        raw = render_run_pdf(
+            {
+                "lang": "en",
+                "title": "Broken",
+                "verification": {"ok": False, "error": "nope", "events": 0},
+                "story": {"summary": []},
+                "metrics": {"run": {}, "agents": []},
+                "flow": {"lanes": [], "steps": []},
+                "approvals": [],
+                "timeline": [],
+            }
+        )
+        assert raw.startswith(b"%PDF")
+    finally:
+        ledger.close()
+
+    with pytest.raises(ValueError):
+        render_mcp_config(
+            client="nope",
+            agent_principal_id="a",
+            agent_key_file="a.pem",
+            admin_principal_id="h",
+            admin_key_file="h.pem",
+            db="db",
+        )
+
+    import builtins
+    import sys
+
+    real_import = builtins.__import__
+
+    def _blocked(name, *args, **kwargs):
+        if name == "reportlab" or name.startswith("reportlab."):
+            raise ImportError("blocked")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _blocked)
+    for mod in list(sys.modules):
+        if mod == "reportlab" or mod.startswith("reportlab."):
+            monkeypatch.delitem(sys.modules, mod, raising=False)
+    from flowtroupe.export_run import render_run_pdf as render_pdf_again
+
+    with pytest.raises(PdfExportUnavailable):
+        render_pdf_again({"lang": "en"})
+
+    db = tmp_path / "stdout.db"
+    ledger, task_id, keys = seeded_ledger(db=str(db))
+    goal_id = ledger.get_task(task_id).goal_id
+    ledger.close()
+    runner = CliRunner()
+    html_cli = runner.invoke(cli_main, ["--db", str(db), "export", goal_id, "--format", "html"])
+    assert html_cli.exit_code == 0, html_cli.output
+    assert "FlowTroupe" in html_cli.output or html_cli.stdout_bytes.startswith(b"<!DOCTYPE html>")
+
+
+def test_demo_console_js_parses_svg_without_innerhtml() -> None:
+    js = (ROOT / "site" / "console.js").read_text(encoding="utf-8")
+    assert "DOMParser" in js
+    assert "innerHTML" not in js
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "https://xxx0438.github.io/flowtroupe/" in readme
+    assert "与仅做追踪的工具如何区分" in readme
+    assert "23" in readme and "11" in readme

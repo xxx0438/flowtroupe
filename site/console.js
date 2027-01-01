@@ -67,7 +67,10 @@
     panel.appendChild(wrap);
     main.appendChild(panel);
     fetch(lang === "zh" ? "data/flow-zh.svg" : "data/flow-en.svg").then(function (r) { return r.text(); }).then(function (svg) {
-      wrap.innerHTML = svg;
+      var doc = new DOMParser().parseFromString(svg, "image/svg+xml");
+      if (doc.documentElement && doc.documentElement.nodeName.toLowerCase() === "svg") {
+        wrap.appendChild(document.importNode(doc.documentElement, true));
+      }
     });
   }
   function renderApprovals() {
