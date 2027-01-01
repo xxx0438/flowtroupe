@@ -91,7 +91,7 @@ HTML export escaped text but had no Content-Security-Policy. The SVG guard only 
 
 At `d809139`, `pytest -W error --cov=flowtroupe` reported **320 passed, 1 failed**. The failure was `PytestUnraisableExceptionWarning` from unclosed `urllib.error.HTTPError` sockets in `tests/test_v070_metrics_export_mcp_demo.py`. CI did not use `-W error`, so `main` stayed green.
 
-**Fix:** Those tests close the `HTTPError` objects. CI now runs `pytest -W error`. After the fixes, the suite is clean under `-W error`.
+**Fix:** Those tests close the `HTTPError` objects. CI now runs `pytest -W error`. Pytest 9 renamed `faulthandler_timeout_exit_code` to `faulthandler_exit_on_timeout`; CI uses the current option so `-W error` does not fail on an unknown config warning. After the fixes, the suite is clean under `-W error`.
 
 ## Attack-surface checklist
 

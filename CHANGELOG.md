@@ -20,7 +20,7 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 - Metrics and cost writes halt when the ledger hash chain fails verification. Agents, CI, and system principals can attribute `metrics.recorded` and cost rows only to themselves; a human may still attribute a sample to another registered principal.
 - Run export and console story/approval targets use default-deny host-only redaction, so URL userinfo, path, and query secrets are not written into HTML/PDF reports. Exported HTML includes a restrictive Content-Security-Policy, and flowchart SVG with active content is omitted.
 - `flowtroupe mcp-config --install` refuses symlink destinations, writes atomically, and keeps unique backups. Dry-run output redacts secret-looking values already present in a client config. Config files store key-file paths, never PEM private keys.
-- The optional PDF extra requires `reportlab>=5.1.3`. The GitHub Pages workflow pins actions to commit SHAs and keeps `contents: read`. The static demo site sends a Content-Security-Policy meta tag and loads no third-party trackers.
+- The optional PDF extra requires `reportlab>=5.1.3`. The GitHub Pages workflow pins actions to commit SHAs and keeps `contents: read`. The static demo site sends a Content-Security-Policy meta tag and loads no third-party trackers. CI runs `pytest -W error` and uses the pytest 9 faulthandler option name.
 
 ## [0.6.0] - 2027-01-01
 
