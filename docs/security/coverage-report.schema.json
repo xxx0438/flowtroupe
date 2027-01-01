@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/xxx0438/flowtroupe/docs/security/coverage-report.schema.json",
+  "title": "FlowTroupe enforcement coverage report",
+  "description": "Versioned machine-readable coverage report. universal_enforcement is always false. Empty inventory classifies as unknown.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "format",
+    "schema_version",
+    "generated_at",
+    "overall_class",
+    "universal_enforcement",
+    "visibility_limits",
+    "inventory",
+    "findings",
+    "counts"
+  ],
+  "properties": {
+    "format": { "const": "flowtroupe-coverage-v1" },
+    "schema_version": { "const": 1 },
+    "generated_at": { "type": "string", "minLength": 1 },
+    "overall_class": {
+      "enum": ["fully_governed", "partially_governed", "ungoverned", "unknown"]
+    },
+    "universal_enforcement": { "const": false },
+    "visibility_limits": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "inventory": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/item" }
+    },
+    "findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    },
+    "counts": {
+      "type": "object",
+      "required": ["fully_governed", "partially_governed", "ungoverned", "unknown"],
+      "properties": {
+        "fully_governed": { "type": "integer", "minimum": 0 },
+        "partially_governed": { "type": "integer", "minimum": 0 },
+        "ungoverned": { "type": "integer", "minimum": 0 },
+        "unknown": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "inventory_empty": { "type": "boolean" },
+    "notes": { "type": "array", "items": { "type": "string" } }
+  },
+  "$defs": {
+    "item": {
+      "type": "object",
+      "required": [
+        "item_id",
+        "kind",
+        "name",
+        "coverage_class",
+        "wrap_declared",
+        "execute_path_declared",
+        "egress_enforced",
+        "known_ungoverned"
+      ],
+      "properties": {
+        "item_id": { "type": "string" },
+        "kind": {
+          "enum": ["runtime", "adapter", "tool", "connector", "external_path"]
+        },
+        "name": { "type": "string" },
+        "coverage_class": {
+          "enum": ["fully_governed", "partially_governed", "ungoverned", "unknown"]
+        },
+        "wrap_declared": { "type": "boolean" },
+        "execute_path_declared": { "type": "boolean" },
+        "egress_enforced": { "type": "boolean" },
+        "known_ungoverned": { "type": "boolean" }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": ["kind", "name", "detail"],
+      "properties": {
+        "kind": { "type": "string" },
+        "name": { "type": "string" },
+        "detail": { "type": "string" }
+      }
+    }
+  }
+}
