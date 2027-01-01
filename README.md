@@ -24,7 +24,7 @@ When multiple AI agents hand off tasks and call real tools (email, payments, web
 - **Per-user Ed25519 signatures & multi-user RBAC console**: Every human logs in with their own account (`admin`, `approver`, `operator`, `viewer`); private keys are encrypted at rest with `scrypt -> AES-256-GCM` and unlocked only in memory. Agents can never log in or self-approve.
 - **Tamper-evident hash chain & checkpoints**: Append-only SQLite or PostgreSQL event log with SHA-256 hash chaining, Ed25519 signatures, taint propagation, shared-memory rollback, and OCSF SIEM / OpenTelemetry export.
 - **Readable console for large runs**: The flowchart keeps type at a readable size and scrolls sideways instead of shrinking; large runs collapse into compact phase cards with per-person done / blocked / tainted counts, a phase list and mini-map, and click-to-expand steps. The Users page writes sign-in and account changes as plain sentences in local time, and keeps the raw audit rows on the Technical log. English and 中文.
-- **Framework & protocol native**: Drop-in adapters for **LangGraph**, **CrewAI** (with thread-safe context propagation), **AutoGen**, and **OpenAI Agents SDK**, plus **MCP** (23 agent tools + 14 admin tools) and **A2A 1.0**. Adapters record duration and any token usage the framework exposes; missing values stay unknown.
+- **Framework & protocol native**: Drop-in adapters for **LangGraph / LangChain tools**, **CrewAI tools**, **OpenAI Agents SDK** function tools, **Claude Code** PreToolUse/PostToolUse hooks, and **AutoGen**, plus **MCP** (23 agent tools + 14 admin tools) and **A2A 1.0**. Wrap existing tools in a few lines; permission checks, approval gates, and signed audit records apply before the tool runs. Adapters record duration and any token usage the framework exposes; missing values stay unknown.
 - **Permission templates and policy dry-run**: built-in role templates (`researcher`, `content-drafter`, `outbound-sender`, `code-agent`, `finance-procurement`, `admin`) are starting grants on the existing permission model. `flowtroupe policy dry-run` replays recorded operations against a candidate policy with no ledger writes. `mode: shadow` evaluates and logs would-be decisions without blocking.
 - **Per-agent metrics, run export, and MCP client setup**: `flowtroupe metrics` and the flowchart/story views show duration, tokens, and cost per participant. `flowtroupe export <run> --format html|pdf` writes a self-contained audit report. `flowtroupe mcp-config --client claude-desktop|cursor|vscode|windsurf|generic` prints (or, with `--install`, merges) MCP client config.
 - **Approval notifications and dogfood adapters**: pending approvals notify humans over stdout, SMTP, or a signed webhook; timeouts escalate and default to auto-deny. File handoffs, gated `send_email` / `post_x` / `reply_x`, and `flowtroupe record` support chat-based teams that are not on LangGraph/CrewAI.
@@ -126,25 +126,59 @@ Single-key `flowtroupe ui --as <human_id> --key-file <pem>` still works as a **d
 
 ### Framework Adapters
 
-```python
-# LangGraph
-from flowtroupe.adapters import FlowTroupeLangGraphGate
-gate = FlowTroupeLangGraphGate(ledger, actor=agent_key, goal_id=goal_id, task_id=task_id)
+Install only the extra you need. Core `pip install flowtroupe` does not pull LangGraph, CrewAI, or the OpenAI Agents SDK.
 
-# CrewAI (with cross-thread context propagation + fail-closed default when context is missing)
-from concurrent.futures import ThreadPoolExecutor
-from flowtroupe.adapters import attach_crewai, ContextPropagatingExecutor
-
-with attach_crewai(ledger, actor=agent_key, goal_id=goal_id, task_id=task_id) as adapter:
-    with ContextPropagatingExecutor(ThreadPoolExecutor(max_workers=4)) as pool:
-        pool.submit(run_crew_step).result()
-
-# OpenAI Agents SDK
-from flowtroupe.adapters import FlowTroupeOpenAIGuardrail
-
-# AutoGen
-from flowtroupe.adapters import FlowTroupeAutoGenGate
+```bash
+pip install 'flowtroupe[langgraph]'       # langgraph>=0.2, langchain-core>=0.3
+pip install 'flowtroupe[crewai]'          # crewai>=0.80
+pip install 'flowtroupe[openai-agents]'   # openai-agents>=0.7
+pip install 'flowtroupe[autogen]'         # autogen-core>=0.4
 ```
+
+Wrap the tools you already have. Each wrapper checks permissions, opens a human approval when needed, records the call and result on the signed ledger, and fails closed if the gate errors. A pending call stays blocked until a human approves that same payload; a denied call stays denied.
+
+```python
+# LangGraph / LangChain tools
+from flowtroupe.adapters import wrap_langchain_tools
+tools = wrap_langchain_tools(tools, ledger, actor=agent_key, goal_id=goal_id, task_id=task_id)
+
+# CrewAI tools (also covers BaseTool.run, which does not fire PRE_TOOL_CALL hooks)
+from flowtroupe.adapters import wrap_crewai_tools
+tools = wrap_crewai_tools(tools, ledger, actor=agent_key, goal_id=goal_id, task_id=task_id)
+
+# OpenAI Agents SDK function tools
+from flowtroupe.adapters import wrap_openai_function_tools
+tools = wrap_openai_function_tools(agent.tools, ledger, actor=agent_key, goal_id=goal_id, task_id=task_id)
+```
+
+Claude Code uses command hooks. Copy this into `.claude/settings.json` (also in [`examples/claude_code/settings.json`](examples/claude_code/settings.json)). Set `FLOWTROUPE_DB`, `FLOWTROUPE_PRINCIPAL_ID`, `FLOWTROUPE_KEY_FILE`, and `FLOWTROUPE_GOAL_ID`. `onFailure: block` keeps a crashed hook from allowing the tool.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "flowtroupe", "args": ["claude-hook"], "onFailure": "block" }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "flowtroupe", "args": ["claude-hook"], "onFailure": "block" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+`Read`, `Glob`, and `Grep` are treated as read-only by the Claude Code hook. Other tools go through the gate. Pending approvals return `permissionDecision: "deny"` until a FlowTroupe human approves the same tool payload.
+
+Runnable fictional examples: [`examples/04_langgraph_tool_gate.py`](examples/04_langgraph_tool_gate.py), [`examples/05_crewai_tool_gate.py`](examples/05_crewai_tool_gate.py), [`examples/06_openai_agents_tool_gate.py`](examples/06_openai_agents_tool_gate.py), [`examples/07_claude_code_hooks.py`](examples/07_claude_code_hooks.py).
 
 ---
 
@@ -310,7 +344,7 @@ Shadow mode evaluates each agent action, logs `policy.shadow_decision` with the 
 
 - Optional OIDC / SAML SSO integration (with hardware-key / KMS-backed human signing options)
 - Slack / Teams approval notifications (generic signed webhooks shipped in 0.8.0)
-- Additional framework adapters and policy templates
+- Policy templates and adapter dry-run helpers
 
 ### Community
 
@@ -337,7 +371,7 @@ AGPL-3.0-only — Copyright (C) 2027 Yizhi Liu.
 - **默认拦截闸门（Fail-Closed）**：智能体超出人工授权范围，或读取了不可信输入（如外部邮件/网页）时，执行前自动拦截并升级为人工审批。
 - **多人登录与 RBAC 权限管理台**：支持 `admin`（管理员）、`approver`（审批人）、`operator`（操作员）、`viewer`（只读观察者）四种角色；每位成员拥有独立的 Ed25519 签名密钥，静态加密存储在账本数据库中（`scrypt -> AES-256-GCM`），仅在登录会话期间解锁于内存。退出登录、禁用账号或重置密码会立即清除内存中的密钥。智能体永远无法登录或自批。登录失败一律返回相同错误信息。会话 Cookie 仅在 `--https` 或受信任反向代理（`--trust-proxy`）下附加 `Secure`。用户管理写操作与账本变更在检测到篡改时一律拒绝（fail-closed）。
 - **防篡改哈希链与可视化流程图**：支持 SQLite 和 PostgreSQL，提供中英文双语「动态故事」「流程图（大运行按阶段聚合、默认可读缩放并在图内横向滚动、阶段卡片按内容收缩、按参与者汇总已完成/已拦截/受污染、点击展开步骤、阶段列表与迷你导航）」「审批队列」「用户管理（审计记录显示为本地时间的完整句子，失败登录高亮；原始记录保留在技术日志）」和「技术日志」。
-- **生态兼容**：内置 LangGraph、CrewAI（支持跨线程上下文传播与缺失上下文默认拦截）、AutoGen、OpenAI Agents SDK 适配器，以及 MCP（23 个智能体工具 + 14 个管理员工具）与 A2A 1.0。适配器会记录耗时，并在框架提供时记录 token；缺失值显示为未知，不会编造。
+- **生态兼容**：内置 LangGraph / LangChain 工具、CrewAI 工具、OpenAI Agents SDK 函数工具、Claude Code PreToolUse/PostToolUse 钩子，以及 AutoGen 适配器，还有 MCP（23 个智能体工具 + 14 个管理员工具）与 A2A 1.0。现有应用只需包一层工具即可接入权限检查、人工审批和签名审计；闸门出错时默认拦截。适配器会记录耗时，并在框架提供时记录 token；缺失值显示为未知，不会编造。
 - **权限模板与策略试运行**：内置角色模板（`researcher`、`content-drafter`、`outbound-sender`、`code-agent`、`finance-procurement`、`admin`）是现有权限模型上的起点授权。`flowtroupe policy dry-run` 用候选策略回放已记录操作，不写账本。`mode: shadow` 只评估并记录本应作出的决定，不拦截。
 - **指标、审计导出与 MCP 客户端配置**：`flowtroupe metrics` 与流程图/动态页展示各参与者的耗时、token 与成本。`flowtroupe export <run> --format html|pdf` 导出含时间线、流程图、审批签名人、验链结果和指标的审计报告。`flowtroupe mcp-config` 可生成 Claude Desktop、Cursor、VS Code、Windsurf 配置（默认只打印，`--install` 会先备份再写入）。
 - **审批通知与非框架团队适配**：待审批动作可通过标准输出、SMTP 或带 HMAC 签名的 Webhook 通知审批人；超时后升级，默认自动拒绝。文件交接、`send_email` / `post_x` / `reply_x` 闸门助手，以及 `flowtroupe record` 支持不依赖 LangGraph/CrewAI 的对话式团队。
@@ -485,6 +519,26 @@ mode: shadow
 ```
 
 影子模式评估每个智能体动作，记录带有本应结果的 `policy.shadow_decision`，并且不拦截。人员与 CI/自动化仍然不受闸门限制。
+
+### 框架适配器
+
+按需安装额外依赖。核心包 `pip install flowtroupe` 不会安装 LangGraph、CrewAI 或 OpenAI Agents SDK。
+
+```bash
+pip install 'flowtroupe[langgraph]'       # langgraph>=0.2, langchain-core>=0.3
+pip install 'flowtroupe[crewai]'          # crewai>=0.80
+pip install 'flowtroupe[openai-agents]'   # openai-agents>=0.7
+pip install 'flowtroupe[autogen]'         # autogen-core>=0.4
+```
+
+```python
+from flowtroupe.adapters import wrap_langchain_tools, wrap_crewai_tools, wrap_openai_function_tools
+tools = wrap_langchain_tools(tools, ledger, actor=agent_key, goal_id=goal_id, task_id=task_id)
+tools = wrap_crewai_tools(tools, ledger, actor=agent_key, goal_id=goal_id, task_id=task_id)
+tools = wrap_openai_function_tools(agent.tools, ledger, actor=agent_key, goal_id=goal_id, task_id=task_id)
+```
+
+Claude Code 把 [`examples/claude_code/settings.json`](examples/claude_code/settings.json) 复制到 `.claude/settings.json`，并设置 `FLOWTROUPE_DB`、`FLOWTROUPE_PRINCIPAL_ID`、`FLOWTROUPE_KEY_FILE`、`FLOWTROUPE_GOAL_ID`。钩子命令是 `flowtroupe claude-hook`。待审批与拒绝都会返回 deny；闸门异常同样拦截。虚构示例见 `examples/04_langgraph_tool_gate.py` 至 `examples/07_claude_code_hooks.py`。
 
 ### MCP 服务（23 个智能体工具 + 14 个管理员工具）
 

@@ -1960,3 +1960,52 @@ def policy_dry_run(
     else:
         click.echo(text)
 
+
+@main.command("claude-hook")
+@click.option("--principal-id", envvar="FLOWTROUPE_PRINCIPAL_ID", default=None)
+@click.option("--key-file", envvar="FLOWTROUPE_KEY_FILE", default=None)
+@click.option("--goal-id", envvar="FLOWTROUPE_GOAL_ID", default=None)
+@click.option("--task-id", envvar="FLOWTROUPE_TASK_ID", default=None)
+@click.option(
+    "--print-settings",
+    is_flag=True,
+    default=False,
+    help="Print a ready-to-copy Claude Code settings.json hooks snippet and exit.",
+)
+@click.pass_context
+def claude_hook_cmd(
+    ctx: click.Context,
+    principal_id: Optional[str],
+    key_file: Optional[str],
+    goal_id: Optional[str],
+    task_id: Optional[str],
+    print_settings: bool,
+) -> None:
+    """Claude Code PreToolUse/PostToolUse command hook. Reads one JSON event from stdin."""
+    from flowtroupe.adapters.claude_code import (
+        bridge_from_env,
+        claude_code_settings_snippet,
+        run_claude_hook_stdio,
+    )
+
+    if print_settings:
+        click.echo(json.dumps(claude_code_settings_snippet(), indent=2))
+        return
+    try:
+        actor = _load_signing_key(principal_id, key_file)
+        with _open_ledger(
+            ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")
+        ) as ledger:
+            bridge = bridge_from_env(ledger, actor, goal_id=goal_id, task_id=task_id)
+            code = run_claude_hook_stdio(bridge)
+    except Exception as exc:
+        payload = {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": f"FlowTroupe gate failed closed: {exc}",
+            }
+        }
+        click.echo(json.dumps(payload))
+        raise SystemExit(2) from exc
+    raise SystemExit(code)

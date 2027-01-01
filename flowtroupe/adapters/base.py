@@ -14,7 +14,15 @@ from flowtroupe.auth import SigningKey
 from flowtroupe.errors import ApprovalRequiredError
 from flowtroupe.ledger import RunLedger
 from flowtroupe.metrics import MetricsConfig, extract_token_usage, load_metrics_config
-from flowtroupe.models import Action, ActionType, InputSourceType, Task, TaskStatus
+from flowtroupe.models import (
+    Action,
+    ActionStatus,
+    ActionType,
+    InputSourceType,
+    Task,
+    TaskStatus,
+    compute_action_hash,
+)
 
 # Placeholder names adapters substitute when a framework does not surface the tool name.
 _UNKNOWN_TOOL_NAMES = frozenset({"tool", "unknown", "unknown_tool"})
@@ -39,6 +47,17 @@ DEFAULT_SIDE_EFFECT_TOOLS: Dict[str, ActionType] = {
     "write_file": ActionType.OTHER,
     "db_write": ActionType.API_WRITE,
 }
+
+
+def json_safe(value: Any) -> Any:
+    """Convert tool payloads into JSON-canonical values for ledger hashing."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, Mapping):
+        return {str(k): json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_safe(v) for v in value]
+    return str(value)
 
 
 def _extract_target(tool_name: str, tool_input: Any) -> str:
@@ -135,6 +154,8 @@ class AdapterBridge:
         self.recorded_actions: list[Action] = []
         self.blocked_actions: list[Tuple[str, str]] = []
         self.recorded_handoffs: list[Task] = []
+        self.last_blocked_action: Optional[Action] = None
+        self.last_gate_outcome: str = "allowed"
 
     def ensure_task(self, title: str = "framework-run", *, parent_task_id: Optional[str] = None) -> str:
         """Ensure an active task exists in the ledger for this adapter session."""
@@ -214,6 +235,25 @@ class AdapterBridge:
         self.recorded_handoffs.append(task)
         return task
 
+    def _matching_gated_actions(
+        self,
+        *,
+        task_id: str,
+        tool_name: str,
+        content_hash: str,
+    ) -> list[Action]:
+        matches: list[Action] = []
+        label = tool_name.strip().lower()
+        for action in self.ledger.list_actions(task_id=task_id):
+            if action.created_by != self.actor.principal_id:
+                continue
+            if action.content_hash != content_hash:
+                continue
+            if (action.action_label or "").strip().lower() != label:
+                continue
+            matches.append(action)
+        return matches
+
     def gate_tool_call(
         self,
         tool_name: Optional[str],
@@ -221,26 +261,89 @@ class AdapterBridge:
         *,
         task_id: Optional[str] = None,
     ) -> Optional[Action]:
-        """Draft and gate a side-effecting tool call; non-side-effect calls return None."""
+        """Draft and gate a side-effecting tool call; non-side-effect calls return None.
+
+        Retries of the same tool payload reuse a pending or approved action so a
+        later human approval can unlock the original call. A rejected matching
+        action stays denied. Unexpected ledger errors fail closed.
+        """
         name = (tool_name or "").strip() or "unknown_tool"
         tid = task_id or self.ensure_task(title=f"tool:{name}")
         if not self.is_side_effect_tool(tool_name):
+            self.last_gate_outcome = "allowed"
             return None
         action_type = self.action_type_for_tool(name)
-        target = self.target_extractor(name, tool_input)
-        draft = self.ledger.register_action_draft(
-            task_id=tid,
-            action_type=action_type,
-            action_label=name.lower(),
-            target=target,
-            content={"tool": tool_name, "input": tool_input},
-            actor=self.actor,
+        safe_input = json_safe(tool_input)
+        target = self.target_extractor(name, safe_input)
+        content = {"tool": tool_name, "input": safe_input}
+        try:
+            content_hash = compute_action_hash(action_type, target, content)
+        except (TypeError, ValueError) as exc:
+            self.last_gate_outcome = "error"
+            raise ApprovalRequiredError(
+                f"FlowTroupe gate failed closed while hashing tool {name!r}: {exc}"
+            ) from exc
+
+        matches = self._matching_gated_actions(
+            task_id=tid, tool_name=name, content_hash=content_hash
         )
+        latest = matches[-1] if matches else None
+        draft: Optional[Action] = None
+        if latest is not None:
+            if latest.status == ActionStatus.REJECTED:
+                self.last_blocked_action = latest
+                self.last_gate_outcome = "denied"
+                reason = (
+                    f"Action {latest.action_id} ({latest.action_type.value}) was denied "
+                    f"by a human approver"
+                )
+                self.blocked_actions.append((tool_name, reason))
+                raise ApprovalRequiredError(reason)
+            if latest.status in {
+                ActionStatus.DRAFT,
+                ActionStatus.AWAITING_APPROVAL,
+                ActionStatus.APPROVED,
+            }:
+                draft = latest
+
+        if draft is None:
+            try:
+                draft = self.ledger.register_action_draft(
+                    task_id=tid,
+                    action_type=action_type,
+                    action_label=name.lower(),
+                    target=target,
+                    content=content,
+                    actor=self.actor,
+                    submit_for_approval=True,
+                )
+            except Exception as exc:
+                self.last_gate_outcome = "error"
+                raise ApprovalRequiredError(
+                    f"FlowTroupe gate failed closed while drafting tool {name!r}: {exc}"
+                ) from exc
         try:
             executed = self.ledger.execute_action(draft.action_id, actor=self.actor)
         except ApprovalRequiredError as exc:
+            current = self.ledger.get_action(draft.action_id) or draft
+            if current.status == ActionStatus.DRAFT:
+                try:
+                    current = self.ledger.request_approval(current.action_id, actor=self.actor)
+                except Exception:
+                    current = self.ledger.get_action(draft.action_id) or draft
+            self.last_blocked_action = current
+            self.last_gate_outcome = (
+                "denied" if current.status == ActionStatus.REJECTED else "pending"
+            )
             self.blocked_actions.append((tool_name, str(exc)))
             raise
+        except Exception as exc:
+            self.last_gate_outcome = "error"
+            raise ApprovalRequiredError(
+                f"FlowTroupe gate failed closed while executing tool {name!r}: {exc}"
+            ) from exc
+        self.last_blocked_action = None
+        self.last_gate_outcome = "approved"
         self.recorded_actions.append(executed)
         return executed
 
