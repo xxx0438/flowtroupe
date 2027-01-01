@@ -859,3 +859,34 @@ def flow_cmd(ctx: click.Context, goal_id: Optional[str], fmt: str, lang: str, ou
         click.echo(f"Wrote {fmt} flowchart to {output}")
     else:
         click.echo(text, nl=False)
+
+
+@main.group("examples")
+def examples_group() -> None:
+    """List and run built-in fictional FlowTroupe examples (works from PyPI installs)."""
+
+
+@examples_group.command("list")
+def examples_list_cmd() -> None:
+    """List bundled fictional examples."""
+    from flowtroupe.examples import EXAMPLES
+
+    for code, (slug, desc, _fn) in EXAMPLES.items():
+        click.echo(f"{code}  {slug:<34}  {desc}")
+
+
+@examples_group.command("run")
+@click.argument("example", type=click.Choice(["01", "02", "03", "all"], case_sensitive=False))
+@click.option("--db", "db_override", default=None, help="Output SQLite ledger path (defaults to ./<slug>.db).")
+def examples_run_cmd(example: str, db_override: Optional[str]) -> None:
+    """Run one (or all) bundled fictional examples."""
+    from flowtroupe.examples import EXAMPLES, fresh_db_path
+
+    codes = ["01", "02", "03"] if example.lower() == "all" else [example.lower()]
+    for code in codes:
+        slug, _desc, fn = EXAMPLES[code]
+        target = db_override if (db_override and len(codes) == 1) else f"./{slug}.db"
+        db_path = fresh_db_path(target)
+        summary = fn(db_path)
+        click.echo(f"[{code}] {slug}: {summary}")
+        click.echo(f"Inspect in UI: flowtroupe --db {db_path} ui")

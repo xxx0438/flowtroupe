@@ -1295,76 +1295,96 @@ class AdminMCPServer(_BaseMCPServer):
     """Human/Admin-only JSON-RPC 2.0 MCP server (11 tools).
 
     Refuses to initialize unless actor_key belongs to a registered HUMAN principal.
+    Delegates all mutations and admin reads through the shared HumanOps service
+    layer so the web UI API and AdminMCPServer enforce the exact same authorization
+    and fail-closed tamper verification rules.
     """
 
     server_name = ADMIN_SERVER_NAME
     tools = ADMIN_TOOLS
 
     def __init__(self, ledger: RunLedger, human_key: SigningKey) -> None:
+        from flowtroupe.ui_ops import HumanOps
+
         principal, _ = ledger._authenticate_actor(
             human_key, require_human=True, verb="start admin MCP server"
         )
         if principal.kind != PrincipalKind.HUMAN:  # pragma: no cover - defensive
             raise HumanApprovalOnlyError("AdminMCPServer requires a registered human principal")
         super().__init__(ledger, human_key)
+        self.ops = HumanOps(ledger, human_key)
 
     def _dispatch_tool(
         self, tool_name: str, args: Dict[str, Any], meta: Dict[str, Any]
     ) -> Dict[str, Any]:
         if tool_name == "admin_register_principal":
-            p = self.ledger.register_principal(
-                principal_id=args["principal_id"],
-                name=args["name"],
-                kind=args["kind"],
-                public_key=args["public_key"],
-                platform=args.get("platform", "generic"),
-                metadata=args.get("metadata"),
-                actor=self.actor_key,
+            res = self.ops.run_raw(
+                "register_principal",
+                {
+                    "principal_id": args["principal_id"],
+                    "name": args["name"],
+                    "kind": args["kind"],
+                    "public_key": args["public_key"],
+                    "platform": args.get("platform", "generic"),
+                    "metadata": args.get("metadata"),
+                },
             )
-            return {"principal": p.model_dump(mode="json")}
+            return {"principal": res["principal"]}
 
         if tool_name == "admin_change_principal_kind":
-            p = self.ledger.change_principal_kind(
-                args["principal_id"],
-                args["new_kind"],
-                actor=self.actor_key,
-                reason=args.get("reason", ""),
+            p = self.ops.run_raw(
+                "change_principal_kind",
+                {
+                    "principal_id": args["principal_id"],
+                    "new_kind": args["new_kind"],
+                    "reason": args.get("reason", ""),
+                },
             )
             return {"principal": p.model_dump(mode="json")}
 
         if tool_name == "admin_grant_permission":
-            perm = self.ledger.grant_permission(
-                agent_id=args["agent_id"],
-                action=args["action"],
-                actor=self.actor_key,
-                target_pattern=args.get("target_pattern"),
-                expires_in_seconds=args.get("expires_in_seconds"),
-                require_untainted=bool(args.get("require_untainted", False)),
+            perm = self.ops.run_raw(
+                "grant_permission",
+                {
+                    "agent_id": args["agent_id"],
+                    "action": args["action"],
+                    "target_pattern": args.get("target_pattern"),
+                    "expires_in_seconds": args.get("expires_in_seconds"),
+                    "require_untainted": bool(args.get("require_untainted", False)),
+                },
             )
             return {"permission": perm.model_dump(mode="json")}
 
         if tool_name == "admin_revoke_permission":
-            perm = self.ledger.revoke_permission(
-                args["permission_id"],
-                actor=self.actor_key,
+            perm = self.ops.run_raw(
+                "revoke_permission",
+                {"permission_id": args["permission_id"]},
             )
             return {"permission": perm.model_dump(mode="json")}
 
         if tool_name == "admin_list_permissions":
-            perms = self.ledger.list_permissions(
+            perms = self.ops.list_permissions(
                 agent_id=args.get("agent_id"),
                 include_inactive=bool(args.get("include_inactive", True)),
             )
             return {"permissions": [p.model_dump(mode="json") for p in perms]}
 
         if tool_name == "admin_record_approval":
-            apr, act = self.ledger.record_approval(
-                action_id=args["action_id"],
-                actor=self.actor_key,
-                decision=args["decision"],
-                content_hash=args.get("content_hash"),
-                reason=args.get("reason", ""),
-                expires_in_seconds=args.get("expires_in_seconds"),
+            decision = str(args["decision"]).lower()
+            if decision == "approved":
+                op = "approve"
+            elif decision == "rejected":
+                op = "deny"
+            else:
+                raise ValueError(f"Unsupported approval decision: {args['decision']!r}")
+            apr, act = self.ops.run_raw(
+                op,
+                {
+                    "action_id": args["action_id"],
+                    "content_hash": args.get("content_hash"),
+                    "reason": args.get("reason", ""),
+                    "expires_in_seconds": args.get("expires_in_seconds"),
+                },
             )
             return {
                 "approval": apr.model_dump(mode="json"),
@@ -1372,43 +1392,47 @@ class AdminMCPServer(_BaseMCPServer):
             }
 
         if tool_name == "admin_list_pending_approvals":
-            pending = self.ledger.list_pending_approvals(goal_id=args.get("goal_id"))
+            pending = self.ops.list_pending_approvals(goal_id=args.get("goal_id"))
             return {
                 "count": len(pending),
                 "pending": [a.model_dump(mode="json") for a in pending],
             }
 
         if tool_name == "admin_create_checkpoint":
-            cp = self.ledger.create_checkpoint(actor=self.actor_key)
+            cp = self.ops.run_raw("checkpoint", {})
             return {"checkpoint": cp.model_dump(mode="json")}
 
         if tool_name == "admin_clear_principal_taint":
-            pr = self.ledger.clear_principal_taint(
-                args["principal_id"],
-                reason=args["reason"],
-                actor=self.actor_key,
+            pr = self.ops.run_raw(
+                "clear_taint",
+                {
+                    "principal_id": args["principal_id"],
+                    "reason": args["reason"],
+                },
             )
             return {"principal": pr.model_dump(mode="json")}
+
         if tool_name == "admin_rollback_memory":
-            ev = self.ledger.rollback_memory(
-                memory_key=args["memory_key"],
-                target_memory_event_id=args["target_memory_event_id"],
-                actor=self.actor_key,
-                task_id=args.get("task_id"),
-                goal_id=args.get("goal_id"),
-                reason=args.get("reason", ""),
-                metadata=args.get("metadata"),
+            ev = self.ops.run_raw(
+                "rollback_memory",
+                {
+                    "memory_key": args["memory_key"],
+                    "target_memory_event_id": args["target_memory_event_id"],
+                    "task_id": args.get("task_id"),
+                    "goal_id": args.get("goal_id"),
+                    "reason": args.get("reason", ""),
+                    "metadata": args.get("metadata"),
+                },
             )
             return {"memory_event": ev.model_dump(mode="json")}
 
         if tool_name == "admin_verify_ledger":
             raw_cp = args.get("anchor_checkpoint")
             anchor = Checkpoint.model_validate(raw_cp) if raw_cp is not None else None
-            ok, count, err = self.ledger.verify_chain(anchor_checkpoint=anchor)
+            ok, count, err = self.ops.verify_ledger(anchor_checkpoint=anchor)
             return {"ok": ok, "event_count": count, "error": err}
 
         raise ValueError(f"Unknown admin tool: {tool_name}")
-
 
 def _load_key_from_args(principal_id: Optional[str], key_file: Optional[str]) -> SigningKey:
     if not principal_id or not key_file:
