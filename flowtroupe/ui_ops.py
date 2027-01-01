@@ -264,6 +264,13 @@ class HumanOps:
             raise OperationError("Unknown operation: " + op, 404)
         fn: Callable[[Dict[str, Any]], Any] = getattr(self, {"grant_permission": "_grant", "revoke_permission": "_revoke"}.get(op, "_" + op))
         with self.lock:
+            if getattr(self.ledger.policy, "fail_closed_on_tamper", True):
+                ok, _count, _reason = self.ledger.verify_chain()
+                if not ok:
+                    raise OperationError(
+                        "LedgerIntegrityError: ledger verification failed; operations are blocked until the ledger is restored (fail closed).",
+                        409,
+                    )
             before = self._max_seq()
             try:
                 result = fn(body if isinstance(body, dict) else {})

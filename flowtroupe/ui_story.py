@@ -10,6 +10,8 @@ per-goal run summary in words. This module only reads the ledger.
 
 from __future__ import annotations
 
+import json
+
 from typing import Any, Dict, List, Optional
 
 from flowtroupe.ledger import RunLedger
@@ -100,9 +102,21 @@ class _Ctx:
         self.include_raw = include_raw
         self.principals: Dict[str, Dict[str, Any]] = {}
         try:
-            rows = ledger.storage.conn.execute("SELECT principal_id, name, kind FROM principals").fetchall()
+            rows = ledger.storage.conn.execute("SELECT principal_id, name, kind, metadata_json FROM principals").fetchall()
             for r in rows:
-                self.principals[str(r[0])] = {"name": str(r[1]), "kind": str(r[2])}
+                meta = {}
+                try:
+                    meta = json.loads(r[3] or "{}")
+                except (TypeError, ValueError):
+                    meta = {}
+                stored = meta.get("agent_number") if isinstance(meta, dict) else None
+                try:
+                    stored = int(stored) if stored not in (None, "") else None
+                except (TypeError, ValueError):
+                    stored = None
+                if stored is not None and stored < 1:
+                    stored = None
+                self.principals[str(r[0])] = {"name": str(r[1]), "kind": str(r[2]), "agent_number": stored}
         except Exception:
             pass
         self.goals = {g.goal_id: g for g in ledger.list_goals()}
@@ -351,6 +365,12 @@ def _raw_events(ledger: RunLedger, goal_id: Optional[str]) -> List[Dict[str, Any
 
     tl = build_timeline_payload(ledger, goal_id=goal_id, include_raw=False).get("timeline", [])
     flags = {item.get("event_id"): item for item in tl}
+    if goal_id is not None:
+        # Participant registrations carry no goal id; include them so the goal view can
+        # show them as one collapsed setup line.
+        for item in build_timeline_payload(ledger, goal_id=None, include_raw=False).get("timeline", []):
+            if item.get("event_type") == "principal.registered" and item.get("event_id") not in flags:
+                flags[item.get("event_id")] = item
     out: List[Dict[str, Any]] = []
     for e in ledger.list_events():
         if e.event_id not in flags:
@@ -365,6 +385,18 @@ def _raw_events(ledger: RunLedger, goal_id: Optional[str]) -> List[Dict[str, Any
     return out
 
 
+
+def _money(value: float) -> str:
+    v = float(value)
+    if v == 0:
+        return "0.00"
+    text = ("%.6f" % v).rstrip("0")
+    if text.endswith("."):
+        text += "00"
+    if len(text.split(".")[1]) < 2:
+        text += "0"
+    return text
+
 def participant_numbers(ctx: _Ctx, events: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """Stable numbering by first appearance, counted separately for agents and people."""
     order: List[str] = []
@@ -377,14 +409,41 @@ def participant_numbers(ctx: _Ctx, events: List[Dict[str, Any]]) -> Dict[str, Di
         for pid in cands:
             if pid and str(pid) in ctx.principals and str(pid) not in order:
                 order.append(str(pid))
-    counters: Dict[str, int] = {}
     result: Dict[str, Dict[str, Any]] = {}
+    buckets: Dict[str, str] = {}
     for pid in order:
         kind = ctx.principals[pid].get("kind") or "agent"
-        bucket = "agent" if kind == "agent" else ("human" if kind == "human" else "automation")
-        counters[bucket] = counters.get(bucket, 0) + 1
-        result[pid] = {"number": counters[bucket], "bucket": bucket, "name": ctx.principals[pid]["name"], "kind": kind}
+        buckets[pid] = "agent" if kind == "agent" else ("human" if kind == "human" else "automation")
+    assigned = assign_numbers(ctx, order, buckets)
+    for pid in order:
+        kind = ctx.principals[pid].get("kind") or "agent"
+        result[pid] = {"number": assigned[pid], "bucket": buckets[pid], "name": ctx.principals[pid]["name"], "kind": kind}
     return result
+
+
+def assign_numbers(ctx: _Ctx, order: List[str], buckets: Dict[str, str]) -> Dict[str, int]:
+    """Use the stored metadata agent_number when set; otherwise number by first appearance.
+
+    Automatic numbers skip values already taken by a stored number in the same bucket.
+    """
+    out: Dict[str, int] = {}
+    taken: Dict[str, set] = {}
+    for pid in order:
+        stored = ctx.principals[pid].get("agent_number")
+        if stored is not None:
+            out[pid] = int(stored)
+            taken.setdefault(buckets[pid], set()).add(int(stored))
+    nxt: Dict[str, int] = {}
+    for pid in order:
+        if pid in out:
+            continue
+        b = buckets[pid]
+        n = nxt.get(b, 0) + 1
+        while n in taken.get(b, set()):
+            n += 1
+        nxt[b] = n
+        out[pid] = n
+    return out
 
 
 def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lang: str = "en") -> Dict[str, Any]:
@@ -436,8 +495,19 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
         if max_cost is None and isinstance(budget, dict):
             max_cost = budget.get("max_cost_usd")
     blocked = [i for i in items if i["event_type"] == "action.execution_blocked"]
+    action_ids = {a.action_id for a in actions}
+    held_ids = {
+        str(ev.get("entity_id") or "")
+        for ev in events
+        if ev.get("event_type") in ("action.approval_requested", "action.execution_blocked")
+    }
+    held_ids = {x for x in held_ids if x in action_ids} or held_ids
+    held_count = len(held_ids)
     executed = [a for a in actions if a.status.value == "executed"]
     pending = [a for a in ledger.list_pending_approvals(goal_id=goal_id)]
+    held_ids |= {a.action_id for a in pending}
+    held_ids.discard("")
+    held_count = len(held_ids)
     tainted_inputs = [i for i in items if i["event_type"] == "input.recorded" and i["attention"] == "tainted"]
     participants = [
         {"id": pid, **info} for pid, info in numbers.items()
@@ -452,10 +522,24 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
     sentences: List[str] = []
     if zh:
         sentences.append("「" + title + "」共有 " + str(len(items)) + " 条记录" + ("，参与者：" + names if names else "") + "。")
-        sentences.append("完成了 " + str(len(executed)) + " 个动作，拦截了 " + str(len(blocked)) + " 个动作" + ("，另有 " + str(len(pending)) + " 个等待审批" if pending else "") + "。")
+        parts = [("完成了 " + str(len(executed)) + " 个动作") if executed else "还没有完成的动作"]
+        if held_count:
+            parts.append(str(held_count) + " 个动作需要人工审批")
+        if blocked:
+            parts.append("有 " + str(len(blocked)) + " 次执行被拦截")
+        if pending:
+            parts.append("还有 " + str(len(pending)) + " 个动作在等待审批")
+        if not held_count and not blocked and not pending:
+            parts.append("没有动作被拦截，也没有动作需要人工审批")
+        sentences.append("，".join(parts) + "。")
         if tainted_inputs:
             sentences.append("记录了 " + str(len(tainted_inputs)) + " 条不可信输入，相关动作需要人工确认。")
-        cost_s = "总成本 $" + str(total_cost) + ("，预算 $" + str(max_cost) if max_cost is not None else "")
+        if not costs and total_cost == 0:
+            cost_s = "没有记录成本"
+        else:
+            cost_s = "总成本 $" + _money(total_cost)
+        if max_cost is not None:
+            cost_s += "，预算 $" + _money(max_cost)
         if max_cost is not None and total_cost > float(max_cost):
             cost_s += "（已超出预算）"
         sentences.append(cost_s + "。")
@@ -463,10 +547,24 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
             sentences.append("账本校验失败：" + str(err))
     else:
         sentences.append("“" + title + "” has " + str(len(items)) + " records" + (", with " + names if names else "") + ".")
-        sentences.append(str(len(executed)) + " action" + ("" if len(executed) == 1 else "s") + " completed, " + str(len(blocked)) + " blocked" + (", and " + str(len(pending)) + " waiting for approval" if pending else "") + ".")
+        parts = [(str(len(executed)) + " action" + ("" if len(executed) == 1 else "s") + " completed") if executed else "No actions completed yet"]
+        if held_count:
+            parts.append(str(held_count) + " action" + ("" if held_count == 1 else "s") + " needed human approval")
+        if blocked:
+            parts.append(str(len(blocked)) + " execution attempt" + ("" if len(blocked) == 1 else "s") + " blocked")
+        if pending:
+            parts.append(str(len(pending)) + " action" + ("" if len(pending) == 1 else "s") + " still waiting for approval")
+        if not held_count and not blocked and not pending:
+            parts.append("no action was blocked or needed human approval")
+        sentences.append(", ".join(parts) + ".")
         if tainted_inputs:
             sentences.append(str(len(tainted_inputs)) + " untrusted input" + ("" if len(tainted_inputs) == 1 else "s") + " recorded; actions that used " + ("it" if len(tainted_inputs) == 1 else "them") + " need a human check.")
-        cost_s = "Total cost $" + str(total_cost) + (" of a $" + str(max_cost) + " budget" if max_cost is not None else "")
+        if not costs and total_cost == 0:
+            cost_s = "No cost recorded"
+        else:
+            cost_s = "Total cost $" + _money(total_cost)
+        if max_cost is not None:
+            cost_s += " of a $" + _money(max_cost) + " budget"
         if max_cost is not None and total_cost > float(max_cost):
             cost_s += " (over budget)"
         sentences.append(cost_s + ".")

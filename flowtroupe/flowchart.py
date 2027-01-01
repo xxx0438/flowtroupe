@@ -82,6 +82,10 @@ def build_flow_model(
     # from the timeline report.
     tl = build_timeline_payload(ledger, goal_id=goal_id, include_raw=include_raw).get("timeline", [])
     flags = {item.get("event_id"): item for item in tl}
+    if goal_id is not None:
+        for item in build_timeline_payload(ledger, goal_id=None, include_raw=include_raw).get("timeline", []):
+            if item.get("event_type") == "principal.registered" and item.get("event_id") not in flags:
+                flags[item.get("event_id")] = item
     events = []
     for e in ledger.list_events():
         if e.event_id not in flags:
@@ -103,20 +107,25 @@ def build_flow_model(
     for pid in sorted(ctx.principals):
         if pid not in order and goal_id is None:
             order.append(pid)
-    counters: Dict[str, int] = {}
     lanes: List[Dict[str, Any]] = []
     lane_of: Dict[str, Dict[str, Any]] = {}
+    buckets: Dict[str, str] = {}
+    for pid in order:
+        kind = ctx.principals[pid].get("kind") or "agent"
+        buckets[pid] = "agent" if kind == "agent" else ("human" if kind == "human" else "automation")
+    from flowtroupe.ui_story import assign_numbers
+    assigned = assign_numbers(ctx, order, buckets)
     for pid in order:
         info = ctx.principals[pid]
         kind = info.get("kind") or "agent"
-        bucket = "agent" if kind == "agent" else ("human" if kind == "human" else "automation")
-        counters[bucket] = counters.get(bucket, 0) + 1
+        bucket = buckets[pid]
+        number = assigned[pid]
         lane = {
             "id": pid,
             "name": info.get("name") or pid,
             "kind": kind,
-            "number": counters[bucket],
-            "label": _lane_label(counters[bucket], kind, info.get("name") or pid, lang),
+            "number": number,
+            "label": _lane_label(number, kind, info.get("name") or pid, lang),
             "color": LANE_COLORS[len(lanes) % len(LANE_COLORS)],
         }
         lanes.append(lane)
@@ -444,6 +453,11 @@ def _mermaid_text(text: str) -> str:
         .replace(")", "#41;")
         .replace("{", "#123;")
         .replace("}", "#125;")
+        .replace("`", "#96;")
+        .replace("|", "#124;")
+        .replace("\n", " ")
+        .replace("\r", " ")
+        .replace("\t", " ")
     )
 
 
