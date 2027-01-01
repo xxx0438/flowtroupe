@@ -26,7 +26,7 @@ from flowtroupe.ledger import RunLedger
 from flowtroupe.models import GateMode, PrincipalKind
 from flowtroupe.policy import Policy
 
-__version__ = "0.4.4"
+__version__ = "0.4.5"
 SERVER_NAME = "flowtroupe"
 ADMIN_SERVER_NAME = "flowtroupe-admin"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -213,6 +213,7 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "description": (
             "Attach a structured decision reference (e.g. from Jev/InquiryOS) to a task, "
             "recording choice, confidence, alternatives summary, and model version."
+            " Agents may write only to tasks they sent or are assigned to; humans and CI are not restricted."
         ),
         "inputSchema": {
             "type": "object",
@@ -243,6 +244,7 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "description": (
             "Import a BoxRouter execution record (provider, sandbox_id, job_id, egress policy, "
             "egress_blocked, status, exit_code, cost) and link it to a task."
+            " Agents may write only to tasks they sent or are assigned to; humans and CI are not restricted."
         ),
         "inputSchema": {
             "type": "object",
@@ -265,6 +267,7 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
         "description": (
             "Record a downstream outcome (e.g. human reply, approval, bounce, or Jev label export) "
             "linked to an action_id and/or task_id."
+            " Agents may write only to tasks they sent or are assigned to; humans and CI are not restricted."
         ),
         "inputSchema": {
             "type": "object",
@@ -351,7 +354,7 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
     {
         "name": "ledger_record_cost",
         "title": "Record Token or Compute Cost",
-        "description": "Record LLM token or compute/API cost attributed to the authenticated caller principal and linked to a task and goal.",
+        "description": "Record LLM token or compute/API cost attributed to the authenticated caller principal and linked to a task and goal. Agents may record costs only for tasks they sent or are assigned to, and only for themselves.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -463,7 +466,7 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
     {
         "name": "ledger_record_credential_use",
         "title": "Record Credential Reference Use",
-        "description": "Record a signed audit event naming a credential or secret reference used by an action (never raw secret values).",
+        "description": "Record a signed audit event naming a credential or secret reference used by an action (never raw secret values). Agents may reference only tasks they sent or are assigned to, and actions on those tasks.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -597,9 +600,9 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
                 "until": {"type": "string", "description": "Optional inclusive end time (ISO 8601)."},
                 "deny_action_ids": {"type": "array", "items": {"type": "string"}, "description": "Action IDs to treat as denied in the hypothetical replay."},
                 "revoke_permission_ids": {"type": "array", "items": {"type": "string"}, "description": "Permission IDs to treat as revoked in the hypothetical replay."},
-                "grant_overrides": {"type": "object", "description": "Hypothetical permission overrides."},
-                "mark_inputs_untrusted": {"type": "array", "items": {"type": "string"}, "description": "Input IDs to treat as untrusted in the hypothetical replay."},
-                "mark_memory_tainted": {"type": "array", "items": {"type": "string"}, "description": "Memory event IDs to treat as tainted in the hypothetical replay."},
+                "grant_overrides": {"type": "object", "description": "Hypothetical permission overrides keyed by an existing permission ID. Supported fields: agent_id, action, target_pattern, require_untainted, expires_at, revoked (false ignores recorded revocations). Unknown IDs or unsupported fields are rejected.", "additionalProperties": {"type": "object", "properties": {"agent_id": {"type": "string"}, "action": {"type": "string"}, "target_pattern": {"type": ["string", "null"]}, "require_untainted": {"type": "boolean"}, "expires_at": {"type": ["string", "null"]}, "revoked": {"type": "boolean"}}, "additionalProperties": False}},
+                "mark_inputs_untrusted": {"type": "array", "items": {"type": "string"}, "description": "Existing input IDs to treat as untrusted in the hypothetical replay. Unknown IDs are rejected."},
+                "mark_memory_tainted": {"type": "array", "items": {"type": "string"}, "description": "Existing memory event IDs or memory keys to treat as tainted in the hypothetical replay. Unknown identifiers are rejected."},
             },
         },
         "annotations": {

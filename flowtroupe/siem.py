@@ -215,6 +215,16 @@ def _validate_grant_overrides(value: Any) -> Dict[str, Dict[str, Any]]:
             raise ValueError(f"grant_overrides[{pid!r}].target_pattern must be a string or None")
         if "require_untainted" in ov and not isinstance(ov["require_untainted"], bool):
             raise ValueError(f"grant_overrides[{pid!r}].require_untainted must be a boolean")
+        if "revoked" in ov and not isinstance(ov["revoked"], bool):
+            raise ValueError(f"grant_overrides[{pid!r}].revoked must be a boolean")
+        supported = {"agent_id", "action", "target_pattern", "require_untainted", "expires_at", "revoked"}
+        unknown = set(ov) - supported
+        if unknown:
+            unknown_text = ", ".join(sorted(str(k) for k in unknown))
+            supported_text = ", ".join(sorted(supported))
+            raise ValueError(
+                f"Unsupported grant_overrides[{pid!r}] field(s): {unknown_text}; supported fields: {supported_text}"
+            )
         validated[pid] = dict(ov)
     return validated
 
@@ -560,6 +570,41 @@ def replay_counterfactual(
     until_dt = _parse_iso_filter(until, field_name="until")
 
     all_events = ledger.list_events()
+
+    if deny_set or revoke_set or overrides or force_untrusted_inputs or force_tainted_memory:
+        known_permissions: set[str] = set()
+        known_inputs: set[str] = set()
+        known_memory: set[str] = set()
+        known_actions: set[str] = set()
+        for recorded in all_events:
+            if recorded.event_type == "permission.granted":
+                known_permissions.add(recorded.entity_id)
+            elif recorded.event_type in {"input.recorded", "input.provenance_recorded"}:
+                known_inputs.add(recorded.entity_id)
+            elif recorded.event_type in {"memory.written", "memory.read", "memory.rolled_back"}:
+                known_memory.add(recorded.entity_id)
+                recorded_key = recorded.payload.get("memory_key")
+                if isinstance(recorded_key, str) and recorded_key:
+                    known_memory.add(recorded_key)
+            elif recorded.event_type in {"action.draft_registered", "action.drafted"}:
+                known_actions.add(recorded.entity_id)
+        for field_name, requested, known in (
+            ("deny_action_ids", deny_set, known_actions),
+            ("revoke_permission_ids", revoke_set, known_permissions),
+            ("grant_overrides", set(overrides), known_permissions),
+            ("mark_inputs_untrusted", force_untrusted_inputs, known_inputs),
+            ("mark_memory_tainted", force_tainted_memory, known_memory),
+        ):
+            missing = requested - known
+            if missing:
+                missing_text = ", ".join(sorted(missing))
+                raise ValueError(f"Unknown identifier(s) in {field_name}: {missing_text}")
+        for override_pid, override in overrides.items():
+            if override.get("revoked") is False and override_pid in revoke_set:
+                raise ValueError(
+                    f"Conflicting hypotheses for permission {override_pid!r}: "
+                    "revoked is false and the permission is also in revoke_permission_ids"
+                )
     evaluations: List[Dict[str, Any]] = []
     invalidated_by_taint_actions: set[str] = set()
     revoked_in_cf_perms: List[Permission] = []
@@ -745,8 +790,8 @@ def replay_counterfactual(
                     """,
                     (
                         perm_id,
-                        str(p.get("agent_id", "")),
-                        str(p.get("action", "other")),
+                        str(ov.get("agent_id", p.get("agent_id", ""))),
+                        str(ov.get("action", p.get("action", "other"))),
                         target_pat,
                         str(p.get("granted_by", e.actor_id)),
                         ts_str,
@@ -759,18 +804,19 @@ def replay_counterfactual(
                     revoked_in_cf_perms.append(
                         Permission(
                             permission_id=perm_id,
-                            agent_id=str(p.get("agent_id", "")),
-                            action=str(p.get("action", "other")),
+                            agent_id=str(ov.get("agent_id", p.get("agent_id", ""))),
+                            action=str(ov.get("action", p.get("action", "other"))),
                             target_pattern=target_pat,
                             granted_by=str(p.get("granted_by", e.actor_id)),
                             require_untainted=req_untainted,
                         )
                     )
             elif et == "permission.revoked":
-                conn.execute(
-                    "UPDATE permissions SET revoked_at = ? WHERE permission_id = ?",
-                    (ts_str, e.entity_id),
-                )
+                if overrides.get(e.entity_id, {}).get("revoked") is not False:
+                    conn.execute(
+                        "UPDATE permissions SET revoked_at = ? WHERE permission_id = ?",
+                        (ts_str, e.entity_id),
+                    )
             elif et in {"input.recorded", "input.provenance_recorded"}:
                 is_tainted = bool(p.get("tainted")) or (e.entity_id in force_untrusted_inputs)
                 src_type = "untrusted" if is_tainted else str(p.get("source_type", "trusted"))

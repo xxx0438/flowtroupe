@@ -331,8 +331,8 @@ def test_structural_siem_has_no_duplicate_taint_logic() -> None:
 
 def test_structural_no_unfiltered_limit_on_taint_queries() -> None:
     """Structural invariant: task.assigned taint lookup filters tainted=1 in SQL with no pre-filter LIMIT."""
-    ledger_src = Path("flowtroupe/ledger.py").read_text(encoding="utf-8")
-    idx = ledger_src.index("event_type = 'task.assigned'")
+    ledger_src = Path("flowtroupe/task_taint_cache.py").read_text(encoding="utf-8")
+    idx = ledger_src.index("SELECT entity_id, payload_json FROM events WHERE event_type = 'task.assigned'")
     snippet = ledger_src[idx : idx + 220]
     assert "json_extract(payload_json, '$.tainted') = 1" in snippet
     assert "LIMIT" not in snippet
