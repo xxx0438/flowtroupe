@@ -42,6 +42,16 @@ approvers.
 
 ## Quick start (Linux)
 
+Preferred path (v0.9.0):
+
+```bash
+pip install flowtroupe
+flowtroupe init --non-interactive --template marketing-team --project-dir ./northwind --generate-admin-password
+flowtroupe up --project-dir ./northwind
+```
+
+Manual bootstrap (still supported):
+
 ```bash
 python examples/marketing_team/bootstrap.py --db ./northwind_marketing.db --keys-dir ./keys
 
@@ -97,4 +107,4 @@ or HTTP endpoint; FlowTroupe never stores X credentials.
 
 ## 快速开始
 
-见上方英文命令。通知里的链接指向控制台审批页，不含密钥或 token。SMTP 密码只从环境变量读取，不会写入日志或账本。
+推荐（v0.9.0）：`flowtroupe init --non-interactive --template marketing-team` 然后 `flowtroupe up`。也可继续使用上方手动 bootstrap 命令。通知里的链接指向控制台审批页，不含密钥或 token。SMTP 密码只从环境变量读取，不会写入日志或账本。

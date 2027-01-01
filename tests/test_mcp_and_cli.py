@@ -222,7 +222,7 @@ def test_cli_demo_and_verify(tmp_path) -> None:
     assert payload["otel_spans_exported"] >= 4
 
     db_file = str(tmp_path / "cli_test.db")
-    init_res = runner.invoke(cli_main, ["--db", db_file, "init"])
+    init_res = runner.invoke(cli_main, ["--db", db_file, "init", "--db-only"])
     assert init_res.exit_code == 0
     ver_res = runner.invoke(cli_main, ["--db", db_file, "verify"])
     assert ver_res.exit_code == 0

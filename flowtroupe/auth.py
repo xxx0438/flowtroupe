@@ -13,6 +13,7 @@ Key handling notes:
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import json
 import os
@@ -47,6 +48,7 @@ def public_key_to_str(pub: Ed25519PublicKey) -> str:
     return ED25519_PREFIX + base64.b64encode(raw).decode("ascii")
 
 
+@functools.lru_cache(maxsize=512)
 def parse_public_key(public_key_str: str) -> Ed25519PublicKey:
     if not isinstance(public_key_str, str) or not public_key_str.startswith(ED25519_PREFIX):
         raise ValueError("Invalid Ed25519 public key format (expected 'ed25519:<base64>')")

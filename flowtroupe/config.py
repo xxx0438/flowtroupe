@@ -215,8 +215,18 @@ class AgentReportConfig(BaseModel):
     keys: Dict[str, str] = Field(default_factory=dict)
 
 
+class ConsoleBindConfig(BaseModel):
+    host: str = "127.0.0.1"
+    port: int = Field(default=8765, ge=1, le=65535)
+
+
 class FlowTroupeConfig(BaseModel):
     console_base_url: str = "http://127.0.0.1:8765"
+    team_name: str = ""
+    db: str = "./flowtroupe.db"
+    policy: str = "./policy.yaml"
+    keys_dir: str = "./keys"
+    console: ConsoleBindConfig = Field(default_factory=ConsoleBindConfig)
     notifications: NotificationConfig = Field(default_factory=NotificationConfig)
     handoffs: HandoffWatchConfig = Field(default_factory=HandoffWatchConfig)
     outbound: OutboundConfig = Field(default_factory=OutboundConfig)

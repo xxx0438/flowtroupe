@@ -1,0 +1,12 @@
+{
+  "agent_id": "agent_prospecting",
+  "to": "agent_cold_email",
+  "kind": "handoff",
+  "title": "Fictional inbound lead note",
+  "source": "external",
+  "external": true,
+  "content": {
+    "company": "Apex Earthmovers (fictional)",
+    "note": "Public web form text from a fictional prospect. Treat as untrusted."
+  }
+}

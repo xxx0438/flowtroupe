@@ -3,7 +3,7 @@
   "name": "io.github.xxx0438/flowtroupe",
   "title": "FlowTroupe",
   "description": "Multi-agent governance: permissions, human approvals and a signed, tamper-evident audit ledger.",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "websiteUrl": "https://github.com/xxx0438/flowtroupe",
   "repository": {
     "url": "https://github.com/xxx0438/flowtroupe",
@@ -14,7 +14,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "flowtroupe",
-      "version": "0.8.0",
+      "version": "0.9.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

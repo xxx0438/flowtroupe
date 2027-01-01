@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flowtroupe"
-version = "0.8.0"
-description = "Cryptographically signed execution ledger, permission gate, approval notifications, dogfood adapters, and multi-user RBAC console for multi-agent workflows (MCP + A2A + LangGraph/CrewAI/AutoGen/OpenAI Agents)."
+version = "0.9.0"
+description = "Cryptographically signed execution ledger, permission gate, team onboarding wizard, approval notifications, and multi-user RBAC console for multi-agent workflows (MCP + A2A + LangGraph/CrewAI/AutoGen/OpenAI Agents)."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "AGPL-3.0-only"
@@ -66,3 +66,6 @@ flowtroupe-admin-mcp = "flowtroupe.mcp_server:main_admin"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["flowtroupe*"]
+
+[tool.setuptools.package-data]
+flowtroupe = ["templates/*.yaml", "templates/marketing_handoffs/**/*"]

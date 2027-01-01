@@ -561,6 +561,39 @@ def compute_event_hash(
     return "sha256:" + hashlib.sha256(canonical).hexdigest()
 
 
+def _clone_replay_map(src: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Copy replayed table rows without generic deepcopy."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for key, value in src.items():
+        cloned = dict(value)
+        ids = cloned.get("taint_source_ids")
+        if isinstance(ids, list):
+            cloned["taint_source_ids"] = list(ids)
+        out[key] = cloned
+    return out
+
+
+def _event_row_fingerprint(row: Any) -> Tuple[Any, ...]:
+    """Exact stored fields that feed the event hash and signature."""
+    return (
+        row["event_id"],
+        row["seq"],
+        row["entity_type"],
+        row["entity_id"],
+        row["event_type"],
+        row["task_id"],
+        row["goal_id"],
+        row["payload_json"],
+        row["occurred_at"],
+        row["recorded_at"],
+        row["prev_hash"],
+        row["event_hash"],
+        row["actor_id"],
+        row["key_id"],
+        row["signature"],
+    )
+
+
 class SQLiteStorage:
     """SQLite persistence layer with an append-only, Ed25519-signed hash-chained event table."""
 
@@ -589,6 +622,13 @@ class SQLiteStorage:
         self._migrate()
         self.conn.commit()
         self.task_taint_cache = TaskTaintCache(self.conn)
+        # Successful Ed25519 checks keyed by (seq, event_hash, public_key).
+        # event_hash binds payload + signature, so a cache hit still fail-closes
+        # if any stored field is later tampered: the hash is recomputed first.
+        self._sig_ok_cache: Dict[int, Tuple[str, str]] = {}
+        self._verified_event_fps: Dict[int, Tuple[Any, ...]] = {}
+        self._action_hash_ok: Dict[str, Tuple[str, str]] = {}
+        self._verify_snapshot: Optional[Dict[str, Any]] = None
         self.conn.commit()
 
     def _migrate(self) -> None:
@@ -806,36 +846,82 @@ class SQLiteStorage:
         replayed_memory: Dict[str, Dict[str, Any]] = {}
         ever_had_human = False
         seq_to_hash: Dict[int, str] = {}
+        verified_fps = getattr(self, "_verified_event_fps", None) or {}
+        pending_fps: Dict[int, Tuple[Any, ...]] = {}
+        prefix_intact = True
+        start_at = 0
+        snapshot = getattr(self, "_verify_snapshot", None)
+        if snapshot and len(rows) >= int(snapshot.get("count") or 0):
+            prefix_ok = True
+            cached_count = int(snapshot["count"])
+            cached_fps = snapshot.get("fps") or {}
+            for row in rows[:cached_count]:
+                seq = int(row["seq"])
+                fingerprint = _event_row_fingerprint(row)
+                if cached_fps.get(seq) != fingerprint:
+                    prefix_ok = False
+                    break
+                pending_fps[seq] = fingerprint
+            if prefix_ok:
+                replayed_principals = _clone_replay_map(snapshot["replayed_principals"])
+                replayed_permissions = _clone_replay_map(snapshot["replayed_permissions"])
+                replayed_actions = _clone_replay_map(snapshot["replayed_actions"])
+                replayed_approvals = _clone_replay_map(snapshot["replayed_approvals"])
+                replayed_tasks = _clone_replay_map(snapshot["replayed_tasks"])
+                replayed_handoffs = _clone_replay_map(snapshot["replayed_handoffs"])
+                replayed_decisions = _clone_replay_map(snapshot["replayed_decisions"])
+                replayed_outcomes = _clone_replay_map(snapshot["replayed_outcomes"])
+                replayed_costs = _clone_replay_map(snapshot["replayed_costs"])
+                replayed_metrics = _clone_replay_map(snapshot["replayed_metrics"])
+                replayed_budgets = _clone_replay_map(snapshot["replayed_budgets"])
+                replayed_inputs = _clone_replay_map(snapshot["replayed_inputs"])
+                replayed_credentials = _clone_replay_map(snapshot["replayed_credentials"])
+                replayed_memory = _clone_replay_map(snapshot["replayed_memory"])
+                ever_had_human = bool(snapshot["ever_had_human"])
+                seq_to_hash = dict(snapshot["seq_to_hash"])
+                expected_prev = snapshot["expected_prev"]
+                start_at = cached_count
+            else:
+                pending_fps = {}
+                self._verify_snapshot = None
 
-        for idx, row in enumerate(rows, start=1):
+        for idx, row in enumerate(rows[start_at:], start=start_at + 1):
             seq = int(row["seq"])
             if row["prev_hash"] != expected_prev:
+                self._verified_event_fps = {}
+                self._verify_snapshot = None
                 return (
                     False,
                     len(rows),
                     f"Chain break at seq={seq} ({row['event_id']}): prev_hash mismatch",
                 )
-            recomputed = compute_event_hash(
-                event_id=row["event_id"],
-                entity_type=row["entity_type"],
-                entity_id=row["entity_id"],
-                event_type=row["event_type"],
-                task_id=row["task_id"],
-                goal_id=row["goal_id"],
-                payload_json=row["payload_json"],
-                occurred_at=row["occurred_at"],
-                recorded_at=row["recorded_at"],
-                prev_hash=row["prev_hash"],
-                actor_id=row["actor_id"],
-                key_id=row["key_id"],
-                signature=row["signature"],
-            )
-            if recomputed != row["event_hash"]:
-                return (
-                    False,
-                    len(rows),
-                    f"Tampered event at seq={seq} ({row['event_id']}): event_hash mismatch",
+            fingerprint = _event_row_fingerprint(row)
+            skip_crypto = prefix_intact and verified_fps.get(seq) == fingerprint
+            if not skip_crypto:
+                prefix_intact = False
+                recomputed = compute_event_hash(
+                    event_id=row["event_id"],
+                    entity_type=row["entity_type"],
+                    entity_id=row["entity_id"],
+                    event_type=row["event_type"],
+                    task_id=row["task_id"],
+                    goal_id=row["goal_id"],
+                    payload_json=row["payload_json"],
+                    occurred_at=row["occurred_at"],
+                    recorded_at=row["recorded_at"],
+                    prev_hash=row["prev_hash"],
+                    actor_id=row["actor_id"],
+                    key_id=row["key_id"],
+                    signature=row["signature"],
                 )
+                if recomputed != row["event_hash"]:
+                    self._verified_event_fps = {}
+                    self._verify_snapshot = None
+                    return (
+                        False,
+                        len(rows),
+                        f"Tampered event at seq={seq} ({row['event_id']}): event_hash mismatch",
+                    )
 
             payload = json.loads(row["payload_json"])
             etype = row["event_type"]
@@ -846,6 +932,8 @@ class SQLiteStorage:
             key_id = row["key_id"]
             sig = row["signature"]
             if not actor_id or not key_id or not sig:
+                self._verified_event_fps = {}
+                self._verify_snapshot = None
                 return (
                     False,
                     len(rows),
@@ -866,6 +954,8 @@ class SQLiteStorage:
             else:
                 signer_info = replayed_principals.get(actor_id)
                 if not signer_info or not signer_info.get("public_key"):
+                    self._verified_event_fps = {}
+                    self._verify_snapshot = None
                     return (
                         False,
                         len(rows),
@@ -874,6 +964,8 @@ class SQLiteStorage:
                 pub_key = signer_info["public_key"]
                 actor_kind = signer_info["kind"]
                 if key_id != signer_info.get("key_id"):
+                    self._verified_event_fps = {}
+                    self._verify_snapshot = None
                     return (
                         False,
                         len(rows),
@@ -882,12 +974,16 @@ class SQLiteStorage:
 
             allowed_kinds = EVENT_ALLOWED_SIGNER_KINDS.get(etype)
             if allowed_kinds is None:
+                self._verified_event_fps = {}
+                self._verify_snapshot = None
                 return (
                     False,
                     len(rows),
                     f"Undeclared event type at seq={seq} ({row['event_id']}): {etype!r} has no declared signer policy",
                 )
             if actor_kind not in allowed_kinds:
+                self._verified_event_fps = {}
+                self._verify_snapshot = None
                 return (
                     False,
                     len(rows),
@@ -895,26 +991,24 @@ class SQLiteStorage:
                     f"event {etype!r} requires signer in {sorted(allowed_kinds)}, got {actor_kind!r}",
                 )
 
-            sig_bytes = compute_event_signing_bytes(
-                event_id=row["event_id"],
-                entity_type=row["entity_type"],
-                entity_id=row["entity_id"],
-                event_type=row["event_type"],
-                task_id=row["task_id"],
-                goal_id=row["goal_id"],
-                payload_json=row["payload_json"],
-                occurred_at=row["occurred_at"],
-                recorded_at=row["recorded_at"],
-                prev_hash=row["prev_hash"],
-                actor_id=actor_id,
-                key_id=key_id,
-            )
-            if not verify_raw_signature(pub_key, sig_bytes, sig):
+            if not skip_crypto and not self._cached_event_signature_ok(
+                seq=seq,
+                event_hash=str(row["event_hash"]),
+                pub_key=pub_key,
+                signature=str(sig),
+                signing_fields=row,
+                actor_id=str(actor_id),
+                key_id=str(key_id),
+            ):
+                self._verified_event_fps = {}
+                self._verify_snapshot = None
                 return (
                     False,
                     len(rows),
                     f"Invalid Ed25519 signature at seq={seq} ({row['event_id']}) for actor {actor_id!r}",
                 )
+
+            pending_fps[seq] = fingerprint
 
             # Replay all materialized state tables & audit columns.
             if etype == "principal.registered":
@@ -1160,6 +1254,8 @@ class SQLiteStorage:
             "SELECT seq FROM sqlite_sequence WHERE name = 'events'"
         ).fetchone()
         if seq_row is not None and int(seq_row["seq"]) > max_seq:
+            self._verified_event_fps = {}
+            self._verify_snapshot = None
             return (
                 False,
                 len(rows),
@@ -1180,6 +1276,8 @@ class SQLiteStorage:
                 event_count=len(rows),
             )
             if cp_err is not None:
+                self._verified_event_fps = {}
+                self._verify_snapshot = None
                 return False, len(rows), cp_err
 
         # Reconcile materialized tables against replayed event log.
@@ -1200,9 +1298,78 @@ class SQLiteStorage:
             replayed_memory=replayed_memory,
         )
         if err is not None:
+            self._verified_event_fps = {}
+            self._verify_snapshot = None
             return False, len(rows), err
 
+        self._verified_event_fps = pending_fps
+        self._verify_snapshot = {
+            "count": len(rows),
+            "fps": pending_fps,
+            "expected_prev": expected_prev,
+            "ever_had_human": ever_had_human,
+            "seq_to_hash": dict(seq_to_hash),
+            "replayed_principals": replayed_principals,
+            "replayed_permissions": replayed_permissions,
+            "replayed_actions": replayed_actions,
+            "replayed_approvals": replayed_approvals,
+            "replayed_tasks": replayed_tasks,
+            "replayed_handoffs": replayed_handoffs,
+            "replayed_decisions": replayed_decisions,
+            "replayed_outcomes": replayed_outcomes,
+            "replayed_costs": replayed_costs,
+            "replayed_metrics": replayed_metrics,
+            "replayed_budgets": replayed_budgets,
+            "replayed_inputs": replayed_inputs,
+            "replayed_credentials": replayed_credentials,
+            "replayed_memory": replayed_memory,
+        }
         return True, len(rows), None
+
+    def _cached_event_signature_ok(
+        self,
+        *,
+        seq: int,
+        event_hash: str,
+        pub_key: str,
+        signature: str,
+        signing_fields: Any,
+        actor_id: str,
+        key_id: str,
+    ) -> bool:
+        """Return True when this event's Ed25519 signature is valid.
+
+        Cache hits require the same seq, recomputed event_hash, and signer public
+        key. The hash is always recomputed by verify_chain before this lookup, so
+        a tampered payload or signature cannot reuse a previous success.
+        """
+        cache = getattr(self, "_sig_ok_cache", None)
+        if cache is None:
+            cache = {}
+            self._sig_ok_cache = cache
+        cached = cache.get(seq)
+        if cached == (event_hash, pub_key):
+            return True
+        sig_bytes = compute_event_signing_bytes(
+            event_id=signing_fields["event_id"],
+            entity_type=signing_fields["entity_type"],
+            entity_id=signing_fields["entity_id"],
+            event_type=signing_fields["event_type"],
+            task_id=signing_fields["task_id"],
+            goal_id=signing_fields["goal_id"],
+            payload_json=signing_fields["payload_json"],
+            occurred_at=signing_fields["occurred_at"],
+            recorded_at=signing_fields["recorded_at"],
+            prev_hash=signing_fields["prev_hash"],
+            actor_id=actor_id,
+            key_id=key_id,
+        )
+        ok = verify_raw_signature(pub_key, sig_bytes, signature)
+        if ok:
+            cache[seq] = (event_hash, pub_key)
+        else:
+            cache.pop(seq, None)
+        return ok
 
     def _verify_single_checkpoint(
         self,
@@ -1313,15 +1480,27 @@ class SQLiteStorage:
             FROM actions
             """
         ).fetchall():
-            try:
-                parsed_content = json.loads(r["content_json"])
-                expected_hash = compute_action_hash(r["action_type"], r["target"], parsed_content)
-            except Exception:
-                return f"State tamper detected: corrupted content_json on action {r['action_id']}"
-            if expected_hash != r["content_hash"]:
-                return (
-                    f"State tamper detected: actions.content_json does not match content_hash "
-                    f"for action {r['action_id']}"
+            cached_action = (getattr(self, "_action_hash_ok", None) or {}).get(str(r["action_id"]))
+            if cached_action == (r["content_json"], r["content_hash"], r["action_type"], r["target"]):
+                expected_hash = r["content_hash"]
+            else:
+                try:
+                    parsed_content = json.loads(r["content_json"])
+                    expected_hash = compute_action_hash(r["action_type"], r["target"], parsed_content)
+                except Exception:
+                    return f"State tamper detected: corrupted content_json on action {r['action_id']}"
+                if expected_hash != r["content_hash"]:
+                    return (
+                        f"State tamper detected: actions.content_json does not match content_hash "
+                        f"for action {r['action_id']}"
+                    )
+                if not hasattr(self, "_action_hash_ok") or self._action_hash_ok is None:
+                    self._action_hash_ok = {}
+                self._action_hash_ok[str(r["action_id"])] = (
+                    r["content_json"],
+                    r["content_hash"],
+                    r["action_type"],
+                    r["target"],
                 )
             db_actions[r["action_id"]] = {
                 "action_type": r["action_type"],

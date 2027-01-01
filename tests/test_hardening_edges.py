@@ -193,7 +193,7 @@ def test_cli_commands(tmp_path) -> None:
     alex_key = tmp_path / "alex.pem"
     cp_file = tmp_path / "cp.json"
     runner = CliRunner()
-    assert runner.invoke(main, ["--db", db, "init"]).exit_code == 0
+    assert runner.invoke(main, ["--db", db, "init", "--db-only"]).exit_code == 0
     with RunLedger(db) as ledger:
         keys = register_keys(ledger)
         keys["human_alex"].save(alex_key)

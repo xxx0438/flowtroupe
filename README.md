@@ -68,22 +68,29 @@ flowtroupe examples run 03 --db ./research_rollback.db
 
 ---
 
-### Quickstart: Multi-User Console Setup
+### Quickstart: three commands
 
 ```bash
-# 1. Bootstrap the first human admin account (creates an encrypted per-user Ed25519 key)
-flowtroupe --db ./ledger.db users create --admin alice --display-name "Alice (Admin)"
-
-# 2. Add teammates with least-privilege roles (approver, operator, viewer)
-flowtroupe --db ./ledger.db users create --role approver bob --display-name "Bob (Approver)" --admin-user alice
-flowtroupe --db ./ledger.db users create --role operator carol --display-name "Carol (Operator)" --admin-user alice
-flowtroupe --db ./ledger.db users create --role viewer dave --display-name "Dave (Viewer)" --admin-user alice
-
-# 3. Launch the multi-user web console (SQLite or PostgreSQL DSN)
-flowtroupe --db ./ledger.db ui
-# PostgreSQL:
-# flowtroupe --db "postgresql://user:pass@127.0.0.1:5432/flowtroupe" ui
+pip install flowtroupe
+flowtroupe init
+flowtroupe up
 ```
+
+`flowtroupe init` asks for the project directory, team name, humans, agents, outbound actions that need approval, notifier, handoff directory, and console port. It generates principal keys (`0600` files in a `0700` directory), registers principals, writes `policy.yaml` and `flowtroupe.yaml`, creates a console admin, and prints next steps. The admin password is prompted or generated and shown once; it is never written to disk in plaintext. Secrets belong only in environment variables named in `.env.example`.
+
+Non-interactive mode for CI and agents:
+
+```bash
+flowtroupe init --non-interactive --template marketing-team --project-dir ./team --generate-admin-password
+# flags: --human id:Name:email:role  --agent id:Name:draft,research  --outbound email,x,publish
+# or: flowtroupe init --answers ./answers.yaml --non-interactive
+flowtroupe up --project-dir ./team
+flowtroupe doctor --project-dir ./team
+```
+
+Templates: `marketing-team`, `support`, `research`, `blank`. Existing files are left untouched unless you pass `--force` (previous files are backed up). `flowtroupe up` starts the console, notifier, handoff watcher, and report server together; `--only` / `--skip` select components. `flowtroupe status` and `flowtroupe doctor` check config, key permissions, required env var names (values are never printed), ledger reachability, chain verification, and ports.
+
+The older manual path still works: `flowtroupe users create --admin ...` then `flowtroupe ui`. PostgreSQL: `flowtroupe --db "postgresql://user:pass@127.0.0.1:5432/flowtroupe" ui`.
 
 #### RBAC Roles
 
@@ -293,18 +300,29 @@ flowtroupe examples list
 flowtroupe examples run 01 --db ./support_refund.db
 ```
 
-### 多人管理台快速部署
+### 三步快速开始
 
 ```bash
-# 1. 创建首位管理员账号
-flowtroupe --db ./ledger.db users create --admin connie --display-name "Connie (管理员)"
-
-# 2. 按最小权限创建团队成员（approver / operator / viewer）
-flowtroupe --db ./ledger.db users create --role approver maya --display-name "Maya (审批人)" --admin-user connie
-
-# 3. 启动多人管理台（支持 SQLite 或 PostgreSQL）
-flowtroupe --db ./ledger.db ui
+pip install flowtroupe
+flowtroupe init
+flowtroupe up
 ```
+
+`flowtroupe init` 会询问项目目录、团队名称、人员、智能体、需审批的对外动作、通知方式、交接目录和控制台端口，并生成密钥（密钥文件 `0600`，目录 `0700`）、登记主体、写入 `policy.yaml` 与 `flowtroupe.yaml`、创建控制台管理员。管理员密码可交互输入或自动生成并只显示一次，不会以明文写入磁盘。密钥只通过 `.env.example` 中列出的环境变量名提供。
+
+CI / 智能体可用非交互模式：
+
+```bash
+flowtroupe init --non-interactive --template marketing-team --project-dir ./team --generate-admin-password
+# 参数：--human id:Name:email:role  --agent id:Name:draft,research  --outbound email,x,publish
+# 或：flowtroupe init --answers ./answers.yaml --non-interactive
+flowtroupe up --project-dir ./team
+flowtroupe doctor --project-dir ./team
+```
+
+模板：`marketing-team`、`support`、`research`、`blank`。已有文件默认不覆盖，除非加上 `--force`（会先备份）。`flowtroupe up` 在同一进程中启动控制台、通知器、交接监视与汇报服务；可用 `--only` / `--skip`。`flowtroupe status` 与 `flowtroupe doctor` 检查配置、密钥权限、环境变量名（不打印值）、账本连通、哈希链和端口。
+
+仍可手动执行 `flowtroupe users create --admin ...` 再运行 `flowtroupe ui`。PostgreSQL：`flowtroupe --db "postgresql://user:pass@127.0.0.1:5432/flowtroupe" ui`。
 
 旧版单密钥模式（`--as/--key-file`）仍保留为废弃兼容路径；推荐尽快迁移至多人账号模式。URL `?token=` 登录已在 v0.6.0 移除，自动化场景请使用 `flowtroupe users token create` 生成按角色受限的 API Token 并通过 `Authorization: Bearer` 请求头传递。
 

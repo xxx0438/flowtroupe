@@ -1,0 +1,15 @@
+# Blank onboarding template. Fill in real team members after init if needed.
+team_name: FlowTroupe team
+console_port: 8765
+handoff_dir: ./handoffs
+notifier: stdout
+outbound_approval:
+  - email
+  - x
+  - publish
+humans:
+  - id: human_admin
+    display_name: Team admin
+    email: admin@example.invalid
+    role: admin
+agents: []
