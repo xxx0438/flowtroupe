@@ -824,19 +824,24 @@ def test_metrics_partial_tokens_linked_costs_and_pdf_fallback(tmp_path: Path, mo
         assert metrics["run"]["duration_ms"] == 11
         from flowtroupe.export_run import render_run_pdf
 
-        raw = render_run_pdf(
-            {
-                "lang": "en",
-                "title": "Broken",
-                "verification": {"ok": False, "error": "nope", "events": 0},
-                "story": {"summary": []},
-                "metrics": {"run": {}, "agents": []},
-                "flow": {"lanes": [], "steps": []},
-                "approvals": [],
-                "timeline": [],
-            }
-        )
-        assert raw.startswith(b"%PDF")
+        report = {
+            "lang": "en",
+            "title": "Broken",
+            "verification": {"ok": False, "error": "nope", "events": 0},
+            "story": {"summary": []},
+            "metrics": {"run": {}, "agents": []},
+            "flow": {"lanes": [], "steps": []},
+            "approvals": [],
+            "timeline": [],
+        }
+        try:
+            import reportlab  # noqa: F401
+        except ImportError:
+            with pytest.raises(PdfExportUnavailable):
+                render_run_pdf(report)
+        else:
+            raw = render_run_pdf(report)
+            assert raw.startswith(b"%PDF")
     finally:
         ledger.close()
 
