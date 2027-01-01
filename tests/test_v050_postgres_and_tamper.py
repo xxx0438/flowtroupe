@@ -173,7 +173,17 @@ def _pg_worker_process(dsn: str, goal_id: str, worker_idx: int, pem: str, count:
     reason="Set FLOWTROUPE_TEST_POSTGRES_DSN to run real PostgreSQL multi-process concurrency tests",
 )
 def test_postgres_real_multiprocess_concurrency_and_tamper() -> None:
+    import uuid
+
+    import psycopg
+
     dsn = os.environ["FLOWTROUPE_TEST_POSTGRES_DSN"]
+    # Use a fresh schema so the test is repeatable and never touches existing tables
+    # (it deliberately tampers with and drops triggers on its own events table).
+    schema = "ft_conc_" + uuid.uuid4().hex[:8]
+    with psycopg.connect(dsn, autocommit=True) as c:
+        c.execute(f"CREATE SCHEMA {schema}")
+    dsn = dsn + ("&" if "?" in dsn else "?") + f"options=-csearch_path%3D{schema}"
     human = SigningKey.generate("human_pg")
     workers = [SigningKey.generate(f"agent_{i}") for i in range(4)]
 
@@ -208,7 +218,8 @@ def test_postgres_real_multiprocess_concurrency_and_tamper() -> None:
 
         # Verify fail-closed tamper response on Postgres as well
         ledger.grant_permission(agent_id="agent_0", action="email", target_pattern="*@example.com", actor=human)
-        t_last = ledger.list_tasks(goal_id=goal_id)[0]
+        # Pick a task assigned to agent_0 (list order among equal timestamps is not stable).
+        t_last = next(t for t in ledger.list_tasks(goal_id=goal_id) if t.to_principal_id == "agent_0")
         act = ledger.register_action_draft(
             task_id=t_last.task_id,
             action_type=ActionType.EMAIL,

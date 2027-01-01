@@ -8,6 +8,8 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 
 ## [Unreleased]
 
+- **Review fixes for v0.5.0**: framework adapters now gate **all** tool calls by default (fail closed); tools that are safe to run ungated must be listed in the new `read_only_tools` option, missing/unknown tool names are always gated, and an explicit `side_effect_tools` list still narrows gating to the listed names. The AutoGen adapter now recognizes AutoGen Core `FunctionCall` tool messages (`name` + `arguments`). A CrewAI adapter entered as a context manager only governs tool calls made inside its own `with` block, so concurrent crews in the same process are no longer evaluated or recorded under another adapter's principal. `flowtroupe ui` rejects requests whose `Host` header is not a loopback name when bound to loopback (DNS-rebinding protection), escapes quotes in rendered ledger fields, and compares non-ASCII tokens without error. The PostgreSQL backend makes `checkpoints` append-only and blocks `TRUNCATE` on `events` and `checkpoints`, matching SQLite. Added the 5-minute quickstart (EN + ZH) to `README.md`, and CI now runs the live PostgreSQL tests against a Postgres service.
+
 ## [0.5.0] - 2027-01-01
 
 - **5-minute quickstart & realistic fictional examples**: added end-to-end quickstart in `README.md` (EN + ZH) and 3 runnable fictional scenarios in `examples/` (customer-support out-of-scope refund gate, procurement budget & vendor guard, multi-agent research handoff with shared-memory rollback).

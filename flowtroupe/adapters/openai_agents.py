@@ -36,6 +36,7 @@ class FlowTroupeOpenAIAgentsHooks(_RunHooks):  # type: ignore[type-arg]
         target_extractor: Optional[Callable[[str, Any], str]] = None,
         taint_tool_outputs: bool = False,
         untrusted_tools: Optional[Sequence[str]] = None,
+        read_only_tools: Optional[Sequence[str]] = None,
         agent_principal_map: Optional[Mapping[str, str]] = None,
     ) -> None:
         self.bridge = AdapterBridge(
@@ -47,6 +48,7 @@ class FlowTroupeOpenAIAgentsHooks(_RunHooks):  # type: ignore[type-arg]
             target_extractor=target_extractor,
             taint_tool_outputs=taint_tool_outputs,
             untrusted_tools=untrusted_tools,
+            read_only_tools=read_only_tools,
         )
         self.agent_principal_map = dict(agent_principal_map or {})
 
@@ -88,6 +90,7 @@ def openai_agents_hooks(
     target_extractor: Optional[Callable[[str, Any], str]] = None,
     taint_tool_outputs: bool = False,
     untrusted_tools: Optional[Sequence[str]] = None,
+    read_only_tools: Optional[Sequence[str]] = None,
     agent_principal_map: Optional[Mapping[str, str]] = None,
 ) -> FlowTroupeOpenAIAgentsHooks:
     """One-line helper returning OpenAI Agents SDK RunHooks bound to FlowTroupe."""
@@ -100,5 +103,6 @@ def openai_agents_hooks(
         target_extractor=target_extractor,
         taint_tool_outputs=taint_tool_outputs,
         untrusted_tools=untrusted_tools,
+        read_only_tools=read_only_tools,
         agent_principal_map=agent_principal_map,
     )

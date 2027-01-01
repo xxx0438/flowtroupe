@@ -14,6 +14,9 @@ from flowtroupe.errors import ApprovalRequiredError
 from flowtroupe.ledger import RunLedger
 from flowtroupe.models import Action, ActionType, InputSourceType, Task, TaskStatus
 
+# Placeholder names adapters substitute when a framework does not surface the tool name.
+_UNKNOWN_TOOL_NAMES = frozenset({"tool", "unknown", "unknown_tool"})
+
 DEFAULT_SIDE_EFFECT_TOOLS: Dict[str, ActionType] = {
     "send_email": ActionType.EMAIL,
     "email": ActionType.EMAIL,
@@ -103,13 +106,21 @@ class AdapterBridge:
         target_extractor: Optional[Callable[[str, Any], str]] = None,
         taint_tool_outputs: bool = False,
         untrusted_tools: Optional[Sequence[str]] = None,
+        read_only_tools: Optional[Sequence[str]] = None,
     ) -> None:
         self.ledger = ledger
         self.actor = actor
         self.goal_id = goal_id
+        # None => fail-closed default: every tool call is gated unless it is named in
+        # read_only_tools. An explicit side_effect_tools list narrows gating to those names
+        # (plus unknown/missing tool names, which are always gated).
+        self._explicit_side_effect_tools = side_effect_tools is not None
         self.side_effect_tools: Dict[str, ActionType] = _normalize_side_effect_tools(
             side_effect_tools
         )
+        self.read_only_tools: Set[str] = {
+            str(t).strip().lower() for t in (read_only_tools or ())
+        }
         self.target_extractor = target_extractor or _extract_target
         self.taint_tool_outputs = taint_tool_outputs
         self.untrusted_tools: Set[str] = {
@@ -140,8 +151,22 @@ class AdapterBridge:
     def current_task_id(self) -> Optional[str]:
         return self._current_task_id
 
-    def is_side_effect_tool(self, tool_name: str) -> bool:
-        return tool_name.strip().lower() in self.side_effect_tools
+    def is_side_effect_tool(self, tool_name: Optional[str]) -> bool:
+        """Return True when a tool call must pass the permission gate.
+
+        Missing, blank, or placeholder ("tool") names are always gated (fail closed).
+        Tools listed in read_only_tools are never gated. Otherwise, with the default
+        configuration every tool is gated; with an explicit side_effect_tools list only
+        the listed names are gated.
+        """
+        name = (tool_name or "").strip().lower()
+        if not name or name in _UNKNOWN_TOOL_NAMES:
+            return True
+        if name in self.read_only_tools:
+            return False
+        if self._explicit_side_effect_tools:
+            return name in self.side_effect_tools
+        return True
 
     def action_type_for_tool(self, tool_name: str) -> ActionType:
         return self.side_effect_tools.get(tool_name.strip().lower(), ActionType.OTHER)
@@ -186,21 +211,22 @@ class AdapterBridge:
 
     def gate_tool_call(
         self,
-        tool_name: str,
+        tool_name: Optional[str],
         tool_input: Any,
         *,
         task_id: Optional[str] = None,
     ) -> Optional[Action]:
         """Draft and gate a side-effecting tool call; non-side-effect calls return None."""
-        tid = task_id or self.ensure_task(title=f"tool:{tool_name}")
+        name = (tool_name or "").strip() or "unknown_tool"
+        tid = task_id or self.ensure_task(title=f"tool:{name}")
         if not self.is_side_effect_tool(tool_name):
             return None
-        action_type = self.action_type_for_tool(tool_name)
-        target = self.target_extractor(tool_name, tool_input)
+        action_type = self.action_type_for_tool(name)
+        target = self.target_extractor(name, tool_input)
         draft = self.ledger.register_action_draft(
             task_id=tid,
             action_type=action_type,
-            action_label=tool_name.strip().lower(),
+            action_label=name.lower(),
             target=target,
             content={"tool": tool_name, "input": tool_input},
             actor=self.actor,
