@@ -38,6 +38,7 @@ def test_adapter_bridge_gates_side_effects_and_leaves_humans_ungated() -> None:
             goal_id=goal_id,
             task_id=task_id,
             taint_tool_outputs=True,
+            read_only_tools=["search_docs"],
         )
 
         # Non-side-effect tool is allowed without drafting an action
@@ -96,6 +97,7 @@ def test_langgraph_callback_steps_gating_and_errors() -> None:
             goal_id=goal_id,
             task_id=task_id,
             untrusted_tools=["fetch_page"],
+            read_only_tools=["fetch_page"],
         )
         assert isinstance(cb, FlowTroupeLangGraphCallback)
         cb.on_chain_start({"name": "triage_node"}, {"msg": "hi"}, run_id="r1")
@@ -167,6 +169,7 @@ def test_openai_agents_hooks_lifecycle_handoff_and_gating() -> None:
             goal_id=goal_id,
             task_id=task_id,
             agent_principal_map={"LeadAgent": "agent_lead"},
+            read_only_tools=["lookup_order"],
         )
         assert isinstance(hooks, FlowTroupeOpenAIAgentsHooks)
 

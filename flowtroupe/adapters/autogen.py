@@ -24,11 +24,22 @@ except ImportError:  # pragma: no cover - optional extra
         """Sentinel fallback when autogen-core is not installed."""
 
 
+def _is_function_call(message: Any) -> bool:
+    """Detect AutoGen Core FunctionCall messages (tool invocations sent to a ToolAgent)."""
+    if type(message).__name__ == "FunctionCall":
+        return True
+    if isinstance(message, Mapping):
+        return "name" in message and "arguments" in message and "id" in message
+    return all(hasattr(message, attr) for attr in ("name", "arguments", "id")) and not hasattr(
+        message, "content"
+    )
+
+
 class FlowTroupeAutoGenIntervention(_DefaultInterventionHandler):
     """AutoGen Core InterventionHandler that records handoffs and gates side-effect messages.
 
     Pass directly to SingleThreadedAgentRuntime(intervention_handlers=[FlowTroupeAutoGenIntervention(...)]).
-    Messages with a tool_name attribute or dict key matching side_effect_tools are gated
+    Messages with a tool_name attribute or dict key, and AutoGen FunctionCall messages, are gated
     before delivery; blocked messages either drop (DropMessage) or raise ApprovalRequiredError.
     """
 
@@ -43,6 +54,7 @@ class FlowTroupeAutoGenIntervention(_DefaultInterventionHandler):
         target_extractor: Optional[Callable[[str, Any], str]] = None,
         taint_tool_outputs: bool = False,
         untrusted_tools: Optional[Sequence[str]] = None,
+        read_only_tools: Optional[Sequence[str]] = None,
         agent_principal_map: Optional[Mapping[str, str]] = None,
         raise_on_block: bool = False,
     ) -> None:
@@ -55,6 +67,7 @@ class FlowTroupeAutoGenIntervention(_DefaultInterventionHandler):
             target_extractor=target_extractor,
             taint_tool_outputs=taint_tool_outputs,
             untrusted_tools=untrusted_tools,
+            read_only_tools=read_only_tools,
         )
         self.agent_principal_map = dict(agent_principal_map or {})
         self.raise_on_block = raise_on_block
@@ -68,6 +81,16 @@ class FlowTroupeAutoGenIntervention(_DefaultInterventionHandler):
         elif hasattr(message, "tool_name"):
             tool_name = str(getattr(message, "tool_name"))
             tool_input = getattr(message, "tool_input", message)
+        elif _is_function_call(message):
+            # autogen_core.FunctionCall (ToolAgent protocol) carries `name` + `arguments`.
+            if isinstance(message, Mapping):
+                tool_name = str(message.get("name") or "")
+                tool_input = message.get("arguments", message)
+            else:
+                tool_name = str(getattr(message, "name", "") or "")
+                tool_input = getattr(message, "arguments", message)
+            if not tool_name.strip():
+                tool_name = "unknown_tool"
 
         if tool_name and self.bridge.is_side_effect_tool(tool_name):
             try:
@@ -108,6 +131,7 @@ def autogen_intervention(
     target_extractor: Optional[Callable[[str, Any], str]] = None,
     taint_tool_outputs: bool = False,
     untrusted_tools: Optional[Sequence[str]] = None,
+    read_only_tools: Optional[Sequence[str]] = None,
     agent_principal_map: Optional[Mapping[str, str]] = None,
     raise_on_block: bool = False,
 ) -> FlowTroupeAutoGenIntervention:
@@ -121,6 +145,7 @@ def autogen_intervention(
         target_extractor=target_extractor,
         taint_tool_outputs=taint_tool_outputs,
         untrusted_tools=untrusted_tools,
+        read_only_tools=read_only_tools,
         agent_principal_map=agent_principal_map,
         raise_on_block=raise_on_block,
     )

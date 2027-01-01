@@ -38,6 +38,7 @@ class FlowTroupeLangGraphCallback(_BaseCallbackHandler):
         target_extractor: Optional[Callable[[str, Any], str]] = None,
         taint_tool_outputs: bool = False,
         untrusted_tools: Optional[Sequence[str]] = None,
+        read_only_tools: Optional[Sequence[str]] = None,
     ) -> None:
         super().__init__()
         self.bridge = AdapterBridge(
@@ -49,6 +50,7 @@ class FlowTroupeLangGraphCallback(_BaseCallbackHandler):
             target_extractor=target_extractor,
             taint_tool_outputs=taint_tool_outputs,
             untrusted_tools=untrusted_tools,
+            read_only_tools=read_only_tools,
         )
         self._tool_names_by_run: Dict[str, str] = {}
 
@@ -120,6 +122,7 @@ def wrap_langgraph(
     target_extractor: Optional[Callable[[str, Any], str]] = None,
     taint_tool_outputs: bool = False,
     untrusted_tools: Optional[Sequence[str]] = None,
+    read_only_tools: Optional[Sequence[str]] = None,
 ) -> FlowTroupeLangGraphCallback:
     """One-line helper returning a LangGraph callback handler bound to a FlowTroupe ledger."""
     return FlowTroupeLangGraphCallback(
@@ -131,4 +134,5 @@ def wrap_langgraph(
         target_extractor=target_extractor,
         taint_tool_outputs=taint_tool_outputs,
         untrusted_tools=untrusted_tools,
+        read_only_tools=read_only_tools,
     )

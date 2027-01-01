@@ -44,16 +44,42 @@ Run the test suite:
     pytest -W error::ResourceWarning --cov=flowtroupe
 
 
+### 5-Minute Quickstart
+
+Fictional data only; no API keys required. About five minutes from a clean environment:
+
+1. Install (from PyPI once published, or from a locally built wheel):
+
+       pip install flowtroupe
+       # or: pip install dist/flowtroupe-0.5.0-py3-none-any.whl
+
+2. From a repository checkout (`git clone https://github.com/xxx0438/flowtroupe && cd flowtroupe`), record a first run with the fictional customer-support example (an out-of-scope refund email is blocked by the gate; a human-approved escalation ticket executes):
+
+       python examples/01_customer_support_refund_gate.py --db ./support_refund.db
+
+   (From a PyPI install without the repository, `flowtroupe demo` records an equivalent fictional run into `./flowtroupe.db`.)
+
+3. Verify the signed hash chain:
+
+       flowtroupe --db ./support_refund.db verify
+
+4. Inspect the run in the read-only local web timeline (binds `127.0.0.1` by default; open http://127.0.0.1:8765):
+
+       flowtroupe --db ./support_refund.db ui
+
+More scenarios: [`examples/`](examples/README.md).
+
+
 ## One-Line Framework Adapters
 
-Optional extras keep the core dependency footprint light (`pip install 'flowtroupe[langgraph]'`, `'flowtroupe[crewai]'`, `'flowtroupe[openai-agents]'`, `'flowtroupe[autogen]'`). Every adapter routes side-effecting tool calls through `register_action_draft` + `execute_action` (enforcing human grants and taint rules while leaving human/CI principals ungated).
+Optional extras keep the core dependency footprint light (`pip install 'flowtroupe[langgraph]'`, `'flowtroupe[crewai]'`, `'flowtroupe[openai-agents]'`, `'flowtroupe[autogen]'`). By default every adapter gates **all** tool calls (fail closed) through `register_action_draft` + `execute_action` (enforcing human grants and taint rules while leaving human/CI principals ungated).
 
 | Framework | One-line integration | What it captures | Known limits |
 |---|---|---|---|
-| **LangGraph / LangChain** (`flowtroupe[langgraph]`) | `graph.invoke(state, config={"callbacks": [wrap_langgraph(ledger, actor=key, goal_id=goal.goal_id)]})` | Chain/node steps (`on_chain_start`/`end`), side-effect tool gating (`on_tool_start`, raises `ApprovalRequiredError` before execution), tool results/errors (`on_tool_end`/`error`), optional untrusted output tainting. | Only intercepts tools invoked through LangChain/LangGraph callbacks; raw Python side effects inside custom nodes bypass callbacks unless wrapped. |
-| **CrewAI** (`flowtroupe[crewai]`) | `with attach_crewai(ledger, actor=key, goal_id=goal.goal_id): crew.kickoff()` | Global `before_tool_call` (returns `False` or raises on blocked side effects) and `after_tool_call` (records outcomes and optional untrusted tool outputs). | CrewAI hooks are process-global; use the context manager so hooks unregister cleanly. Non-tool LLM prose or direct Python calls outside CrewAI tools are not intercepted. |
+| **LangGraph / LangChain** (`flowtroupe[langgraph]`) | `graph.invoke(state, config={"callbacks": [wrap_langgraph(ledger, actor=key, goal_id=goal.goal_id)]})` | Chain/node steps (`on_chain_start`/`end`), side-effect tool gating (`on_tool_start`, raises `ApprovalRequiredError` before execution), tool results/errors (`on_tool_end`/`error`), optional untrusted output tainting. | Only intercepts tools invoked through LangChain/LangGraph callbacks; raw Python side effects inside custom nodes bypass callbacks unless wrapped. Tools that are safe to run ungated must be listed in `read_only_tools`; missing or unknown tool names are always gated. |
+| **CrewAI** (`flowtroupe[crewai]`) | `with attach_crewai(ledger, actor=key, goal_id=goal.goal_id): crew.kickoff()` | Global `before_tool_call` (returns `False` or raises on blocked side effects) and `after_tool_call` (records outcomes and optional untrusted tool outputs). | CrewAI hooks are process-global; use the context manager so hooks unregister cleanly. Non-tool LLM prose or direct Python calls outside CrewAI tools are not intercepted. When entered as a context manager, the adapter only governs tool calls made inside its own `with` block, so concurrent crews in the same process are not attributed to it; calling `install()` directly keeps process-global behavior. |
 | **OpenAI Agents SDK** (`flowtroupe[openai-agents]`) | `await Runner.run(agent, prompt, hooks=openai_agents_hooks(ledger, actor=key, goal_id=goal.goal_id))` | Agent lifecycle (`on_agent_start`/`end`), cross-agent handoffs (`on_handoff` -> `assign_task`), tool start gating (`on_tool_start`), and tool end results (`on_tool_end`). | `RunHooks.on_tool_start` receives `RunContextWrapper` rather than parsed tool kwargs unless surfaced on `context`; custom `target_extractor` or `side_effect_tools` lets callers refine target matching. |
-| **AutoGen Core** (`flowtroupe[autogen]`) | `SingleThreadedAgentRuntime(intervention_handlers=[autogen_intervention(ledger, actor=key, goal_id=goal.goal_id)])` | Inter-agent sends/publishes (`on_send`/`on_publish` -> `assign_task` handoffs), side-effect message gating (returns `DropMessage` or raises `ApprovalRequiredError`), and responses (`on_response`). | Gates messages carrying a `tool_name` attribute/key; arbitrary opaque messages without `tool_name` are recorded as handoffs rather than blocked as side effects. |
+| **AutoGen Core** (`flowtroupe[autogen]`) | `SingleThreadedAgentRuntime(intervention_handlers=[autogen_intervention(ledger, actor=key, goal_id=goal.goal_id)])` | Inter-agent sends/publishes (`on_send`/`on_publish` -> `assign_task` handoffs), side-effect message gating (returns `DropMessage` or raises `ApprovalRequiredError`), and responses (`on_response`). | Gates messages carrying a `tool_name` attribute/key and AutoGen `FunctionCall` tool messages (`name` + `arguments`); other opaque messages without a tool name are recorded as handoffs rather than blocked as side effects. |
 
 ## CLI Overview
 
@@ -102,6 +128,16 @@ Bound to a registered **human** principal's Ed25519 key:
 - **反事实假设与写入归属**：`grant_overrides` 支持修改 `agent_id`、`action`、`target_pattern`、`require_untainted`、`expires_at` 和 `revoked`；不支持的覆盖字段或未知的动作、权限、输入、记忆标识会引发 `ValueError`。智能体只能为自己发起或分配给自己的任务记录成本、结果、凭证使用、BoxRouter 执行记录和决策引用，并且只能记录归属于自身的成本；人类和 CI 可以将成本归属于其他主体。任务及其祖先任务的污点会被缓存，并在输入、记忆、任务交接或任务层级发生变化时更新。
 
 - **一线框架单行适配器**：通过可选扩展 `flowtroupe[langgraph]`、`flowtroupe[crewai]`、`flowtroupe[openai-agents]`、`flowtroupe[autogen]` 接入各框架回调/钩子，自动记录步骤、交接与工具结果，并将副作用工具调用统一送入 FlowTroupe 权限审批闸门（人类与 CI 不受拦截；未通过框架钩子直接执行的原生 Python 调用不在拦截范围内）。
+
+### 5 分钟快速开始
+
+仅使用虚构数据，无需任何 API 密钥：
+
+1. 安装：`pip install flowtroupe`（或安装本地构建的 wheel）。
+2. 在仓库检出目录中（`git clone https://github.com/xxx0438/flowtroupe && cd flowtroupe`）记录第一次运行：`python examples/01_customer_support_refund_gate.py --db ./support_refund.db`（未克隆仓库时可用 `flowtroupe demo`）。
+3. 校验签名哈希链：`flowtroupe --db ./support_refund.db verify`。
+4. 在只读本地 Web 时间线中查看：`flowtroupe --db ./support_refund.db ui`，浏览器打开 http://127.0.0.1:8765 。
+
 
 ## MCP directories
 

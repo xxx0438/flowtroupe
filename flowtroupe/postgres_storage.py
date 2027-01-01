@@ -136,6 +136,18 @@ $ft_fn$ LANGUAGE plpgsql""",
             """CREATE TRIGGER trg_events_no_mutation
 BEFORE UPDATE OR DELETE ON events
 FOR EACH ROW EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
+            "DROP TRIGGER IF EXISTS trg_events_no_truncate ON events",
+            """CREATE TRIGGER trg_events_no_truncate
+BEFORE TRUNCATE ON events
+FOR EACH STATEMENT EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
+            "DROP TRIGGER IF EXISTS trg_checkpoints_no_mutation ON checkpoints",
+            """CREATE TRIGGER trg_checkpoints_no_mutation
+BEFORE UPDATE OR DELETE ON checkpoints
+FOR EACH ROW EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
+            "DROP TRIGGER IF EXISTS trg_checkpoints_no_truncate ON checkpoints",
+            """CREATE TRIGGER trg_checkpoints_no_truncate
+BEFORE TRUNCATE ON checkpoints
+FOR EACH STATEMENT EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
         ]
     )
     return stmts
