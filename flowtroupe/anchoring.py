@@ -204,6 +204,8 @@ class DirectoryAnchorBackend(AnchorBackend):
     def __init__(self, directory: str | Path) -> None:
         self.directory = Path(directory)
         _refuse_symlink(self.directory)
+        if self.directory.exists() and not self.directory.is_dir():
+            raise AnchorError("Anchor directory is not a directory: " + str(self.directory))
         self.directory.mkdir(parents=True, exist_ok=True)
         _refuse_symlink(self.directory)
         if not self.directory.is_dir():

@@ -16,10 +16,12 @@ from click.testing import CliRunner
 
 from flowtroupe.anchoring import (
     AnchorBackendNotImplemented,
+    AnchorError,
     DirectoryAnchorBackend,
     UnimplementedAnchorBackend,
     attach_anchoring_from_config,
     backend_from_config,
+    parse_anchor_record,
 )
 from flowtroupe.cli import main as cli_main
 from flowtroupe.config import FlowTroupeConfig
@@ -356,3 +358,67 @@ def test_classify_verify_failure_codes() -> None:
     assert classify_verify_failure("Ledger rollback detected against anchored checkpoint x") == "rollback"
     assert classify_verify_failure("Tail truncation detected: sqlite_sequence=3") == "truncation"
     assert classify_verify_failure("Tampered event at seq=2") == "modification"
+
+
+def test_anchor_backend_fail_closed_paths(tmp_path: Path) -> None:
+    with pytest.raises(AnchorError, match="not a JSON object"):
+        parse_anchor_record("nope", source="bad")  # type: ignore[arg-type]
+    with pytest.raises(AnchorError, match="not a flowtroupe-anchor-v1"):
+        parse_anchor_record({"hello": "world"}, source="bad")
+    with pytest.raises(AnchorError, match="missing a checkpoint"):
+        parse_anchor_record({"format": "flowtroupe-anchor-v1", "checkpoint": "x"}, source="bad")
+    with pytest.raises(AnchorError, match="public_keys must be a list"):
+        parse_anchor_record(
+            {"format": "flowtroupe-anchor-v1", "checkpoint": {}, "public_keys": "x"},
+            source="bad",
+        )
+
+    backend = DirectoryAnchorBackend(tmp_path / "ok-anchors")
+    with pytest.raises(AnchorError, match="Invalid checkpoint_id"):
+        backend.fetch("../escape")
+    with pytest.raises(AnchorError, match="not found"):
+        backend.fetch("chk_missing")
+
+    not_dir = tmp_path / "not-a-dir"
+    not_dir.write_text("file", encoding="utf-8")
+    with pytest.raises(AnchorError, match="not a directory"):
+        DirectoryAnchorBackend(not_dir)
+
+    with pytest.raises(AnchorError, match="requires anchoring.directory"):
+        backend_from_config(backend="directory")
+    with pytest.raises(AnchorError, match="Unknown anchoring backend"):
+        backend_from_config(backend="not-a-backend")
+    assert backend_from_config(backend="none") is None
+
+    unimplemented = UnimplementedAnchorBackend("s3_object_lock")
+    with pytest.raises(AnchorBackendNotImplemented):
+        unimplemented.publish({})
+    with pytest.raises(AnchorBackendNotImplemented):
+        unimplemented.fetch("chk_x")
+    with pytest.raises(AnchorError, match="Unknown unimplemented"):
+        UnimplementedAnchorBackend("directory")
+
+    ledger = RunLedger(":memory:")
+    with ledger:
+        attach_anchoring_from_config(ledger, object())
+        cfg = FlowTroupeConfig()
+        attach_anchoring_from_config(ledger, cfg)
+        assert ledger.require_anchored_checkpoint is False
+        with pytest.raises(AnchorError, match="backend is none"):
+            attach_anchoring_from_config(
+                ledger,
+                FlowTroupeConfig.model_construct(
+                    anchoring=type("A", (), {"backend": "none", "required": True, "directory": None})()
+                ),
+            )
+        with pytest.raises(AnchorBackendNotImplemented, match="not implemented"):
+            attach_anchoring_from_config(
+                ledger,
+                FlowTroupeConfig.model_construct(
+                    anchoring=type(
+                        "A",
+                        (),
+                        {"backend": "s3_object_lock", "required": False, "directory": None},
+                    )()
+                ),
+            )
