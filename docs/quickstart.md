@@ -7,14 +7,14 @@ FlowTroupe is AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu. This tutorial uses cl
 On Linux or macOS:
 
 ```bash
-curl -fsSL https://xxx0438.github.io/flowtroupe/install.sh | sh
+curl --proto '=https' --tlsv1.2 -fsSL https://xxx0438.github.io/flowtroupe/install.sh | sh
 ```
 
 Verify first if you prefer:
 
 ```bash
-curl -fsSL https://xxx0438.github.io/flowtroupe/install.sh -o install.sh
-curl -fsSL https://xxx0438.github.io/flowtroupe/install.sh.sha256 -o install.sh.sha256
+curl --proto '=https' --tlsv1.2 -fsSL https://xxx0438.github.io/flowtroupe/install.sh -o install.sh
+curl --proto '=https' --tlsv1.2 -fsSL https://xxx0438.github.io/flowtroupe/install.sh.sha256 -o install.sh.sha256
 sha256sum -c install.sh.sha256
 sh install.sh
 ```
@@ -25,7 +25,7 @@ Other one-liners:
 uvx flowtroupe quickstart
 pipx run flowtroupe quickstart
 pip install flowtroupe && flowtroupe quickstart
-docker run --rm -p 8080:8080 ghcr.io/xxx0438/flowtroupe quickstart
+docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/xxx0438/flowtroupe quickstart
 ```
 
 Windows:
@@ -34,7 +34,18 @@ Windows:
 irm https://xxx0438.github.io/flowtroupe/install.ps1 | iex
 ```
 
-`flowtroupe quickstart` needs no prompts. It writes `~/.flowtroupe` (or `$FLOWTROUPE_HOME`), uses SQLite, prints the admin password once, and starts the console. Copy the password when it appears. A second run reuses the same home and does not print the password again.
+Verify first if you prefer:
+
+```powershell
+Invoke-WebRequest -Uri https://xxx0438.github.io/flowtroupe/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -Uri https://xxx0438.github.io/flowtroupe/install.ps1.sha256 -OutFile install.ps1.sha256
+$expected = ((Get-Content install.ps1.sha256) -split '\s+')[0]
+$actual = (Get-FileHash -Algorithm SHA256 install.ps1).Hash.ToLower()
+if ($actual -ne $expected) { throw "install.ps1 SHA-256 mismatch" }
+powershell -File .\install.ps1
+```
+
+`flowtroupe quickstart` needs no prompts. It writes `~/.flowtroupe` (or `$FLOWTROUPE_HOME`), uses SQLite, prints the admin password once, and starts the console. Copy the password when it appears. The password is printed before the console bind, so a later start failure still shows the one-time credential. A second run reuses the same home and does not print the password again. If the first start never printed the password, reset it with `flowtroupe users reset-password` and the admin key file under `keys/`. POSIX homes and keys use `0700` / `0600`. On Windows, symlink homes and keys are refused and access follows the user-profile ACL. The console binds `127.0.0.1` by default.
 
 Useful flags:
 

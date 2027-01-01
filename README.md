@@ -17,16 +17,16 @@
 ### Quick start
 
 ```bash
-curl -fsSL https://xxx0438.github.io/flowtroupe/install.sh | sh
+curl --proto '=https' --tlsv1.2 -fsSL https://xxx0438.github.io/flowtroupe/install.sh | sh
 ```
 
-That one line installs FlowTroupe and runs `flowtroupe quickstart`. On a clean machine it creates `~/.flowtroupe` (or `$FLOWTROUPE_HOME`), a SQLite ledger, signing keys, and a console admin, starts the console, and prints a dry-run MCP config. No Postgres and no manual config.
+That one line installs FlowTroupe and runs `flowtroupe quickstart`. On a clean machine it creates `~/.flowtroupe` (or `$FLOWTROUPE_HOME`), a SQLite ledger, signing keys, and a console admin, starts the console, and prints a dry-run MCP config. No Postgres and no manual config. The installer uses HTTPS only, does not call `sudo`, and does not download or execute any other remote installer. If uv and pipx are missing, it installs into a user virtualenv with the local Python.
 
 Verify the installer before piping it to a shell:
 
 ```bash
-curl -fsSL https://xxx0438.github.io/flowtroupe/install.sh -o install.sh
-curl -fsSL https://xxx0438.github.io/flowtroupe/install.sh.sha256 -o install.sh.sha256
+curl --proto '=https' --tlsv1.2 -fsSL https://xxx0438.github.io/flowtroupe/install.sh -o install.sh
+curl --proto '=https' --tlsv1.2 -fsSL https://xxx0438.github.io/flowtroupe/install.sh.sha256 -o install.sh.sha256
 sha256sum -c install.sh.sha256   # macOS: shasum -a 256 -c install.sh.sha256
 sh install.sh
 ```
@@ -45,13 +45,24 @@ Windows PowerShell:
 irm https://xxx0438.github.io/flowtroupe/install.ps1 | iex
 ```
 
+Verify the PowerShell installer first if you prefer:
+
+```powershell
+Invoke-WebRequest -Uri https://xxx0438.github.io/flowtroupe/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -Uri https://xxx0438.github.io/flowtroupe/install.ps1.sha256 -OutFile install.ps1.sha256
+$expected = ((Get-Content install.ps1.sha256) -split '\s+')[0]
+$actual = (Get-FileHash -Algorithm SHA256 install.ps1).Hash.ToLower()
+if ($actual -ne $expected) { throw "install.ps1 SHA-256 mismatch" }
+powershell -File .\install.ps1
+```
+
 Docker:
 
 ```bash
-docker run --rm -p 8080:8080 ghcr.io/xxx0438/flowtroupe quickstart
+docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/xxx0438/flowtroupe quickstart
 ```
 
-`flowtroupe quickstart` flags: `--no-browser`, `--port`, `--demo/--no-demo`. A second run reuses existing state. Stop with Ctrl+C. Five-minute tutorial: [`docs/quickstart.md`](docs/quickstart.md). On the development Linux VM, after the package was already installed, three first `flowtroupe quickstart` runs reached a healthy console in **0.48, 0.60, and 0.74 seconds**. The CLI reported console ready in 0.29 to 0.36 seconds. Install time is extra and depends on the machine and network.
+`flowtroupe quickstart` flags: `--no-browser`, `--port`, `--demo/--no-demo`. The console binds `127.0.0.1` by default. Inside Docker it binds `0.0.0.0` so the published port works; keep the host mapping on `127.0.0.1`. POSIX key files are `0600` in a `0700` directory. On Windows, FlowTroupe refuses symlink homes and keys and relies on the user-profile ACL rather than Unix mode bits. A second run reuses existing state. Stop with Ctrl+C. Five-minute tutorial: [`docs/quickstart.md`](docs/quickstart.md). On the development Linux VM, after the package was already installed, three first `flowtroupe quickstart` runs reached a healthy console in **0.48, 0.60, and 0.74 seconds**. The CLI reported console ready in 0.29 to 0.36 seconds. Install time is extra and depends on the machine and network.
 
 ### Why FlowTroupe?
 
@@ -423,16 +434,16 @@ AGPL-3.0-only — Copyright (C) 2027 Yizhi Liu.
 ### 快速开始
 
 ```bash
-curl -fsSL https://xxx0438.github.io/flowtroupe/install.sh | sh
+curl --proto '=https' --tlsv1.2 -fsSL https://xxx0438.github.io/flowtroupe/install.sh | sh
 ```
 
-这一行会安装 FlowTroupe 并运行 `flowtroupe quickstart`。在干净环境中，它会创建 `~/.flowtroupe`（或 `$FLOWTROUPE_HOME`）、SQLite 账本、签名密钥和控制台管理员，启动控制台，并打印 MCP 配置（默认只打印，不写入第三方客户端）。无需 Postgres，也无需手工改配置。
+这一行会安装 FlowTroupe 并运行 `flowtroupe quickstart`。在干净环境中，它会创建 `~/.flowtroupe`（或 `$FLOWTROUPE_HOME`）、SQLite 账本、签名密钥和控制台管理员，启动控制台，并打印 MCP 配置（默认只打印，不写入第三方客户端）。无需 Postgres，也无需手工改配置。安装脚本只走 HTTPS，不调用 `sudo`，也不会再下载或执行其他远程安装脚本。若本机没有 uv 和 pipx，则用本地 Python 装进用户虚拟环境。
 
 先校验安装脚本再执行：
 
 ```bash
-curl -fsSL https://xxx0438.github.io/flowtroupe/install.sh -o install.sh
-curl -fsSL https://xxx0438.github.io/flowtroupe/install.sh.sha256 -o install.sh.sha256
+curl --proto '=https' --tlsv1.2 -fsSL https://xxx0438.github.io/flowtroupe/install.sh -o install.sh
+curl --proto '=https' --tlsv1.2 -fsSL https://xxx0438.github.io/flowtroupe/install.sh.sha256 -o install.sh.sha256
 sha256sum -c install.sh.sha256   # macOS: shasum -a 256 -c install.sh.sha256
 sh install.sh
 ```
@@ -451,13 +462,24 @@ Windows PowerShell：
 irm https://xxx0438.github.io/flowtroupe/install.ps1 | iex
 ```
 
+如需先校验再执行：
+
+```powershell
+Invoke-WebRequest -Uri https://xxx0438.github.io/flowtroupe/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -Uri https://xxx0438.github.io/flowtroupe/install.ps1.sha256 -OutFile install.ps1.sha256
+$expected = ((Get-Content install.ps1.sha256) -split '\s+')[0]
+$actual = (Get-FileHash -Algorithm SHA256 install.ps1).Hash.ToLower()
+if ($actual -ne $expected) { throw "install.ps1 SHA-256 mismatch" }
+powershell -File .\install.ps1
+```
+
 Docker：
 
 ```bash
-docker run --rm -p 8080:8080 ghcr.io/xxx0438/flowtroupe quickstart
+docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/xxx0438/flowtroupe quickstart
 ```
 
-`flowtroupe quickstart` 支持 `--no-browser`、`--port`、`--demo/--no-demo`。再次运行会复用已有状态。用 Ctrl+C 停止。五分钟教程见 [`docs/quickstart.md`](docs/quickstart.md)。在开发用 Linux 虚拟机上，软件包已安装后，三次首次运行 `flowtroupe quickstart` 到控制台健康检查通过分别用时 **0.48、0.60 和 0.74 秒**。CLI 报告控制台就绪用时 0.29 到 0.36 秒。安装耗时另计，取决于机器和网络。
+`flowtroupe quickstart` 支持 `--no-browser`、`--port`、`--demo/--no-demo`。控制台默认绑定 `127.0.0.1`。Docker 内绑定 `0.0.0.0` 以便端口映射生效，宿主机请继续映射到 `127.0.0.1`。POSIX 密钥文件为 `0600`，目录为 `0700`。Windows 上会拒绝符号链接 home 与密钥，并依赖用户目录 ACL，而不是 Unix 权限位。再次运行会复用已有状态。用 Ctrl+C 停止。五分钟教程见 [`docs/quickstart.md`](docs/quickstart.md)。在开发用 Linux 虚拟机上，软件包已安装后，三次首次运行 `flowtroupe quickstart` 到控制台健康检查通过分别用时 **0.48、0.60 和 0.74 秒**。CLI 报告控制台就绪用时 0.29 到 0.36 秒。安装耗时另计，取决于机器和网络。
 
 ### FlowTroupe 是什么？
 

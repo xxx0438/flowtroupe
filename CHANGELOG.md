@@ -8,7 +8,13 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
 
 ## [Unreleased]
 
+## [0.12.0] - 2027-01-02
+
 ### Added
+- One-line first run: `flowtroupe quickstart` creates `$FLOWTROUPE_HOME` or `~/.flowtroupe` with SQLite, signing keys, a console admin, and a clearly labeled fictional demo agent. It starts the existing `up` supervisor, opens a browser when possible, and prints the console URL, how to stop, and a dry-run MCP config snippet. A second run reuses existing state and does not reprint the admin password. Flags: `--no-browser`, `--port`, `--demo/--no-demo`.
+- POSIX installer `install.sh` and Windows `install.ps1`, published on GitHub Pages with SHA-256 files. The scripts detect uv, pipx, or Python, install FlowTroupe with uv tool, pipx, or a user virtualenv, and then run `flowtroupe quickstart`. They do not call `sudo` and do not download or execute any other remote installer.
+- Container image workflow that publishes `ghcr.io/xxx0438/flowtroupe` on `v*` tags. `docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/xxx0438/flowtroupe quickstart` starts the console. The default container command remains the MCP stdio server.
+- `docs/quickstart.md` five-minute tutorial: install, watch the fictional demo agent blocked and approved in the console, then connect an agent through an adapter or MCP.
 - Architecture and security documentation: capability audit, threat model, security architecture, architecture-gap report, and execution-assurance roadmap under `docs/strategy/` and `docs/security/`. README English and 中文 link to those documents. This is an analysis record of the current implementation; it does not change runtime behavior.
 - Enforcement coverage inventory and reports: humans register runtimes, adapters, tools, connectors, and known-ungoverned paths; agents cannot mark themselves covered. Classes are `fully_governed`, `partially_governed`, `ungoverned`, and `unknown`. Empty inventory is `unknown`. `flowtroupe coverage report --format json|text|html`, the console Coverage page, and Admin MCP coverage tools return a versioned report with visibility limits. Admin MCP surface is now 18 tools; agent MCP surface stays at 23 tools.
 - Operator notes: [`docs/security/enforcement-coverage.md`](docs/security/enforcement-coverage.md) and a feasibility note for an optional outbound egress gateway ([`docs/security/egress-gateway-feasibility.md`](docs/security/egress-gateway-feasibility.md)). The gateway is not implemented.
@@ -16,31 +22,22 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
 - Standalone verifier `flowtroupe-verify` (Python stdlib + `cryptography` only) and the auditor-readable reference script `tools/flowtroupe_audit_verify.py`. Both check the hash chain, Ed25519 event and checkpoint signatures, ordering, approval content hashes, and optional anchored checkpoints, print a human report, can emit JSON, and exit non-zero on failure. `flowtroupe audit verify` wraps the same verifier and does not open the ledger database.
 - External checkpoint anchoring: `anchoring.backend: directory` publishes signed checkpoints plus public-key history outside the database rollback domain. `flowtroupe verify` reports `rollback`, `truncation`, and `modification` as distinct codes. S3 Object Lock, GCS retention, Azure immutable blob, and RFC 3161 TSA backends are defined and not implemented. Spec: `docs/spec/checkpoint-anchor-v1.md`.
 
-### Fixed
-- Quickstart CI steps fail fast with the process log if the console never becomes healthy or the server does not exit after `--serve-seconds`. HTTP server shutdown no longer blocks forever if `serve_forever` has not started. Installer downloads of uv use connect and overall timeouts.
-
-### Security
-- Supported wrap, hook, MCP, A2A, and SMTP/X helper paths have regression tests that fail if a bypass is neither blocked nor detected. Coverage reports never claim universal enforcement. `fully_governed` requires a declared wrap, execute path, and enforced egress.
-- CLI `flowtroupe approve` and `flowtroupe reject` now verify the hash chain and halt on tamper when `fail_closed_on_tamper` is set, matching console and Admin MCP `HumanOps`. `RunLedger.record_approval` is the shared choke point, so library callers fail closed as well. Scripts that approved against a tampered database will start failing; that is intended.
-- Audit package export fails closed if the live ledger does not verify. Package timestamps are labeled application or signed-application; they are not described as independently trusted time.
-- When `anchoring.required` is set, protected execution and other fail-closed writes halt if the ledger is behind the latest anchored checkpoint, if no checkpoint has been published, or if the checkpoint signer does not match the anchored public-key history.
-
-## [0.12.0] - 2027-01-02
-
-### Added
-- One-line first run: `flowtroupe quickstart` creates `$FLOWTROUPE_HOME` or `~/.flowtroupe` with SQLite, signing keys, a console admin, and a clearly labeled fictional demo agent. It starts the existing `up` supervisor, opens a browser when possible, and prints the console URL, how to stop, and a dry-run MCP config snippet. A second run reuses existing state and does not reprint the admin password. Flags: `--no-browser`, `--port`, `--demo/--no-demo`.
-- POSIX installer `install.sh` and Windows `install.ps1`, published on GitHub Pages with SHA-256 files. The scripts detect uv, pipx, or Python, install FlowTroupe with uv tool or pipx, and then run `flowtroupe quickstart`. uv is installed with the official installer only when neither uv nor pipx is present.
-- Container image workflow that publishes `ghcr.io/xxx0438/flowtroupe` on `v*` tags. `docker run --rm -p 8080:8080 ghcr.io/xxx0438/flowtroupe quickstart` starts the console. The default container command remains the MCP stdio server.
-- `docs/quickstart.md` five-minute tutorial: install, watch the fictional demo agent blocked and approved in the console, then connect an agent through an adapter or MCP.
-
 ### Changed
 - README English and 中文 now open with the install one-liner, then the `uvx`, `pipx`, `pip`, Docker, and PowerShell alternatives.
 - On the development Linux VM, after the package was already installed, three first `flowtroupe quickstart` runs reached a healthy console in 0.48, 0.60, and 0.74 seconds. The CLI reported console ready in 0.29 to 0.36 seconds. Install time is extra.
 - Console and agent-report HTTP bind no longer call reverse DNS, so first-run on macOS does not stall on `socket.getfqdn("127.0.0.1")`.
 - Quickstart, init, and key writes use permission helpers that work on Windows, where `chmod(..., follow_symlinks=False)` and `os.fchmod` are unavailable.
 
+### Fixed
+- Quickstart CI steps fail fast with the process log if the console never becomes healthy or the server does not exit after `--serve-seconds`. HTTP server shutdown no longer blocks forever if `serve_forever` has not started. The CI uv bootstrap download uses connect and overall timeouts.
+
 ### Security
 - Quickstart refuses a symlink home, keeps keys at `0600` inside a `0700` directory, prints the generated admin password once, and never writes third-party MCP client configs unless `--install-mcp` is passed. `mcp-config` stays dry-run by default.
+- Supported wrap, hook, MCP, A2A, and SMTP/X helper paths have regression tests that fail if a bypass is neither blocked nor detected. Coverage reports never claim universal enforcement. `fully_governed` requires a declared wrap, execute path, and enforced egress.
+- CLI `flowtroupe approve` and `flowtroupe reject` now verify the hash chain and halt on tamper when `fail_closed_on_tamper` is set, matching console and Admin MCP `HumanOps`. `RunLedger.record_approval` is the shared choke point, so library callers fail closed as well. Scripts that approved against a tampered database will start failing; that is intended.
+- Audit package export fails closed if the live ledger does not verify. Package timestamps are labeled application or signed-application; they are not described as independently trusted time.
+- When `anchoring.required` is set, protected execution and other fail-closed writes halt if the ledger is behind the latest anchored checkpoint, if no checkpoint has been published, or if the checkpoint signer does not match the anchored public-key history.
+- Challenge-review fixes: the installers no longer pipe a third-party uv installer into a shell, pin HTTPS for documented downloads, and install with a user virtualenv when uv and pipx are absent. Quickstart prints the one-time admin password before the console bind, so a later start failure cannot hide the credential. Coverage inventory lists on the CLI and Admin MCP fail closed after ledger tamper. Adapter auto-reports no longer hide uninventoried runtime tools when no human inventory exists. Docker docs publish the console on `127.0.0.1`. Windows docs include a SHA-256 check for `install.ps1`.
 
 ## [0.11.0] - 2027-01-02
 

@@ -2182,6 +2182,13 @@ def coverage_assert(
 def coverage_list(ctx: click.Context) -> None:
     """List registered coverage inventory rows."""
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
+        if getattr(ledger.policy, "fail_closed_on_tamper", True):
+            ok, _count, reason = ledger.verify_chain()
+            if not ok:
+                raise click.ClickException(
+                    "ledger verification failed; coverage list is blocked until the ledger is restored (fail closed): "
+                    + str(reason)
+                )
         click.echo(json.dumps(ledger.list_coverage_inventory(), indent=2, ensure_ascii=False))
 
 

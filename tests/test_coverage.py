@@ -652,8 +652,47 @@ def test_console_and_admin_mcp_coverage_report_fail_closed_on_tamper() -> None:
                 assert exc.code == 409
             with pytest.raises(Exception):
                 admin._dispatch_tool("admin_coverage_report", {}, {})
+            with pytest.raises(Exception):
+                admin._dispatch_tool("admin_list_coverage", {}, {})
         finally:
             server.shutdown()
             server.server_close()
     finally:
         ledger.close()
+
+
+def test_empty_human_inventory_still_records_uninventoried_runtime_tool() -> None:
+    ledger, _task_id, keys = seeded_ledger()
+    try:
+        finding = ledger.observe_execution_attempt(
+            name="wire_transfer",
+            actor=keys["agent_mail"],
+            adapter="langchain",
+        )
+        assert finding is not None
+        assert finding["kind"] == "uninventoried_runtime_tool"
+        report = ledger.build_coverage_report()
+        assert report["findings"]
+        assert report["universal_enforcement"] is False
+    finally:
+        ledger.close()
+
+
+def test_cli_coverage_list_fails_closed_after_tamper(tmp_path: Path) -> None:
+    db = str(tmp_path / "cli-coverage-tamper.db")
+    ledger, _task_id, keys = seeded_ledger(db=db)
+    try:
+        item = ledger.register_coverage_item(
+            kind="tool", name="send_email", actor=keys["human_alex"], wrap_declared=True
+        )
+        ledger.storage.conn.execute(
+            "UPDATE coverage_inventory SET coverage_class = 'fully_governed' WHERE item_id = ?",
+            (item["item_id"],),
+        )
+        ledger.storage.conn.commit()
+    finally:
+        ledger.close()
+    listed = CliRunner().invoke(cli_main, ["--db", db, "coverage", "list"])
+    assert listed.exit_code != 0
+    assert "fail closed" in listed.output
+    assert "fully_governed" not in listed.output
