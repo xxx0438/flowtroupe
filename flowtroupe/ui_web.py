@@ -118,8 +118,8 @@ _JS = r"""
   var CFG = window.__FT__ || {};
   var lang = CFG.lang || "en";
   var L = {
-    en: { story: "Story", flow: "Flowchart", approvals: "Approvals", manage: "Manage", users: "Users", signOut: "Sign out", username: "Username", password: "Password", signInTitle: "Sign in to FlowTroupe", signInSub: "Every action you take is signed with your personal Ed25519 key.", createUser: "Create user", displayName: "Display name", role: "Role", disable: "Disable", enable: "Enable", resetPw: "Reset password", auditLog: "Recent auth & user audit", log: "Technical log", runs: "Runs", summary: "What happened", attention: "Needs attention", byAgent: "By participant", byTask: "By task", byTime: "By time", all: "All", details: "Show technical details", setup: "setup records collapsed", exportJson: "Export JSON", exportJsonl: "Export JSONL", approve: "Approve", deny: "Deny", execute: "Execute", reason: "Reason (optional)", nothing: "Nothing is waiting for approval.", signin: "Enter the access token", signinBtn: "Continue", viewer: "Viewer mode: operations are off. Start the server with --as <human_id> --key-file <pem> to let a human operate.", acting: "Acting as", verified: "Ledger verified", failed: "Ledger verification failed", openLog: "Open in technical log", run: "Run", saved: "Done", langBtn: "中文" },
-    zh: { story: "动态", flow: "流程图", approvals: "审批", manage: "管理", users: "用户管理", signOut: "退出登录", username: "用户名", password: "密码", signInTitle: "登录 FlowTroupe 管理台", signInSub: "您的每一步操作都将使用个人 Ed25519 密钥签名存证。", createUser: "新建用户", displayName: "显示名称", role: "角色", disable: "禁用", enable: "启用", resetPw: "重置密码", auditLog: "近期登录与用户审计", log: "技术日志", runs: "运行", summary: "发生了什么", attention: "需要关注", byAgent: "按参与者", byTask: "按任务", byTime: "按时间", all: "全部", details: "显示技术细节", setup: "条设置记录已折叠", exportJson: "导出 JSON", exportJsonl: "导出 JSONL", approve: "批准", deny: "拒绝", execute: "执行", reason: "理由（可选）", nothing: "目前没有等待审批的动作。", signin: "请输入访问令牌", signinBtn: "继续", viewer: "查看模式：操作已关闭。使用 --as <human_id> --key-file <pem> 启动服务后，人员即可在页面上操作。", acting: "当前操作人", verified: "账本校验通过", failed: "账本校验失败", openLog: "在技术日志中查看", run: "运行", saved: "已完成", langBtn: "EN" }
+    en: { story: "Story", flow: "Flowchart", approvals: "Approvals", manage: "Manage", coverage: "Coverage", users: "Users", signOut: "Sign out", username: "Username", password: "Password", signInTitle: "Sign in to FlowTroupe", signInSub: "Every action you take is signed with your personal Ed25519 key.", createUser: "Create user", displayName: "Display name", role: "Role", disable: "Disable", enable: "Enable", resetPw: "Reset password", auditLog: "Recent auth & user audit", log: "Technical log", runs: "Runs", summary: "What happened", attention: "Needs attention", byAgent: "By participant", byTask: "By task", byTime: "By time", all: "All", details: "Show technical details", setup: "setup records collapsed", exportJson: "Export JSON", exportJsonl: "Export JSONL", approve: "Approve", deny: "Deny", execute: "Execute", reason: "Reason (optional)", nothing: "Nothing is waiting for approval.", signin: "Enter the access token", signinBtn: "Continue", viewer: "Viewer mode: operations are off. Start the server with --as <human_id> --key-file <pem> to let a human operate.", acting: "Acting as", verified: "Ledger verified", failed: "Ledger verification failed", openLog: "Open in technical log", run: "Run", saved: "Done", langBtn: "中文" },
+    zh: { story: "动态", flow: "流程图", approvals: "审批", manage: "管理", coverage: "覆盖范围", users: "用户管理", signOut: "退出登录", username: "用户名", password: "密码", signInTitle: "登录 FlowTroupe 管理台", signInSub: "您的每一步操作都将使用个人 Ed25519 密钥签名存证。", createUser: "新建用户", displayName: "显示名称", role: "角色", disable: "禁用", enable: "启用", resetPw: "重置密码", auditLog: "近期登录与用户审计", log: "技术日志", runs: "运行", summary: "发生了什么", attention: "需要关注", byAgent: "按参与者", byTask: "按任务", byTime: "按时间", all: "全部", details: "显示技术细节", setup: "条设置记录已折叠", exportJson: "导出 JSON", exportJsonl: "导出 JSONL", approve: "批准", deny: "拒绝", execute: "执行", reason: "理由（可选）", nothing: "目前没有等待审批的动作。", signin: "请输入访问令牌", signinBtn: "继续", viewer: "查看模式：操作已关闭。使用 --as <human_id> --key-file <pem> 启动服务后，人员即可在页面上操作。", acting: "当前操作人", verified: "账本校验通过", failed: "账本校验失败", openLog: "在技术日志中查看", run: "运行", saved: "已完成", langBtn: "EN" }
   };
   function t(k) { return (L[lang] || L.en)[k] || k; }
   var state = { goal: null, view: CFG.view || "story", group: "task", agent: null, csrf: null, mode: null, lastSeq: -1, story: null, expandPhases: [] };
@@ -710,6 +710,54 @@ _JS = r"""
     ["policy_dry_run", { en: "Policy dry-run (no ledger writes)", zh: "策略试运行（不写账本）" }, [["policy_yaml", "textarea"], ["since", "text"]]]
   ];
 
+  function renderCoverage() {
+    var main = document.getElementById("main"); clear(main);
+    var panel = el("section", "panel");
+    panel.appendChild(el("h2", null, t("coverage")));
+    panel.appendChild(el("p", "meta", lang === "zh"
+      ? "本报告只描述已登记清单。FlowTroupe 不能看见未包装的套接字、子进程或厂商 SDK，也从不声称全面强制执行。空清单视为未知。"
+      : "This report classifies registered inventory only. FlowTroupe cannot see unwrapped sockets, subprocesses, or vendor SDKs, and never claims universal enforcement. Empty inventory is unknown."));
+    return api("/api/coverage").then(function (report) {
+      panel.appendChild(el("div", "banner info", (lang === "zh" ? "总体分类：" : "Overall class: ") + report.overall_class + " · universal_enforcement=false"));
+      var limits = el("div", "attention");
+      (report.visibility_limits || []).forEach(function (line) { limits.appendChild(el("div", "att", line)); });
+      panel.appendChild(limits);
+      var table = el("table", "users-table");
+      var hr = el("tr");
+      ["kind", "name", "class", "wrap", "execute", "egress", "ungoverned"].forEach(function (h) { hr.appendChild(el("th", null, h)); });
+      table.appendChild(hr);
+      (report.inventory || []).forEach(function (item) {
+        var tr = el("tr");
+        [item.kind, item.name, item.coverage_class, item.wrap_declared, item.execute_path_declared, item.egress_enforced, item.known_ungoverned].forEach(function (v) {
+          tr.appendChild(el("td", null, v));
+        });
+        table.appendChild(tr);
+      });
+      panel.appendChild(table);
+      if ((report.findings || []).length) {
+        var fl = el("div", "attention");
+        report.findings.forEach(function (f) { fl.appendChild(el("div", "att blocked", (f.kind || "") + ": " + (f.name || "") + " — " + (f.detail || ""))); });
+        panel.appendChild(fl);
+      }
+      if (state.mode === "write" && (state.allowedOps || []).indexOf("register_coverage_item") >= 0) {
+        var form = el("div", "toolbar");
+        var kind = document.createElement("select");
+        ["runtime", "adapter", "tool", "connector", "external_path"].forEach(function (k) { var o = document.createElement("option"); o.value = k; o.textContent = k; kind.appendChild(o); });
+        var name = document.createElement("input"); name.placeholder = "name";
+        var ungov = document.createElement("input"); ungov.type = "checkbox";
+        var lab = el("label", null, lang === "zh" ? "已知未治理" : "known ungoverned"); lab.insertBefore(ungov, lab.firstChild);
+        var btn = el("button", "btn primary", lang === "zh" ? "登记" : "Register");
+        btn.addEventListener("click", function () {
+          api("/api/ops/register_coverage_item", { method: "POST", write: true, body: { kind: kind.value, name: name.value, known_ungoverned: ungov.checked } })
+            .then(function () { refresh(true); }).catch(function (e) { toast(e.message); });
+        });
+        form.appendChild(kind); form.appendChild(name); form.appendChild(lab); form.appendChild(btn);
+        panel.appendChild(form);
+      }
+      main.appendChild(panel);
+    });
+  }
+
   function renderManage() {
     var main = document.getElementById("main"); clear(main);
     var panel = el("section", "panel");
@@ -880,6 +928,7 @@ _JS = r"""
       if (state.view === "flow") return renderFlow();
       if (state.view === "approvals") return renderApprovals();
       if (state.view === "manage") return renderManage();
+      if (state.view === "coverage") return renderCoverage();
       if (state.view === "users") return renderUsers();
       if (state.view === "log") return renderLog();
       return null;
@@ -929,6 +978,7 @@ _BODY = """<!DOCTYPE html>
     <button data-view="flow"></button>
     <button data-view="approvals"></button>
     <button data-view="manage"></button>
+    <button data-view="coverage"></button>
     <button data-view="users" id="nav-users" class="hidden"></button>
     <button data-view="log"></button>
   </nav>

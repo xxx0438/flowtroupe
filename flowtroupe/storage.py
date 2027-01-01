@@ -45,6 +45,9 @@ HUMAN_ONLY_EVENT_TYPES = frozenset(
         "user.login_succeeded",
         "user.token_created",
         "user.token_revoked",
+        "coverage.item_registered",
+        "coverage.class_asserted",
+        "coverage.known_ungoverned",
     }
 )
 
@@ -123,6 +126,11 @@ EVENT_ALLOWED_SIGNER_KINDS: Dict[str, frozenset[str]] = {
     "policy.shadow_decision": _ALL_REGISTERED_KINDS,
     "handoff": _ALL_REGISTERED_KINDS,
     "step.recorded": _ALL_REGISTERED_KINDS,
+    "coverage.item_registered": frozenset({"human"}),
+    "coverage.class_asserted": frozenset({"human"}),
+    "coverage.known_ungoverned": frozenset({"human"}),
+    "coverage.adapter_reported": _ALL_REGISTERED_KINDS,
+    "coverage.bypass_observed": _ALL_REGISTERED_KINDS,
 }
 
 SCHEMA_SQL = """
@@ -497,6 +505,36 @@ CREATE TABLE IF NOT EXISTS approval_view_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_approval_view_sessions_action ON approval_view_sessions(action_id);
 
+CREATE TABLE IF NOT EXISTS coverage_inventory (
+    item_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    runtime_id TEXT NOT NULL DEFAULT '',
+    adapter_id TEXT NOT NULL DEFAULT '',
+    wrap_declared INTEGER NOT NULL DEFAULT 0,
+    execute_path_declared INTEGER NOT NULL DEFAULT 0,
+    egress_enforced INTEGER NOT NULL DEFAULT 0,
+    known_ungoverned INTEGER NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    registered_by TEXT NOT NULL,
+    registered_at TEXT NOT NULL,
+    coverage_class TEXT NOT NULL DEFAULT 'unknown',
+    asserted_by TEXT,
+    asserted_at TEXT,
+    UNIQUE(kind, name, runtime_id)
+);
+
+CREATE TABLE IF NOT EXISTS coverage_observations (
+    observation_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    adapter TEXT NOT NULL DEFAULT '',
+    principal_id TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    observed_at TEXT NOT NULL
+);
+
 CREATE TRIGGER IF NOT EXISTS trg_user_audit_no_update
 BEFORE UPDATE ON user_audit_log
 BEGIN
@@ -705,6 +743,44 @@ class SQLiteStorage:
         if "signature" not in event_cols:
             self.conn.execute("ALTER TABLE events ADD COLUMN signature TEXT")
 
+        # Additive coverage tables for databases created before the inventory schema.
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS coverage_inventory (
+                item_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                runtime_id TEXT NOT NULL DEFAULT '',
+                adapter_id TEXT NOT NULL DEFAULT '',
+                wrap_declared INTEGER NOT NULL DEFAULT 0,
+                execute_path_declared INTEGER NOT NULL DEFAULT 0,
+                egress_enforced INTEGER NOT NULL DEFAULT 0,
+                known_ungoverned INTEGER NOT NULL DEFAULT 0,
+                notes TEXT NOT NULL DEFAULT '',
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                registered_by TEXT NOT NULL,
+                registered_at TEXT NOT NULL,
+                coverage_class TEXT NOT NULL DEFAULT 'unknown',
+                asserted_by TEXT,
+                asserted_at TEXT,
+                UNIQUE(kind, name, runtime_id)
+            )
+            """
+        )
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS coverage_observations (
+                observation_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                adapter TEXT NOT NULL DEFAULT '',
+                principal_id TEXT NOT NULL DEFAULT '',
+                detail TEXT NOT NULL DEFAULT '',
+                observed_at TEXT NOT NULL
+            )
+            """
+        )
+
     def begin_write(self) -> None:
         if not self.conn.in_transaction:
             self.conn.execute("BEGIN IMMEDIATE")
@@ -870,6 +946,8 @@ class SQLiteStorage:
         replayed_inputs: Dict[str, Dict[str, Any]] = {}
         replayed_credentials: Dict[str, Dict[str, Any]] = {}
         replayed_memory: Dict[str, Dict[str, Any]] = {}
+        replayed_coverage: Dict[str, Dict[str, Any]] = {}
+        replayed_observations: Dict[str, Dict[str, Any]] = {}
         ever_had_human = False
         seq_to_hash: Dict[int, str] = {}
         verified_fps = getattr(self, "_verified_event_fps", None) or {}
@@ -903,6 +981,8 @@ class SQLiteStorage:
                 replayed_inputs = _clone_replay_map(snapshot["replayed_inputs"])
                 replayed_credentials = _clone_replay_map(snapshot["replayed_credentials"])
                 replayed_memory = _clone_replay_map(snapshot["replayed_memory"])
+                replayed_coverage = _clone_replay_map(snapshot.get("replayed_coverage") or {})
+                replayed_observations = _clone_replay_map(snapshot.get("replayed_observations") or {})
                 ever_had_human = bool(snapshot["ever_had_human"])
                 seq_to_hash = dict(snapshot["seq_to_hash"])
                 expected_prev = snapshot["expected_prev"]
@@ -1275,6 +1355,65 @@ class SQLiteStorage:
                     "tainted": 1 if payload.get("tainted") else 0,
                     "metadata_json_sha256": payload.get("metadata_json_sha256"),
                 }
+            elif etype in {
+                "coverage.item_registered",
+                "coverage.known_ungoverned",
+            }:
+                replayed_coverage[eid] = {
+                    "kind": payload.get("kind"),
+                    "name": payload.get("name"),
+                    "runtime_id": payload.get("runtime_id") or "",
+                    "adapter_id": payload.get("adapter_id") or "",
+                    "wrap_declared": 1 if payload.get("wrap_declared") else 0,
+                    "execute_path_declared": 1 if payload.get("execute_path_declared") else 0,
+                    "egress_enforced": 1 if payload.get("egress_enforced") else 0,
+                    "known_ungoverned": 1 if payload.get("known_ungoverned") else 0,
+                    "coverage_class": payload.get("coverage_class") or "unknown",
+                    "registered_by": payload.get("registered_by"),
+                    "asserted_by": payload.get("asserted_by"),
+                }
+            elif etype == "coverage.adapter_reported":
+                existing = replayed_coverage.get(eid)
+                if existing is None:
+                    replayed_coverage[eid] = {
+                        "kind": payload.get("kind"),
+                        "name": payload.get("name"),
+                        "runtime_id": payload.get("runtime_id") or "",
+                        "adapter_id": payload.get("adapter_id") or "",
+                        "wrap_declared": 1 if payload.get("wrap_declared") else 0,
+                        "execute_path_declared": 1 if payload.get("execute_path_declared") else 0,
+                        "egress_enforced": 1 if payload.get("egress_enforced") else 0,
+                        "known_ungoverned": 1 if payload.get("known_ungoverned") else 0,
+                        "coverage_class": "unknown",
+                        "registered_by": payload.get("registered_by"),
+                        "asserted_by": None,
+                    }
+                else:
+                    existing["wrap_declared"] = 1 if payload.get("wrap_declared") else existing["wrap_declared"]
+                    existing["execute_path_declared"] = (
+                        1 if payload.get("execute_path_declared") else existing["execute_path_declared"]
+                    )
+                    if payload.get("adapter_id"):
+                        existing["adapter_id"] = payload.get("adapter_id")
+            elif etype == "coverage.class_asserted":
+                if eid in replayed_coverage:
+                    replayed_coverage[eid]["coverage_class"] = payload.get("coverage_class") or "unknown"
+                    replayed_coverage[eid]["asserted_by"] = payload.get("asserted_by")
+                    replayed_coverage[eid]["wrap_declared"] = 1 if payload.get("wrap_declared") else replayed_coverage[eid]["wrap_declared"]
+                    replayed_coverage[eid]["execute_path_declared"] = (
+                        1 if payload.get("execute_path_declared") else replayed_coverage[eid]["execute_path_declared"]
+                    )
+                    replayed_coverage[eid]["egress_enforced"] = (
+                        1 if payload.get("egress_enforced") else replayed_coverage[eid]["egress_enforced"]
+                    )
+            elif etype == "coverage.bypass_observed":
+                replayed_observations[eid] = {
+                    "kind": payload.get("kind"),
+                    "name": payload.get("name"),
+                    "adapter": payload.get("adapter") or "",
+                    "principal_id": payload.get("principal_id") or "",
+                    "detail": payload.get("detail") or "",
+                }
 
             seq_to_hash[seq] = row["event_hash"]
             expected_prev = row["event_hash"]
@@ -1327,6 +1466,8 @@ class SQLiteStorage:
             replayed_inputs=replayed_inputs,
             replayed_credentials=replayed_credentials,
             replayed_memory=replayed_memory,
+            replayed_coverage=replayed_coverage,
+            replayed_observations=replayed_observations,
         )
         if err is not None:
             self._verified_event_fps = {}
@@ -1354,6 +1495,8 @@ class SQLiteStorage:
             "replayed_inputs": replayed_inputs,
             "replayed_credentials": replayed_credentials,
             "replayed_memory": replayed_memory,
+            "replayed_coverage": replayed_coverage,
+            "replayed_observations": replayed_observations,
         }
         return True, len(rows), None
 
@@ -1459,6 +1602,8 @@ class SQLiteStorage:
         replayed_inputs: Dict[str, Dict[str, Any]],
         replayed_credentials: Dict[str, Dict[str, Any]],
         replayed_memory: Dict[str, Dict[str, Any]],
+        replayed_coverage: Optional[Dict[str, Dict[str, Any]]] = None,
+        replayed_observations: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> Optional[str]:
         # Principals (including name, kind, public_key, key_id, tainted)
         db_principals = {
@@ -1782,5 +1927,61 @@ class SQLiteStorage:
         }
         if db_memory != replayed_memory:
             return "State tamper detected: memory_events table diverges from hash-chained event log"
+
+        replayed_coverage = replayed_coverage or {}
+        replayed_observations = replayed_observations or {}
+        try:
+            db_coverage = {
+                r["item_id"]: {
+                    "kind": r["kind"],
+                    "name": r["name"],
+                    "runtime_id": r["runtime_id"] or "",
+                    "adapter_id": r["adapter_id"] or "",
+                    "wrap_declared": int(r["wrap_declared"]),
+                    "execute_path_declared": int(r["execute_path_declared"]),
+                    "egress_enforced": int(r["egress_enforced"]),
+                    "known_ungoverned": int(r["known_ungoverned"]),
+                    "coverage_class": r["coverage_class"],
+                    "registered_by": r["registered_by"],
+                    "asserted_by": r["asserted_by"],
+                }
+                for r in self.conn.execute(
+                    """
+                    SELECT item_id, kind, name, runtime_id, adapter_id, wrap_declared,
+                           execute_path_declared, egress_enforced, known_ungoverned,
+                           coverage_class, registered_by, asserted_by
+                    FROM coverage_inventory
+                    """
+                ).fetchall()
+            }
+        except Exception:
+            db_coverage = {}
+            if replayed_coverage:
+                return "State tamper detected: coverage_inventory table is missing"
+        if db_coverage != replayed_coverage:
+            return "State tamper detected: coverage_inventory table diverges from hash-chained event log"
+
+        try:
+            db_observations = {
+                r["observation_id"]: {
+                    "kind": r["kind"],
+                    "name": r["name"],
+                    "adapter": r["adapter"] or "",
+                    "principal_id": r["principal_id"] or "",
+                    "detail": r["detail"] or "",
+                }
+                for r in self.conn.execute(
+                    """
+                    SELECT observation_id, kind, name, adapter, principal_id, detail
+                    FROM coverage_observations
+                    """
+                ).fetchall()
+            }
+        except Exception:
+            db_observations = {}
+            if replayed_observations:
+                return "State tamper detected: coverage_observations table is missing"
+        if db_observations != replayed_observations:
+            return "State tamper detected: coverage_observations table diverges from hash-chained event log"
 
         return None

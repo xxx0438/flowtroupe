@@ -64,7 +64,7 @@ No new performance numbers were measured for this audit. Where a prior document 
 | External checkpoint anchoring backends | interface-only | Comments / CLI file export | Truncation-vs-file test only | No |
 | Standalone offline verifier | partial | CLI `verify` needs FlowTroupe + DB | Yes, as CLI | No |
 | Trusted / independent timestamps | missing | Application clocks only | N/A | No |
-| Enforcement coverage subsystem | missing | No | No | No |
+| Enforcement coverage subsystem | missing at audit baseline; first slice later implemented+tested | Inventory, reports, dashboard | Yes, after the coverage slice | No |
 | Deep causal lineage graph | partial | Task tree + sticky taint | Yes, for current taint | No |
 | Enterprise SSO / SCIM / KMS / multi-tenancy | missing | No | No | No |
 | v0.12 one-line install / quickstart | implemented+tested on open PR #50 | On PR branch only | Yes, on PR branch | No |
@@ -253,7 +253,7 @@ No new performance numbers were measured for this audit. Where a prior document 
 
 **Evidence**
 
-- Agent MCP: `flowtroupe-mcp`, 23 tools, bound to one principal key. Admin MCP: `flowtroupe-admin-mcp`, 14 tools, human key, `HumanOps`. Surfaces are separated.
+- Agent MCP: `flowtroupe-mcp`, 23 tools, bound to one principal key. Admin MCP: `flowtroupe-admin-mcp`, 14 tools at the audit baseline, human key, `HumanOps`. Surfaces are separated. The later coverage slice added four Admin MCP tools (`admin_list_coverage`, `admin_coverage_report`, `admin_register_coverage_item`, `admin_assert_coverage`), bringing Admin MCP to 18 tools.
 - A2A 1.0: `flowtroupe/a2a.py`, Ed25519 or bearer auth, body cap, timestamp window, nonce replay cache.
 - Tests: `tests/test_mcp_and_cli.py::test_mcp_tool_catalog_and_annotations`, `tests/test_security_review_regressions.py::test_critical_2_ed25519_auth_and_mcp_surface_separation`, `tests/test_security_review_regressions.py::test_high_6_a2a_server_auth_body_cap_and_malformed_json`, `tests/test_security_review_regressions_v031.py::test_medium1_and_low1_a2a_replay_and_non_ascii_bearer`, `tests/test_a2a_and_otlp_push.py::test_a2a_http_server_and_client_traceparent_and_states`.
 
@@ -366,9 +366,8 @@ The PR changelog reports three first `flowtroupe quickstart` runs on one develop
 
 These are absent from product code on `main`:
 
-- Enforcement coverage inventory, classification, dashboard, and machine-readable coverage report
-- Bypass detection of ungoverned side effects
 - Optional outbound execution gateway / egress proxy
+- Detection of side effects that never enter FlowTroupe (unwrapped sockets, subprocesses, vendor SDKs)
 - Pluggable external checkpoint anchoring backends
 - Standalone offline verifier over an exported audit package
 - RFC 3161 or other independent timestamping

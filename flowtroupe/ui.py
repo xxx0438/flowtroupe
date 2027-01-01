@@ -582,6 +582,7 @@ _APP_VIEWS = {
     "/flow": "flow",
     "/approvals": "approvals",
     "/manage": "manage",
+    "/coverage": "coverage",
     "/users": "users",
     "/log": "log",
 }
@@ -1707,6 +1708,33 @@ def _handle_read_app(self: "_UIRequestHandler", head_only: bool = False) -> None
                 self._send_json(HTTPStatus.OK, {"template": load_permission_template(wanted)}, head_only=head_only)
             else:
                 self._send_json(HTTPStatus.OK, {"templates": list_permission_templates()}, head_only=head_only)
+            return
+        if path == "/api/coverage":
+            if getattr(ledger.policy, "fail_closed_on_tamper", True):
+                ok, _count, _reason = ledger.verify_chain()
+                if not ok:
+                    self._send_json(
+                        HTTPStatus.CONFLICT,
+                        {
+                            "error": "LedgerIntegrityError: ledger verification failed; coverage report is blocked until the ledger is restored (fail closed).",
+                        },
+                        head_only=head_only,
+                    )
+                    return
+            report = ledger.build_coverage_report()
+            fmt = (_first_param(qs, "format") or "json").lower()
+            if fmt == "html":
+                from flowtroupe.coverage import render_coverage_html
+
+                raw = render_coverage_html(report).encode("utf-8")
+                _send_bytes(self, HTTPStatus.OK, "text/html; charset=utf-8", raw, head_only=head_only)
+            elif fmt == "text":
+                from flowtroupe.coverage import render_coverage_text
+
+                raw = render_coverage_text(report).encode("utf-8")
+                _send_bytes(self, HTTPStatus.OK, "text/plain; charset=utf-8", raw, head_only=head_only)
+            else:
+                self._send_json(HTTPStatus.OK, report, head_only=head_only)
             return
         if path == "/api/policy-dry-run":
             from flowtroupe.policy_dry_run import dry_run_policy, render_dry_run_html

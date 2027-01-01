@@ -157,9 +157,11 @@ On these paths, tests show unapproved agent tools do not run, payload swap after
 
 ### Unknown coverage
 
-FlowTroupe currently has no inventory of registered runtimes, tools, or connectors. It cannot say which processes are wrapped. Unknown coverage is the default operational state.
+Unknown coverage is the default. Empty inventory classifies as `unknown`, not fully governed. Operators can register runtimes, adapters, tools, connectors, and known-ungoverned paths. Humans assert coverage class; agents cannot mark themselves covered. Adapter auto-report records wrapped names as `unknown`.
 
-**FlowTroupe does not provide universal enforcement.** Existence of adapters does not prove that every external side effect is governed.
+Coverage reports (`flowtroupe coverage report`, console Coverage page, Admin MCP) always include visibility limits. FlowTroupe cannot see unwrapped sockets, subprocesses, or vendor SDKs. Wrap or hook coverage without enforced egress is at most partially governed. An optional outbound gateway is not implemented.
+
+**FlowTroupe does not provide universal enforcement.** Existence of adapters does not prove that every external side effect is governed. See [`enforcement-coverage.md`](enforcement-coverage.md).
 
 ## Authorization path
 
@@ -221,3 +223,5 @@ FlowTroupe should emit receipts and evidence those systems can consume. It shoul
 - Threats and residual risk: [`docs/security/threat-model.md`](threat-model.md)
 - Gaps against the target architecture: [`docs/strategy/architecture-gaps.md`](../strategy/architecture-gaps.md)
 - Prioritized work: [`docs/strategy/roadmap.md`](../strategy/roadmap.md)
+- Enforcement coverage operator notes: [`enforcement-coverage.md`](enforcement-coverage.md)
+- Optional egress gateway feasibility: [`egress-gateway-feasibility.md`](egress-gateway-feasibility.md)

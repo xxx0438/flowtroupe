@@ -122,6 +122,8 @@ ROLE_ALLOWED_OPS: Dict[str, FrozenSet[str]] = {
             "preview_permission_template",
             "apply_permission_template",
             "policy_dry_run",
+            "register_coverage_item",
+            "assert_coverage_class",
         }
     ),
 }

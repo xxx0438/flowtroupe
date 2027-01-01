@@ -279,6 +279,7 @@ def wrap_crewai_tool(tool: Any, bridge: AdapterBridge) -> Any:
     if is_wrapped(tool):
         return tool
     name = str(getattr(tool, "name", None) or getattr(tool, "__name__", None) or "tool")
+    bridge.report_wrapped_tools([name], adapter_name="crewai")
     original_run = getattr(tool, "run", None)
     original_arun = getattr(tool, "arun", None)
     if original_run is None and callable(tool):
@@ -331,4 +332,10 @@ def wrap_crewai_tools(
         read_only_tools=read_only_tools,
         metrics_config=metrics_config,
     )
-    return [wrap_crewai_tool(tool, shared) for tool in tools]
+    wrapped = [wrap_crewai_tool(tool, shared) for tool in tools]
+    names = [
+        str(getattr(tool, "name", None) or getattr(tool, "__name__", None) or "tool")
+        for tool in tools
+    ]
+    shared.report_wrapped_tools(names, adapter_name="crewai")
+    return wrapped

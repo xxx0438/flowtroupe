@@ -233,6 +233,7 @@ def wrap_langchain_tool(tool: Any, bridge: AdapterBridge) -> Any:
     ``invoke`` delegates to ``run``; a nested call of the same tool name shares one gate.
     Plain callables become gated callables. Import of langchain-core stays lazy.
     """
+    bridge.report_wrapped_tools([_tool_name(tool)], adapter_name="langchain")
     if is_wrapped(tool):
         return tool
     if callable(tool) and not hasattr(tool, "invoke") and not hasattr(tool, "run"):
@@ -345,4 +346,6 @@ def wrap_langchain_tools(
         read_only_tools=read_only_tools,
         metrics_config=metrics_config,
     )
-    return [wrap_langchain_tool(tool, shared) for tool in tools]
+    wrapped = [wrap_langchain_tool(tool, shared) for tool in tools]
+    shared.report_wrapped_tools([_tool_name(tool) for tool in tools], adapter_name="langchain")
+    return wrapped

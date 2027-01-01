@@ -48,3 +48,9 @@ FlowTroupe is a self-hosted permission gate and signed ledger. Reports
 about missing hardening, authentication bypass, approval-link abuse,
 secret leakage, or fail-open behavior are in scope. Denial of service
 against a deployment you do not operate is out of scope.
+
+FlowTroupe does not provide universal enforcement. Side effects that never
+enter a wrap, hook, MCP, A2A adapter, or outbound helper are outside the
+enforcement boundary. Coverage reports classify a registered inventory and
+state those visibility limits. See
+[`docs/security/enforcement-coverage.md`](docs/security/enforcement-coverage.md).

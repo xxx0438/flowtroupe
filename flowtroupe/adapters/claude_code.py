@@ -104,6 +104,7 @@ def handle_claude_hook(
     event_name = str(event.get("hook_event_name") or event.get("hookEventName") or "")
     tool_name = str(event.get("tool_name") or "unknown_tool")
     tool_input = event.get("tool_input", {})
+    bridge.report_wrapped_tools([tool_name], adapter_name="claude_code")
     if event_name == "PreToolUse":
         try:
             gated = bridge.gate_tool_call(tool_name, tool_input)
@@ -216,7 +217,7 @@ def bridge_from_env(
             read_only_tools = [part.strip() for part in raw_ro.split(",") if part.strip()]
         else:
             read_only_tools = list(DEFAULT_CLAUDE_READ_ONLY_TOOLS)
-    return AdapterBridge(
+    bridge = AdapterBridge(
         ledger,
         actor=actor,
         goal_id=gid.strip(),
@@ -225,3 +226,8 @@ def bridge_from_env(
         side_effect_tools=side_effect_tools,
         target_extractor=_claude_target,
     )
+    bridge.report_wrapped_tools(
+        list(read_only_tools or DEFAULT_CLAUDE_READ_ONLY_TOOLS),
+        adapter_name="claude_code",
+    )
+    return bridge

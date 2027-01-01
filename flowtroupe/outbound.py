@@ -41,6 +41,19 @@ SmtpFactory = Callable[..., Any]
 UrlOpen = Callable[..., Any]
 
 
+def _observe_helper(ledger: Any, actor: SigningKey, name: str, *, claimed: bool) -> None:
+    """Record a helper attempt. Detection is detective; the gate still fails closed."""
+    try:
+        ledger.observe_execution_attempt(
+            name=name,
+            actor=actor,
+            adapter="outbound",
+            claimed=claimed,
+        )
+    except Exception:
+        return
+
+
 def _require_task(task_id: str) -> str:
     if not task_id or not str(task_id).strip():
         raise ValueError("task_id is required")
@@ -175,8 +188,12 @@ def send_email(
         action_label="send_email",
         action_id=action_id,
     )
-    current = _assert_side_effect_allowed(ledger, action, actor=actor, label="email")
-    _assert_payload_bound(current, target=to_addr, content=content, action_label="send_email")
+    try:
+        current = _assert_side_effect_allowed(ledger, action, actor=actor, label="email")
+        _assert_payload_bound(current, target=to_addr, content=content, action_label="send_email")
+    except ApprovalRequiredError:
+        _observe_helper(ledger, actor, "send_email", claimed=False)
+        raise
 
     if not smtp.host or not sender:
         raise ValueError("outbound SMTP host and from_addr are required to send")
@@ -196,6 +213,10 @@ def send_email(
         receipt={"channel": "smtp", "to": to_addr, "subject": subject, "phase": "claimed"},
         credential_refs=["env:outbound-smtp"] if smtp.username else None,
     )
+    if getattr(executed, "status", None) is None or str(getattr(executed.status, "value", executed.status)) != "executed":
+        _observe_helper(ledger, actor, "send_email", claimed=False)
+        raise ApprovalRequiredError("send_email refused to send without an execute claim")
+    _observe_helper(ledger, actor, "send_email", claimed=True)
     try:
         with factory(smtp.host, smtp.port, timeout=smtp.timeout_seconds) as client:
             if smtp.starttls:
@@ -268,8 +289,12 @@ def _x_action(
         action_label=action_label,
         action_id=action_id,
     )
-    current = _assert_side_effect_allowed(ledger, action, actor=actor, label=action_label)
-    _assert_payload_bound(current, target=target, content=content, action_label=action_label)
+    try:
+        current = _assert_side_effect_allowed(ledger, action, actor=actor, label=action_label)
+        _assert_payload_bound(current, target=target, content=content, action_label=action_label)
+    except ApprovalRequiredError:
+        _observe_helper(ledger, actor, action_label, claimed=False)
+        raise
     if poster is None and not (xcfg is not None and xcfg.endpoint):
         raise ValueError("post_x/reply_x requires a user-supplied callable or HTTP endpoint")
     executed = ledger.execute_action(
@@ -277,6 +302,10 @@ def _x_action(
         actor=actor,
         receipt={"channel": "x", "label": action_label, "phase": "claimed"},
     )
+    if getattr(executed, "status", None) is None or str(getattr(executed.status, "value", executed.status)) != "executed":
+        _observe_helper(ledger, actor, action_label, claimed=False)
+        raise ApprovalRequiredError(f"{action_label} refused to post without an execute claim")
+    _observe_helper(ledger, actor, action_label, claimed=True)
     if poster is not None:
         result = poster(content)
     else:
