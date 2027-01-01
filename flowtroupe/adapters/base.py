@@ -14,6 +14,7 @@ from flowtroupe.auth import SigningKey
 from flowtroupe.errors import ApprovalRequiredError
 from flowtroupe.ledger import RunLedger
 from flowtroupe.metrics import MetricsConfig, extract_token_usage, load_metrics_config
+from flowtroupe.redaction import redact_value
 from flowtroupe.models import (
     Action,
     ActionStatus,
@@ -366,11 +367,17 @@ class AdapterBridge:
                 content=result if isinstance(result, (str, dict, list, int, float, bool)) else str(result),
                 actor=self.actor,
             )
+        redacted = redact_value(json_safe(result))
+        preview = redacted if isinstance(redacted, (str, int, float, bool)) or redacted is None else json.dumps(
+            redacted, sort_keys=True, ensure_ascii=False, default=str
+        )
+        if isinstance(preview, str) and len(preview) > 500:
+            preview = preview[:500] + "…"
         self.ledger.record_outcome(
             task_id=tid,
             outcome_type="tool_error" if is_error else "tool_result",
             source=f"adapter:{tool_name}",
-            labels={"tool": tool_name, "error": is_error},
+            labels={"tool": tool_name, "error": is_error, "result": preview},
             actor=self.actor,
         )
 

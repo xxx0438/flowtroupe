@@ -174,7 +174,7 @@ def run_claude_hook_stdio(
         payload = _pre_tool_decision("deny", f"FlowTroupe gate failed closed: {exc}")
         out_stream.write(json.dumps(payload) + "\n")
         return 2
-    event_name = str(event.get("hook_event_name") or "")
+    event_name = str(event.get("hook_event_name") or event.get("hookEventName") or "")
     try:
         payload = handle_claude_hook(event, bridge)
     except Exception as exc:
@@ -189,8 +189,11 @@ def run_claude_hook_stdio(
     decision = (
         payload.get("hookSpecificOutput", {}) if isinstance(payload, dict) else {}
     ).get("permissionDecision")
-    if event_name == "PreToolUse" and decision == "deny":
-        return 0
+    # Exit 2 blocks PreToolUse even if stdout JSON is later ignored or fails schema checks.
+    if (event_name == "PreToolUse" or not event_name) and decision == "deny":
+        return 2
+    if event_name == "PreToolUse" and decision != "allow":
+        return 2
     return 0
 
 

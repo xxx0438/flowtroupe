@@ -7,10 +7,9 @@ from __future__ import annotations
 
 import html
 import json
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, List, Optional
 
 import yaml
 
@@ -80,40 +79,6 @@ def _hypothetical_permissions(grants: List[Dict[str, Any]]) -> List[Permission]:
     return out
 
 
-@contextmanager
-def _override_evaluation(
-    ledger: RunLedger,
-    policy: Policy,
-    permissions: Optional[List[Permission]],
-) -> Iterator[None]:
-    old_policy = ledger.policy
-    old_list = ledger.list_permissions
-    ledger.policy = policy
-    if permissions is not None:
-        snapshot = list(permissions)
-
-        def _list(
-            *,
-            agent_id: Optional[str] = None,
-            include_inactive: bool = True,
-            now: Optional[datetime] = None,
-        ) -> List[Permission]:
-            rows = snapshot
-            if agent_id is not None:
-                rows = [p for p in rows if p.agent_id == agent_id]
-            if include_inactive:
-                return list(rows)
-            ref = now or utc_now()
-            return [p for p in rows if p.is_active(ref)]
-
-        ledger.list_permissions = _list  # type: ignore[method-assign]
-    try:
-        yield
-    finally:
-        ledger.policy = old_policy
-        ledger.list_permissions = old_list  # type: ignore[method-assign]
-
-
 def _classify_would_be(gate: Dict[str, Any], policy: Policy, rejected: bool) -> str:
     if rejected:
         return "denied"
@@ -169,7 +134,7 @@ def dry_run_policy(
     since: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Replay recorded actions against a candidate policy. Never writes the ledger."""
-    before_events = ledger.storage.conn.execute("SELECT COUNT(*) AS n FROM events").fetchone()["n"]
+    live_policy = ledger.policy
     since_dt = _parse_since(since)
     hypothetical = _hypothetical_permissions(permission_grants) if permission_grants is not None else None
     rows: List[Dict[str, Any]] = []
@@ -181,50 +146,53 @@ def dry_run_policy(
         "unchanged": 0,
         "skipped": 0,
     }
-    with _override_evaluation(ledger, policy, hypothetical):
-        for action in ledger.list_actions():
-            stamp = action.updated_at or action.created_at
-            if since_dt is not None and stamp < since_dt:
-                counts["skipped"] += 1
-                continue
-            actor_id, actor_kind = _action_actor(ledger, action)
-            now = action.updated_at or utc_now()
-            gate = ledger.evaluate_action_gate(
-                action, actor_id=actor_id, actor_kind=actor_kind, now=now
-            )
-            approvals = ledger.list_approvals(action_id=action.action_id)
-            rejected = bool(approvals and approvals[-1].decision == ApprovalDecision.REJECTED)
-            would_be = _classify_would_be(gate, policy, rejected)
-            actual = _actual_outcome(ledger, action)
-            comparable_actual = actual if actual != "pending" else would_be
-            changed = actual != "pending" and would_be != comparable_actual
-            counts[would_be] = counts.get(would_be, 0) + 1
-            if actual == "pending":
-                counts["skipped"] += 0
-            if changed:
-                counts["changed"] += 1
-            elif actual != "pending":
-                counts["unchanged"] += 1
-            rows.append(
-                {
-                    "action_id": action.action_id,
-                    "task_id": action.task_id,
-                    "goal_id": action.goal_id,
-                    "action_type": action.action_type.value,
-                    "action_label": action.action_label,
-                    "target": action.target,
-                    "actor_id": actor_id,
-                    "actor_kind": actor_kind,
-                    "actual": actual,
-                    "would_be": would_be,
-                    "changed": changed,
-                    "gate_decision": gate["gate_decision"],
-                    "status": action.status.value,
-                }
-            )
-    after_events = ledger.storage.conn.execute("SELECT COUNT(*) AS n FROM events").fetchone()["n"]
-    if after_events != before_events:
-        raise RuntimeError("dry-run wrote ledger events; this is a bug")
+    for action in ledger.list_actions():
+        stamp = action.updated_at or action.created_at
+        if since_dt is not None and stamp < since_dt:
+            counts["skipped"] += 1
+            continue
+        actor_id, actor_kind = _action_actor(ledger, action)
+        now = action.updated_at or utc_now()
+        gate = ledger.evaluate_action_gate(
+            action,
+            actor_id=actor_id,
+            actor_kind=actor_kind,
+            now=now,
+            policy=policy,
+            permissions=hypothetical,
+        )
+        approvals = ledger.list_approvals(action_id=action.action_id)
+        rejected = bool(approvals and approvals[-1].decision == ApprovalDecision.REJECTED)
+        would_be = _classify_would_be(gate, policy, rejected)
+        actual = _actual_outcome(ledger, action)
+        comparable_actual = actual if actual != "pending" else would_be
+        changed = actual != "pending" and would_be != comparable_actual
+        counts[would_be] = counts.get(would_be, 0) + 1
+        if actual == "pending":
+            counts["skipped"] += 0
+        if changed:
+            counts["changed"] += 1
+        elif actual != "pending":
+            counts["unchanged"] += 1
+        rows.append(
+            {
+                "action_id": action.action_id,
+                "task_id": action.task_id,
+                "goal_id": action.goal_id,
+                "action_type": action.action_type.value,
+                "action_label": action.action_label,
+                "target": action.target,
+                "actor_id": actor_id,
+                "actor_kind": actor_kind,
+                "actual": actual,
+                "would_be": would_be,
+                "changed": changed,
+                "gate_decision": gate["gate_decision"],
+                "status": action.status.value,
+            }
+        )
+    if ledger.policy is not live_policy:
+        raise RuntimeError("dry-run replaced the live policy; this is a bug")
     return {
         "policy": policy.model_dump(mode="json"),
         "used_candidate_permissions": permission_grants is not None,

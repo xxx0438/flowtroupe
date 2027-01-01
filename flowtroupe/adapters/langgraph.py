@@ -32,6 +32,35 @@ class FlowTroupeLangGraphCallback(_BaseCallbackHandler):
 
     raise_error: bool = True
 
+    # LangChain reads these with getattr(); a plain method is truthy and skips the handler.
+    @property
+    def ignore_llm(self) -> bool:
+        return False
+
+    @property
+    def ignore_retry(self) -> bool:
+        return False
+
+    @property
+    def ignore_chain(self) -> bool:
+        return False
+
+    @property
+    def ignore_agent(self) -> bool:
+        return False
+
+    @property
+    def ignore_retriever(self) -> bool:
+        return False
+
+    @property
+    def ignore_chat_model(self) -> bool:
+        return False
+
+    @property
+    def ignore_custom_event(self) -> bool:
+        return False
+
     def __init__(
         self,
         ledger: RunLedger,
@@ -201,7 +230,7 @@ def wrap_langchain_tool(tool: Any, bridge: AdapterBridge) -> Any:
     LangGraph ``ToolNode`` requires ``isinstance(tool, BaseTool)``, so this mutates
     the original tool's entry points and returns the same object. ``BaseTool`` is a
     Pydantic model, so assignment uses ``object.__setattr__`` when needed.
-    ``invoke`` delegates to ``run``; nested calls share one gate via wrap depth.
+    ``invoke`` delegates to ``run``; a nested call of the same tool name shares one gate.
     Plain callables become gated callables. Import of langchain-core stays lazy.
     """
     if is_wrapped(tool):
