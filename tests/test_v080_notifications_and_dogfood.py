@@ -407,7 +407,7 @@ def test_file_handoff_watcher_records_hash_and_taint(tmp_path: Path) -> None:
     watch.mkdir(parents=True)
     clean = watch / "note.md"
     clean.write_text(
-        "---\nagent_id: agent_mail\nto: agent_lead\ntitle: Internal draft\n---\nHello team\n",
+        "---\nagent_id: agent_mail\nto: agent_lead\ntitle: Internal draft\nsource: internal\n---\nHello team\n",
         encoding="utf-8",
     )
     dirty = tmp_path / "handoffs" / "agent_mail" / "lead.json"
@@ -435,7 +435,7 @@ def test_file_handoff_watcher_records_hash_and_taint(tmp_path: Path) -> None:
     assert all(item["content_hash"].startswith("sha256:") for item in first)
     assert watcher.scan_once() == []
     clean.write_text(
-        "---\nagent_id: agent_mail\ntitle: Internal draft v2\n---\nHello again\n",
+        "---\nagent_id: agent_mail\ntitle: Internal draft v2\nsource: internal\n---\nHello again\n",
         encoding="utf-8",
     )
     changed = watcher.scan_once()
@@ -642,6 +642,8 @@ def test_agent_record_cli_and_http(tmp_path: Path) -> None:
         "task_id": task_id,
         "title": "http research",
         "content": "notes",
+        "nonce": "nonce-http-research-01",
+        "timestamp": __import__("time").time(),
     }
     payload["signature"] = keys["agent_mail"].sign_bytes(signing_bytes_for_record(payload))
     assert check_record_signature(ledger, payload) == "agent_mail"

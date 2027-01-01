@@ -58,7 +58,8 @@ flowtroupe --db ./northwind_marketing.db --config examples/marketing_team/config
 flowtroupe --db ./northwind_marketing.db --config examples/marketing_team/config.yaml handoffs scan
 flowtroupe --db ./northwind_marketing.db --config examples/marketing_team/config.yaml handoffs watch
 
-# Chat-agent HTTP report endpoint (loopback; each request is Ed25519-signed)
+# Chat-agent HTTP report endpoint (loopback; each request is Ed25519-signed
+# and must include nonce + timestamp)
 flowtroupe --db ./northwind_marketing.db --config examples/marketing_team/config.yaml report-serve
 
 # Test notifiers (SMTP password / webhook secret must be in the environment)

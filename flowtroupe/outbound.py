@@ -5,7 +5,9 @@
 
 These helpers draft an action, submit it for human approval, and execute the
 side effect only after a signed human approval (or an explicit signed policy
-auto-approve). X credentials never enter FlowTroupe: callers supply a callable
+auto-approve). The side effect is bound to the approved target and content.
+The action is claimed on the ledger before SMTP/X I/O so a race cannot
+double-send. X credentials never enter FlowTroupe: callers supply a callable
 or an HTTP endpoint they operate themselves.
 """
 
@@ -19,7 +21,12 @@ from typing import Any, Callable, Dict, Optional
 
 from flowtroupe.auth import SigningKey
 from flowtroupe.config import OutboundSmtpConfig, OutboundXConfig, read_env_secret
-from flowtroupe.errors import ApprovalRequiredError, InvalidStateTransitionError, LedgerIntegrityError
+from flowtroupe.errors import (
+    ApprovalRequiredError,
+    ContentHashMismatchError,
+    InvalidStateTransitionError,
+    LedgerIntegrityError,
+)
 from flowtroupe.models import Action, ActionStatus
 
 _TERMINAL_STATUSES = {
@@ -40,6 +47,23 @@ def _require_task(task_id: str) -> str:
     return str(task_id).strip()
 
 
+def _reject_header_injection(value: str, *, field: str) -> str:
+    text = "" if value is None else str(value)
+    if any(ch in text for ch in ("\r", "\n", "\0")):
+        raise ValueError(f"{field} must not contain CR, LF, or NUL")
+    return text
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
+
+
+def _urlopen_no_redirect(req: Any, timeout: float = 10.0) -> Any:
+    opener = urllib.request.build_opener(_NoRedirectHandler)
+    return opener.open(req, timeout=timeout)
+
+
 def request_outbound_action(
     ledger: Any,
     *,
@@ -55,6 +79,7 @@ def request_outbound_action(
         existing = ledger.get_action(action_id)
         if existing is None:
             raise ValueError(f"Unknown action_id {action_id}")
+        _assert_payload_bound(existing, target=target, content=content, action_label=action_label)
         if existing.status == ActionStatus.DRAFT:
             return ledger.request_approval(existing.action_id, actor=actor)
         return existing
@@ -67,6 +92,23 @@ def request_outbound_action(
         submit_for_approval=True,
         action_label=action_label,
     )
+
+
+def _assert_payload_bound(
+    action: Action,
+    *,
+    target: str,
+    content: Any,
+    action_label: Optional[str],
+) -> None:
+    if action.target != target or action.content != content:
+        raise ContentHashMismatchError(
+            f"Outbound payload for action {action.action_id} does not match the approved target/content"
+        )
+    if action_label and action.action_label and action.action_label != action_label:
+        raise ContentHashMismatchError(
+            f"Outbound action {action.action_id} label {action.action_label!r} does not match {action_label!r}"
+        )
 
 
 def _principal_kind(ledger: Any, actor: SigningKey) -> str:
@@ -119,6 +161,9 @@ def send_email(
     from_addr: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Draft or continue a gated SMTP send. Never sends before the gate allows it."""
+    to_addr = _reject_header_injection(to_addr, field="to_addr")
+    subject = _reject_header_injection(subject, field="subject")
+    sender = _reject_header_injection(from_addr or smtp.from_addr, field="from_addr")
     content = {"subject": subject, "body": body, "to": to_addr}
     action = request_outbound_action(
         ledger,
@@ -131,8 +176,8 @@ def send_email(
         action_id=action_id,
     )
     current = _assert_side_effect_allowed(ledger, action, actor=actor, label="email")
+    _assert_payload_bound(current, target=to_addr, content=content, action_label="send_email")
 
-    sender = from_addr or smtp.from_addr
     if not smtp.host or not sender:
         raise ValueError("outbound SMTP host and from_addr are required to send")
     password = ""
@@ -144,6 +189,13 @@ def send_email(
     mail["Subject"] = subject
     mail.set_content(body)
     factory = smtp_factory or smtplib.SMTP
+    # Claim the action on the ledger before SMTP I/O so a concurrent caller cannot double-send.
+    executed = ledger.execute_action(
+        current.action_id,
+        actor=actor,
+        receipt={"channel": "smtp", "to": to_addr, "subject": subject, "phase": "claimed"},
+        credential_refs=["env:outbound-smtp"] if smtp.username else None,
+    )
     try:
         with factory(smtp.host, smtp.port, timeout=smtp.timeout_seconds) as client:
             if smtp.starttls:
@@ -154,12 +206,6 @@ def send_email(
     finally:
         password = ""
 
-    executed = ledger.execute_action(
-        current.action_id,
-        actor=actor,
-        receipt={"channel": "smtp", "to": to_addr, "subject": subject},
-        credential_refs=["env:outbound-smtp"] if smtp.username else None,
-    )
     ledger.record_outcome(
         outcome_type="email_sent",
         actor=actor,
@@ -184,7 +230,7 @@ def _post_via_endpoint(
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    opener = urlopen or urllib.request.urlopen
+    opener = urlopen or _urlopen_no_redirect
     with opener(req, timeout=timeout) as resp:
         raw = resp.read()
         status = getattr(resp, "status", None) or resp.getcode()
@@ -223,21 +269,23 @@ def _x_action(
         action_id=action_id,
     )
     current = _assert_side_effect_allowed(ledger, action, actor=actor, label=action_label)
-    if poster is not None:
-        result = poster(content)
-    elif xcfg is not None and xcfg.endpoint:
-        result = _post_via_endpoint(
-            xcfg.endpoint, content, timeout=xcfg.timeout_seconds, urlopen=urlopen
-        )
-    else:
+    _assert_payload_bound(current, target=target, content=content, action_label=action_label)
+    if poster is None and not (xcfg is not None and xcfg.endpoint):
         raise ValueError("post_x/reply_x requires a user-supplied callable or HTTP endpoint")
-    if not isinstance(result, dict):
-        result = {"result": result}
     executed = ledger.execute_action(
         current.action_id,
         actor=actor,
-        receipt={"channel": "x", "label": action_label, "result": result},
+        receipt={"channel": "x", "label": action_label, "phase": "claimed"},
     )
+    if poster is not None:
+        result = poster(content)
+    else:
+        assert xcfg is not None
+        result = _post_via_endpoint(
+            xcfg.endpoint, content, timeout=xcfg.timeout_seconds, urlopen=urlopen
+        )
+    if not isinstance(result, dict):
+        result = {"result": result}
     ledger.record_outcome(
         outcome_type=action_label,
         actor=actor,

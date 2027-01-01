@@ -3,14 +3,18 @@
 
 """Watch a directory of markdown/JSON handoff files and record signed ledger events.
 
-Agent identity comes from YAML front-matter and/or a path convention. External
-or untrusted source markers taint the recording agent. File contents are hashed;
-the ledger stores the hash and a short title, not a second copy of secrets.
+Agent identity is bound to the file path (directory name or ``agent_id__``
+filename). Front-matter cannot claim a different agent. Symlinks, path escape,
+and oversized files are refused. External or unspecified source markers taint
+the recording agent. File contents are hashed; the ledger stores the hash and a
+short title, not a second copy of secrets.
 """
 
 from __future__ import annotations
 
 import json
+import logging
+import os
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -21,7 +25,12 @@ from flowtroupe.auth import SigningKey
 from flowtroupe.config import HandoffWatchConfig
 from flowtroupe.models import compute_content_hash
 
+logger = logging.getLogger("flowtroupe.handoff_watch")
+
 _HANDOFF_SUFFIXES = {".md", ".markdown", ".json", ".txt"}
+_MAX_HANDOFF_BYTES = 256 * 1024
+_TRUSTED_SOURCES = frozenset({"internal", "trusted"})
+_UNTRUSTED_SOURCES = frozenset({"external", "untrusted", "web", "email", "inbound"})
 
 
 def parse_front_matter(text: str) -> Tuple[Dict[str, Any], str]:
@@ -43,7 +52,30 @@ def parse_front_matter(text: str) -> Tuple[Dict[str, Any], str]:
     return data, body
 
 
-def load_handoff_document(path: Path) -> Tuple[Dict[str, Any], Any, str]:
+def _assert_safe_handoff_path(path: Path, watch_dir: Path) -> Path:
+    if watch_dir.is_symlink():
+        raise ValueError(f"handoff watch_dir must not be a symlink: {watch_dir}")
+    if path.is_symlink():
+        raise ValueError(f"handoff file must not be a symlink: {path}")
+    resolved_watch = watch_dir.resolve()
+    resolved = path.resolve()
+    try:
+        resolved.relative_to(resolved_watch)
+    except ValueError as exc:
+        raise ValueError(f"handoff file escapes watch_dir: {path}") from exc
+    return resolved
+
+
+def load_handoff_document(path: Path, *, watch_dir: Optional[Path] = None) -> Tuple[Dict[str, Any], Any, str]:
+    if watch_dir is not None:
+        _assert_safe_handoff_path(path, watch_dir)
+    elif path.is_symlink():
+        raise ValueError(f"handoff file must not be a symlink: {path}")
+    size = path.stat().st_size
+    if size > _MAX_HANDOFF_BYTES:
+        raise ValueError(
+            f"handoff file {path} is {size} bytes; limit is {_MAX_HANDOFF_BYTES} bytes"
+        )
     raw = path.read_text(encoding="utf-8")
     suffix = path.suffix.lower()
     if suffix == ".json":
@@ -76,7 +108,7 @@ def agent_id_from_path(path: Path, watch_dir: Path, index: int = 0) -> Optional[
     try:
         rel = path.resolve().relative_to(watch_dir.resolve())
     except ValueError:
-        rel = Path(path.name)
+        return None
     parts = list(rel.parts)
     if not parts:
         return None
@@ -86,7 +118,9 @@ def agent_id_from_path(path: Path, watch_dir: Path, index: int = 0) -> Optional[
             return candidate
     stem = path.stem
     if "__" in stem:
-        return stem.split("__", 1)[0]
+        prefix = stem.split("__", 1)[0]
+        if prefix:
+            return prefix
     return None
 
 
@@ -99,15 +133,27 @@ def resolve_agent_id(
 ) -> str:
     from_meta = str(meta.get("agent_id") or meta.get("from") or "").strip()
     from_path = agent_id_from_path(path, watch_dir, config.path_agent_index) or ""
+    if from_path and from_meta and from_path != from_meta:
+        raise ValueError(
+            f"handoff file {path} front-matter agent {from_meta!r} does not match path identity {from_path!r}"
+        )
     mode = config.agent_id_from
     if mode == "front_matter":
-        agent_id = from_meta
+        agent_id = from_meta or from_path
     elif mode == "path":
         agent_id = from_path
     else:
-        agent_id = from_meta or from_path
+        agent_id = from_path or from_meta
     if not agent_id:
         raise ValueError(f"Could not determine agent id for handoff file {path}")
+    if not from_path:
+        raise ValueError(
+            f"handoff file {path} is not bound to an agent directory or agent_id__ filename"
+        )
+    if from_path != agent_id:
+        raise ValueError(
+            f"handoff file {path} claimed agent {agent_id!r} is not constrained to path identity {from_path!r}"
+        )
     return agent_id
 
 
@@ -115,17 +161,29 @@ def is_external_source(meta: Dict[str, Any]) -> bool:
     if bool(meta.get("external") or meta.get("untrusted")):
         return True
     source = str(meta.get("source") or "").strip().lower()
-    return source in {"external", "untrusted", "web", "email", "inbound"}
+    if source in _UNTRUSTED_SOURCES:
+        return True
+    if source in _TRUSTED_SOURCES:
+        return False
+    if meta.get("external") is False and not source:
+        return False
+    # Fail closed: missing or unknown source is treated as untrusted.
+    return True
 
 
 def iter_handoff_files(watch_dir: Path) -> Iterable[Path]:
+    if watch_dir.is_symlink():
+        raise ValueError(f"handoff watch_dir must not be a symlink: {watch_dir}")
     if not watch_dir.exists():
         return []
     files: List[Path] = []
-    for path in sorted(watch_dir.rglob("*")):
-        if path.is_file() and path.suffix.lower() in _HANDOFF_SUFFIXES:
-            files.append(path)
-    return files
+    for root, dirs, filenames in os.walk(watch_dir, followlinks=False):
+        dirs[:] = [name for name in dirs if not (Path(root) / name).is_symlink()]
+        for name in filenames:
+            path = Path(root) / name
+            if path.suffix.lower() in _HANDOFF_SUFFIXES:
+                files.append(path)
+    return sorted(files)
 
 
 class FileHandoffWatcher:
@@ -148,38 +206,48 @@ class FileHandoffWatcher:
         watch_dir = Path(self.config.watch_dir)
         recorded: List[Dict[str, Any]] = []
         for path in iter_handoff_files(watch_dir):
-            meta, content, raw = load_handoff_document(path)
-            content_hash = compute_content_hash({"path": str(path), "raw": raw})
-            key = str(path.resolve())
-            if self._seen.get(key) == content_hash:
+            try:
+                recorded_item = self._record_one(path, watch_dir)
+            except (OSError, ValueError, json.JSONDecodeError, yaml.YAMLError) as exc:
+                # One hostile or malformed file must not abort the rest of the scan.
+                logger.warning("skipping handoff file %s: %s", path, exc)
                 continue
-            agent_id = resolve_agent_id(
-                path=path, watch_dir=watch_dir, meta=meta, config=self.config
-            )
-            actor = self.keys.get(agent_id)
-            if actor is None:
-                raise ValueError(f"No signing key configured for handoff agent {agent_id!r}")
-            tainted = is_external_source(meta)
-            to_id = str(meta.get("to_principal_id") or meta.get("to") or "").strip() or None
-            title = str(meta.get("title") or path.name)
-            result = self.ledger.record_file_handoff(
-                actor=actor,
-                path=str(path),
-                content_hash=content_hash,
-                title=title,
-                to_principal_id=to_id,
-                tainted=tainted,
-                goal_id=str(meta.get("goal_id") or self.config.default_goal_id or "") or None,
-                task_id=str(meta.get("task_id") or self.config.default_task_id or "") or None,
-                metadata={
-                    "kind": meta.get("kind") or "handoff",
-                    "source": meta.get("source") or "",
-                    "changed": key in self._seen,
-                },
-            )
-            self._seen[key] = content_hash
-            recorded.append(result)
+            if recorded_item is not None:
+                recorded.append(recorded_item)
         return recorded
+
+    def _record_one(self, path: Path, watch_dir: Path) -> Optional[Dict[str, Any]]:
+        meta, content, raw = load_handoff_document(path, watch_dir=watch_dir)
+        content_hash = compute_content_hash({"path": str(path), "raw": raw})
+        key = str(path.resolve())
+        if self._seen.get(key) == content_hash:
+            return None
+        agent_id = resolve_agent_id(
+            path=path, watch_dir=watch_dir, meta=meta, config=self.config
+        )
+        actor = self.keys.get(agent_id)
+        if actor is None:
+            raise ValueError(f"No signing key configured for handoff agent {agent_id!r}")
+        tainted = is_external_source(meta)
+        to_id = str(meta.get("to_principal_id") or meta.get("to") or "").strip() or None
+        title = str(meta.get("title") or path.name)
+        result = self.ledger.record_file_handoff(
+            actor=actor,
+            path=str(path),
+            content_hash=content_hash,
+            title=title,
+            to_principal_id=to_id,
+            tainted=tainted,
+            goal_id=str(meta.get("goal_id") or self.config.default_goal_id or "") or None,
+            task_id=str(meta.get("task_id") or self.config.default_task_id or "") or None,
+            metadata={
+                "kind": meta.get("kind") or "handoff",
+                "source": meta.get("source") or "",
+                "changed": key in self._seen,
+            },
+        )
+        self._seen[key] = content_hash
+        return result
 
     def watch(self, *, once: bool = False, max_cycles: Optional[int] = None) -> None:
         cycles = 0

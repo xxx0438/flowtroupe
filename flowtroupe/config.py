@@ -176,6 +176,21 @@ class OutboundXConfig(BaseModel):
     endpoint: str = ""
     timeout_seconds: float = Field(default=10.0, gt=0)
 
+    @field_validator("endpoint")
+    @classmethod
+    def _http_endpoint(cls, value: str) -> str:
+        raw = (value or "").strip()
+        if not raw:
+            return ""
+        parsed = urlsplit(raw)
+        if parsed.scheme not in {"http", "https"}:
+            raise ValueError("outbound X endpoint must use http or https")
+        if parsed.username is not None or parsed.password is not None or "@" in (parsed.netloc or ""):
+            raise ValueError("outbound X endpoint must not contain credentials")
+        if not parsed.hostname:
+            raise ValueError("outbound X endpoint must include a host")
+        return raw
+
 
 class OutboundConfig(BaseModel):
     smtp: OutboundSmtpConfig = Field(default_factory=OutboundSmtpConfig)

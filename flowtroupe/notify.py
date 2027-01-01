@@ -34,7 +34,9 @@ from flowtroupe.config import (
     approval_page_url,
     read_env_secret,
 )
+from flowtroupe.errors import AuthorizationError, InvalidStateTransitionError
 from flowtroupe.models import Action, utc_now
+from flowtroupe.redaction import redact_target_host_only
 
 logger = logging.getLogger("flowtroupe.notify")
 
@@ -126,9 +128,17 @@ class SmtpNotifier:
         password = ""
         if self.config.username:
             password = read_env_secret(self.config.password_env)
+        to_addr = message.to_email or self.config.from_addr
+        for field, value in (
+            ("From", self.config.from_addr),
+            ("To", to_addr),
+            ("Subject", message.subject),
+        ):
+            if any(ch in str(value) for ch in ("\r", "\n", "\0")):
+                raise RuntimeError(f"SMTP {field} must not contain CR, LF, or NUL")
         mail = EmailMessage()
         mail["From"] = self.config.from_addr
-        mail["To"] = message.to_email or self.config.from_addr
+        mail["To"] = to_addr
         mail["Subject"] = message.subject
         mail.set_content(message.body)
         try:
@@ -157,7 +167,7 @@ class WebhookNotifier:
         sleeper: Callable[[float], None] = time.sleep,
     ) -> None:
         self.config = config
-        self.urlopen = urlopen or urllib.request.urlopen
+        self.urlopen = urlopen or _urlopen_no_redirect
         self.sleeper = sleeper
 
     def send(self, message: NotificationMessage) -> None:
@@ -268,7 +278,10 @@ class NotificationService:
             action=action,
             approver_id=approver_id,
             subject=f"FlowTroupe approval needed: {action.action_type.value}",
-            extra={"content_hash": action.content_hash, "target": action.target},
+            extra={
+                "content_hash": action.content_hash,
+                "target": redact_target_host_only(action.target or ""),
+            },
         )
 
     def send_test(self) -> List[Dict[str, Any]]:
@@ -347,17 +360,30 @@ class NotificationService:
                     escalated.append(action.action_id)
                     continue
                 decision = self._final_decision(action)
-                self.ledger.apply_timeout_policy(
-                    action_id=action.action_id,
-                    actor=self.signer,
-                    decision=decision,
-                    tool_key=_tool_key(action),
-                    reason=(
-                        "Approval timed out; auto-denied by policy"
-                        if decision == "deny"
-                        else "Approval timed out; auto-approved by explicit per-tool policy"
-                    ),
-                )
+                try:
+                    self.ledger.apply_timeout_policy(
+                        action_id=action.action_id,
+                        actor=self.signer,
+                        decision=decision,
+                        tool_key=_tool_key(action),
+                        allowed_tools=list(self.ncfg.auto_approve_tools),
+                        reason=(
+                            "Approval timed out; auto-denied by policy"
+                            if decision == "deny"
+                            else "Approval timed out; auto-approved by explicit per-tool policy"
+                        ),
+                    )
+                except (AuthorizationError, InvalidStateTransitionError):
+                    if decision != "auto_approve":
+                        raise
+                    # Fail closed: if auto-approve is refused (taint, allowlist, tamper), deny.
+                    self.ledger.apply_timeout_policy(
+                        action_id=action.action_id,
+                        actor=self.signer,
+                        decision="deny",
+                        tool_key=_tool_key(action),
+                        reason="Approval timed out; auto-approve refused, denied by policy",
+                    )
                 finalized.append(action.action_id)
         digest_results: List[Dict[str, Any]] = []
         if self.ncfg.digest.enabled:
@@ -375,6 +401,8 @@ class NotificationService:
 
     def _final_decision(self, action: Action) -> str:
         if self.ncfg.final_action != "auto_approve":
+            return "deny"
+        if action.tainted:
             return "deny"
         allowed = {item.strip().lower() for item in self.ncfg.auto_approve_tools if item.strip()}
         key = _tool_key(action)
@@ -568,6 +596,18 @@ def notification_status_for_action(ledger: Any, action_id: str) -> Dict[str, Any
         "escalation_step": escalation_step,
         "events": events,
     }
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse webhook redirects so a 3xx cannot bounce the POST onto another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
+
+
+def _urlopen_no_redirect(req: Any, timeout: float = 10.0) -> Any:
+    opener = urllib.request.build_opener(_NoRedirectHandler)
+    return opener.open(req, timeout=timeout)
 
 
 def webhook_host(url: str) -> str:
