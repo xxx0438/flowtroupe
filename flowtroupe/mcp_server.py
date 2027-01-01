@@ -1523,10 +1523,13 @@ class AdminMCPServer(_BaseMCPServer):
             return result if isinstance(result, dict) else {"result": result}
 
         if tool_name == "admin_policy_dry_run":
-            return self.ops.policy_dry_run(
-                policy=args.get("policy"),
-                policy_yaml=args.get("policy_yaml"),
-                since=args.get("since"),
+            return self.ops.run_raw(
+                "policy_dry_run",
+                {
+                    "policy": args.get("policy"),
+                    "policy_yaml": args.get("policy_yaml"),
+                    "since": args.get("since"),
+                },
             )
 
         raise ValueError(f"Unknown admin tool: {tool_name}")

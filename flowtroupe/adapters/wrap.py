@@ -17,8 +17,9 @@ _T = TypeVar("_T")
 
 _WRAPPED_FLAG = "_flowtroupe_gate_wrapped"
 # Nested framework entry points (LangChain invoke -> run) must not gate twice.
-_GATE_DEPTH: contextvars.ContextVar[int] = contextvars.ContextVar(
-    "flowtroupe_adapter_gate_depth", default=0
+# Only the same tool name is skipped; a nested call to a different tool still gates.
+_GATE_STACK: contextvars.ContextVar[tuple] = contextvars.ContextVar(
+    "flowtroupe_adapter_gate_stack", default=()
 )
 
 
@@ -35,14 +36,14 @@ def invoke_gated(
     Deny, pending approval, and unexpected gate errors all prevent ``call``.
     Tool results and tool errors are recorded on the ledger.
     """
-    depth = _GATE_DEPTH.get()
-    if depth:
+    stack = _GATE_STACK.get()
+    if tool_name in stack:
         return call()
-    token = _GATE_DEPTH.set(depth + 1)
+    token = _GATE_STACK.set(stack + (tool_name,))
     try:
         return _invoke_gated_body(bridge, tool_name, tool_input, call, task_id=task_id)
     finally:
-        _GATE_DEPTH.reset(token)
+        _GATE_STACK.reset(token)
 
 
 def _invoke_gated_body(
@@ -87,19 +88,19 @@ async def ainvoke_gated(
     task_id: Optional[str] = None,
 ) -> Any:
     """Async variant of :func:`invoke_gated`."""
-    depth = _GATE_DEPTH.get()
-    if depth:
+    stack = _GATE_STACK.get()
+    if tool_name in stack:
         result = call()
         if inspect.isawaitable(result):
             result = await result
         return result
-    token = _GATE_DEPTH.set(depth + 1)
+    token = _GATE_STACK.set(stack + (tool_name,))
     try:
         return await _ainvoke_gated_body(
             bridge, tool_name, tool_input, call, task_id=task_id
         )
     finally:
-        _GATE_DEPTH.reset(token)
+        _GATE_STACK.reset(token)
 
 
 async def _ainvoke_gated_body(

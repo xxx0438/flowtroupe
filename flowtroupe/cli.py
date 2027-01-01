@@ -1947,6 +1947,13 @@ def policy_dry_run(
     try:
         policy, grants = load_candidate_policy(candidate_policy)
         with _open_ledger(ctx.obj["db"], None, None, ctx.obj.get("config_path")) as ledger:
+            if getattr(ledger.policy, "fail_closed_on_tamper", True):
+                ok, _count, err = ledger.verify_chain()
+                if not ok:
+                    raise click.ClickException(
+                        "LedgerIntegrityError: ledger verification failed; dry-run is blocked until the ledger is restored (fail closed): "
+                        + str(err)
+                    )
             report = dry_run_policy(ledger, policy, permission_grants=grants, since=since)
     except (LedgerError, ValueError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc

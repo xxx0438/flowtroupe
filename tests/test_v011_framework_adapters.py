@@ -452,7 +452,7 @@ def test_claude_code_hook_pending_allow_deny_post_and_fail_closed(tmp_path: Path
             }
         ),
     )
-    assert hook.exit_code == 0
+    assert hook.exit_code == 2
     assert "deny" in hook.output
     missing = runner.invoke(cli_main, ["--db", str(db), "claude-hook"], input="{}")
     assert missing.exit_code == 2
@@ -495,7 +495,7 @@ def test_claude_record_failure_and_env_read_only(monkeypatch: pytest.MonkeyPatch
             json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {}})
         )
         stdout = io.StringIO()
-        assert run_claude_hook_stdio(bridge, stdin=stdin, stdout=stdout) == 0
+        assert run_claude_hook_stdio(bridge, stdin=stdin, stdout=stdout) == 2
         assert "deny" in stdout.getvalue()
     finally:
         ledger.close()
@@ -851,5 +851,166 @@ def test_adapter_edge_paths_for_coverage(monkeypatch: pytest.MonkeyPatch) -> Non
         stdin = io.StringIO(json.dumps({"hook_event_name": "PostToolUse", "tool_name": "Write"}))
         stdout = io.StringIO()
         assert run_claude_hook_stdio(claude, stdin=stdin, stdout=stdout) == 0
+    finally:
+        ledger.close()
+
+
+def test_nested_wrap_gates_inner_side_effect_tool() -> None:
+    ledger, task_id, keys = seeded_ledger()
+    try:
+        bridge = _bridge(ledger, keys, task_id, read_only_tools=["lookup"])
+        ran = {"inner": 0}
+
+        def send_email() -> str:
+            ran["inner"] += 1
+            return "sent"
+
+        def lookup() -> str:
+            return invoke_gated(bridge, "send_email", {"to": "a@example.com"}, send_email)
+
+        with pytest.raises(ApprovalRequiredError):
+            invoke_gated(bridge, "lookup", {"q": "x"}, lookup)
+        assert ran["inner"] == 0
+    finally:
+        ledger.close()
+
+
+def test_adapter_records_redacted_tool_results() -> None:
+    ledger, task_id, keys = seeded_ledger()
+    try:
+        secret = "sk-live_fictional_secret_value"
+        ledger.grant_permission(
+            agent_id="agent_mail", action="email", target_pattern="*@example.com", actor=keys["human_alex"]
+        )
+        bridge = _bridge(ledger, keys, task_id)
+        invoke_gated(
+            bridge,
+            "send_email",
+            {"to": "a@example.com", "api_key": secret},
+            lambda: {"ok": True, "token": secret},
+        )
+        rows = ledger.storage.conn.execute("SELECT labels_json FROM outcomes").fetchall()
+        blob = " ".join(str(row["labels_json"]) for row in rows)
+        assert secret not in blob
+        assert "[REDACTED]" in blob
+        events = " ".join(event.model_dump_json() for event in ledger.list_events())
+        assert secret not in events
+        assert secret not in ledger.export_siem_ocsf()
+    finally:
+        ledger.close()
+
+
+def test_langgraph_callback_ignore_flags_are_false_properties() -> None:
+    from flowtroupe.adapters.langgraph import FlowTroupeLangGraphCallback
+
+    ledger, task_id, keys = seeded_ledger()
+    try:
+        callback = FlowTroupeLangGraphCallback(
+            ledger,
+            actor=keys["agent_mail"],
+            goal_id=ledger.get_task(task_id).goal_id,
+            task_id=task_id,
+        )
+        assert callback.raise_error is True
+        for name in (
+            "ignore_llm",
+            "ignore_retry",
+            "ignore_chain",
+            "ignore_agent",
+            "ignore_retriever",
+            "ignore_chat_model",
+            "ignore_custom_event",
+        ):
+            value = getattr(callback, name)
+            assert value is False
+            assert not callable(value)
+    finally:
+        ledger.close()
+
+
+def test_claude_hook_camelcase_pretooluse_deny_exits_2() -> None:
+    ledger, task_id, keys = seeded_ledger()
+    try:
+        bridge = bridge_from_env(
+            ledger,
+            keys["agent_mail"],
+            goal_id=ledger.get_task(task_id).goal_id,
+            task_id=task_id,
+        )
+        stdin = io.StringIO(
+            json.dumps(
+                {
+                    "hookEventName": "PreToolUse",
+                    "tool_name": "Write",
+                    "tool_input": {"file_path": "/tmp/fictional.txt"},
+                }
+            )
+        )
+        stdout = io.StringIO()
+        assert run_claude_hook_stdio(bridge, stdin=stdin, stdout=stdout) == 2
+        assert "deny" in stdout.getvalue()
+    finally:
+        ledger.close()
+
+
+def test_langchain_callback_blocks_unapproved_tool() -> None:
+    pytest.importorskip("langchain_core")
+    from langchain_core.tools import tool
+
+    from flowtroupe.adapters.langgraph import FlowTroupeLangGraphCallback
+
+    ledger, task_id, keys = seeded_ledger()
+    try:
+        ran = {"n": 0}
+
+        @tool
+        def send_email(to: str) -> str:
+            """Send a fictional email."""
+            ran["n"] += 1
+            return f"sent:{to}"
+
+        callback = FlowTroupeLangGraphCallback(
+            ledger,
+            actor=keys["agent_mail"],
+            goal_id=ledger.get_task(task_id).goal_id,
+            task_id=task_id,
+        )
+        with pytest.raises(ApprovalRequiredError):
+            send_email.invoke({"to": "a@example.com"}, config={"callbacks": [callback]})
+        assert ran["n"] == 0
+    finally:
+        ledger.close()
+
+
+def test_autogen_real_function_call_is_dropped() -> None:
+    pytest.importorskip("autogen_core")
+    import asyncio
+    from types import SimpleNamespace
+
+    from autogen_core import DropMessage, FunctionCall
+
+    from flowtroupe.adapters import autogen_intervention
+
+    ledger, task_id, keys = seeded_ledger()
+    try:
+        handler = autogen_intervention(
+            ledger,
+            actor=keys["agent_mail"],
+            goal_id=ledger.get_task(task_id).goal_id,
+            task_id=task_id,
+        )
+        message = FunctionCall(
+            id="call-fictional-1",
+            arguments=json.dumps({"to": "a@example.com"}),
+            name="send_email",
+        )
+        result = asyncio.run(
+            handler.on_send(
+                message,
+                message_context=SimpleNamespace(),
+                recipient=SimpleNamespace(type="tool_agent"),
+            )
+        )
+        assert result is DropMessage
     finally:
         ledger.close()

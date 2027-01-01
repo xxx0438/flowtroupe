@@ -1437,9 +1437,23 @@ class RunLedger:
         return approval, updated_action  # type: ignore[return-value]
 
     def _find_matching_permission(
-        self, agent_id: str, action: Action, now: datetime
+        self,
+        agent_id: str,
+        action: Action,
+        now: datetime,
+        *,
+        permissions: Optional[List[Permission]] = None,
     ) -> Optional[Permission]:
-        for perm in self.list_permissions(agent_id=agent_id, include_inactive=False, now=now):
+        rows = (
+            permissions
+            if permissions is not None
+            else self.list_permissions(agent_id=agent_id, include_inactive=False, now=now)
+        )
+        for perm in rows:
+            if perm.agent_id != agent_id:
+                continue
+            if not perm.is_active(now):
+                continue
             if perm.matches(
                 action.action_type.value,
                 action.action_label,
@@ -1731,8 +1745,15 @@ class RunLedger:
         actor_id: str,
         actor_kind: str,
         now: datetime,
+        policy: Optional[Any] = None,
+        permissions: Optional[List[Permission]] = None,
     ) -> Dict[str, Any]:
-        """Single live gate evaluation path used by both execute_action() and replay_counterfactual()."""
+        """Single live gate evaluation path used by both execute_action() and replay_counterfactual().
+
+        ``policy`` and ``permissions`` are optional read-only overrides for dry-run.
+        They never replace ``self.policy`` or the live permission table.
+        """
+        active_policy = self.policy if policy is None else policy
         effective_tainted, effective_taint_sources, taint_summary = TaintEngine.for_action_eval(
             task_id=action.task_id,
             goal_id=action.goal_id,
@@ -1747,12 +1768,23 @@ class RunLedger:
         eval_action = action.model_copy(
             update={"tainted": effective_tainted, "taint_source_ids": effective_taint_sources}
         )
-        agent_actor = self.policy.requires_approval(actor_kind)
-        permission = self._find_matching_permission(actor_id, eval_action, now) if agent_actor else None
+        agent_actor = active_policy.requires_approval(actor_kind)
+        permission = (
+            self._find_matching_permission(
+                actor_id, eval_action, now, permissions=permissions
+            )
+            if agent_actor
+            else None
+        )
         blocked_by_taint = False
         if agent_actor and permission is None and effective_tainted:
             clean_probe = eval_action.model_copy(update={"tainted": False})
-            if self._find_matching_permission(actor_id, clean_probe, now) is not None:
+            if (
+                self._find_matching_permission(
+                    actor_id, clean_probe, now, permissions=permissions
+                )
+                is not None
+            ):
                 blocked_by_taint = True
         needs_approval = agent_actor and permission is None
         valid_approval = self._find_valid_approval(eval_action, now) if needs_approval else None

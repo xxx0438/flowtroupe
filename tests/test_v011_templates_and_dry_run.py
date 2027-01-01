@@ -499,7 +499,9 @@ def test_template_aliases_replace_and_error_paths(tmp_path: Path) -> None:
         assert "already present" in format_permission_template_diff(again)
         with pytest.raises(PermissionTemplateError):
             preview_permission_template(ledger, "researcher", "  ")
-        with pytest.raises(Exception):
+        from flowtroupe.errors import HumanApprovalOnlyError
+
+        with pytest.raises(HumanApprovalOnlyError):
             apply_permission_template(ledger, "researcher", "agent_mail", actor=keys["agent_mail"])
 
 
@@ -782,4 +784,132 @@ def test_admin_mcp_show_one_template_and_policy_yaml() -> None:
             }
         )
         assert dry["result"]["structuredContent"]["ledger_writes"] is False
+
+
+def test_dry_run_shadow_candidate_does_not_replace_live_policy() -> None:
+    import threading
+
+    with RunLedger(":memory:") as ledger:
+        keys = register_keys(ledger)
+        task = _task(ledger, keys)
+        blocked = ledger.register_action_draft(
+            task_id=task.task_id,
+            action_type="email",
+            target="buyer@example.invalid",
+            content={"subject": "blocked"},
+            actor=keys["agent_mail"],
+        )
+        with pytest.raises(ApprovalRequiredError):
+            ledger.execute_action(blocked.action_id, actor=keys["agent_mail"])
+        live_policy = ledger.policy
+        errors: list[str] = []
+        unapproved = {"ran": False}
+
+        def _dry() -> None:
+            try:
+                for _ in range(15):
+                    report = dry_run_policy(ledger, Policy(mode=PolicyMode.SHADOW))
+                    assert report["ledger_writes"] is False
+                    assert ledger.policy is live_policy
+                    assert ledger.policy.blocks_unapproved() is True
+            except Exception as exc:  # pragma: no cover - surfaced below
+                errors.append(f"dry:{exc}")
+
+        def _live() -> None:
+            try:
+                for idx in range(8):
+                    action = ledger.register_action_draft(
+                        task_id=task.task_id,
+                        action_type="email",
+                        target=f"user{idx}@example.invalid",
+                        content={"i": idx},
+                        actor=keys["agent_mail"],
+                    )
+                    try:
+                        ledger.execute_action(action.action_id, actor=keys["agent_mail"])
+                    except ApprovalRequiredError:
+                        pass
+                    current = ledger.get_action(action.action_id)
+                    if current is not None and current.unapproved_execution:
+                        unapproved["ran"] = True
+            except Exception as exc:  # pragma: no cover - surfaced below
+                errors.append(f"live:{exc}")
+
+        threads = [threading.Thread(target=_dry), threading.Thread(target=_live)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert errors == []
+        assert unapproved["ran"] is False
+        assert ledger.policy.mode == PolicyMode.ENFORCE
+        assert ledger.policy.blocks_unapproved() is True
+
+
+def test_dry_run_fails_closed_after_tamper(tmp_path: Path) -> None:
+    import threading
+    import urllib.error
+    import urllib.request
+
+    db = tmp_path / "tamper-dry.db"
+    candidate = tmp_path / "candidate.yaml"
+    candidate.write_text("gate_mode: block\nmode: shadow\n", encoding="utf-8")
+    ledger = RunLedger(str(db))
+    keys = register_keys(ledger)
+    task = _task(ledger, keys)
+    action = ledger.register_action_draft(
+        task_id=task.task_id,
+        action_type="email",
+        target="buyer@example.invalid",
+        content={"subject": "tamper"},
+        actor=keys["agent_mail"],
+    )
+    with pytest.raises(ApprovalRequiredError):
+        ledger.execute_action(action.action_id, actor=keys["agent_mail"])
+    ledger.storage.conn.execute("DROP TRIGGER IF EXISTS trg_events_no_update")
+    ledger.storage.conn.execute(
+        "UPDATE events SET event_hash = ? WHERE seq = 1",
+        ("sha256:" + "f" * 64,),
+    )
+    ledger.storage.conn.commit()
+    assert ledger.verify_chain()[0] is False
+
+    runner = CliRunner()
+    dry = runner.invoke(
+        cli_main,
+        ["--db", str(db), "policy", "dry-run", "--policy", str(candidate)],
+    )
+    assert dry.exit_code != 0
+    assert "LedgerIntegrityError" in dry.output
+
+    server_mcp = AdminMCPServer(ledger, keys["human_alex"])
+    denied = server_mcp.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {"name": "admin_policy_dry_run", "arguments": {"policy_yaml": "mode: shadow\n"}},
+        }
+    )
+    assert denied["result"]["isError"] is True
+
+    def _call(url: str):
+        req = urllib.request.Request(url, method="GET")
+        req.add_header("Authorization", "Bearer tok-dry")
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    ui = build_ui_server(ledger, port=0, signer=keys["human_alex"], token="tok-dry")
+    thread = threading.Thread(target=ui.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, _raw = _call("http://127.0.0.1:%d/api/policy-dry-run" % ui.server_address[1])
+        assert status == 409
+    finally:
+        ui.shutdown()
+        ui.server_close()
+        ledger.close()
 

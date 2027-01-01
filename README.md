@@ -307,7 +307,7 @@ flowtroupe init --non-interactive --template blank --permission-template content
   --project-dir ./team --generate-admin-password
 ```
 
-Apply prints the grant/revoke diff first. Applying writes signed `permission.granted` events and a `permission.template_applied` audit event. The console Manage page and Admin MCP tools `admin_list_permission_templates` / `admin_apply_permission_template` use the same preview-then-apply path. See [`docs/permission-templates-and-dry-run.md`](docs/permission-templates-and-dry-run.md).
+Apply prints the grant/revoke diff first. Applying writes signed `permission.granted` events and a `permission.template_applied` audit event. The console Manage page previews the diff, then applies. Admin MCP `admin_apply_permission_template` writes unless `preview=true`; the result includes the diff. See [`docs/permission-templates-and-dry-run.md`](docs/permission-templates-and-dry-run.md).
 
 ### Policy dry-run and shadow mode
 
@@ -344,7 +344,7 @@ Shadow mode evaluates each agent action, logs `policy.shadow_decision` with the 
 
 - Optional OIDC / SAML SSO integration (with hardware-key / KMS-backed human signing options)
 - Slack / Teams approval notifications (generic signed webhooks shipped in 0.8.0)
-- Policy templates and adapter dry-run helpers
+- Richer policy simulation reports beyond dry-run and shadow mode
 
 ### Community
 
@@ -500,7 +500,7 @@ flowtroupe init --non-interactive --template blank --permission-template content
   --project-dir ./team --generate-admin-password
 ```
 
-应用前会先打印授予/撤销差异。应用会写入签名的 `permission.granted` 事件和 `permission.template_applied` 审计事件。控制台「管理」页与管理员 MCP 工具 `admin_list_permission_templates` / `admin_apply_permission_template` 走同一套先预览再应用的路径。详见 [`docs/permission-templates-and-dry-run.md`](docs/permission-templates-and-dry-run.md)。
+应用前会先打印授予/撤销差异。应用会写入签名的 `permission.granted` 事件和 `permission.template_applied` 审计事件。控制台「管理」页会先预览差异再应用。管理员 MCP 的 `admin_apply_permission_template` 默认会写入，除非设置 `preview=true`；返回结果里带有差异。详见 [`docs/permission-templates-and-dry-run.md`](docs/permission-templates-and-dry-run.md)。
 
 ### 策略试运行与影子模式
 

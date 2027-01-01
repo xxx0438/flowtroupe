@@ -1711,6 +1711,17 @@ def _handle_read_app(self: "_UIRequestHandler", head_only: bool = False) -> None
         if path == "/api/policy-dry-run":
             from flowtroupe.policy_dry_run import dry_run_policy, render_dry_run_html
 
+            if getattr(ledger.policy, "fail_closed_on_tamper", True):
+                ok, _count, _reason = ledger.verify_chain()
+                if not ok:
+                    self._send_json(
+                        HTTPStatus.CONFLICT,
+                        {
+                            "error": "LedgerIntegrityError: ledger verification failed; dry-run is blocked until the ledger is restored (fail closed).",
+                        },
+                        head_only=head_only,
+                    )
+                    return
             report = dry_run_policy(ledger, ledger.policy, since=_first_param(qs, "since"))
             fmt = (_first_param(qs, "format") or "json").lower()
             if fmt == "html":

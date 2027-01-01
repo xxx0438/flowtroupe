@@ -26,6 +26,9 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
 - Adapter `gate_tool_call` now submits blocked drafts for approval so retries can match the original action after a human decision.
 - CI installs the framework extras on Python 3.12 and runs the adapter integration tests. Core CI on 3.11–3.13 still stubs missing frameworks.
 
+### Security
+- Challenge-review fixes: policy dry-run evaluates a candidate policy without replacing the live policy, so a concurrent shadow dry-run cannot let an unapproved agent action execute. Nested adapter wraps gate a different inner tool instead of skipping the gate. Claude Code PreToolUse deny exits 2 so a JSON parse failure cannot allow the tool. LangGraph callbacks expose LangChain `ignore_*` flags as properties and keep `raise_error`, so callback gating actually runs. Dry-run on the CLI, console GET, and Admin MCP fails closed after ledger tamper. Adapter tool results are stored redacted on the outcome record.
+
 ## [0.10.0] - 2027-01-02
 
 ### Added
