@@ -100,6 +100,9 @@ class HumanOps:
         "record_outcome",
         "checkpoint",
         "counterfactual",
+        "preview_permission_template",
+        "apply_permission_template",
+        "policy_dry_run",
     )
 
     def __init__(self, ledger: RunLedger, signer: SigningKey, lock: Optional[threading.RLock] = None) -> None:
@@ -285,6 +288,67 @@ class HumanOps:
 
     def _checkpoint(self, body: Dict[str, Any]) -> Any:
         return self.ledger.create_checkpoint(actor=self.signer)
+
+    def _preview_permission_template(self, body: Dict[str, Any]) -> Any:
+        from flowtroupe.permission_templates import preview_permission_template
+
+        return preview_permission_template(
+            self.ledger,
+            _req(body, "template"),
+            _req(body, "agent_id"),
+            replace=bool(body.get("replace", False)),
+        )
+
+    def _apply_permission_template(self, body: Dict[str, Any]) -> Any:
+        from flowtroupe.permission_templates import apply_permission_template
+
+        return apply_permission_template(
+            self.ledger,
+            _req(body, "template"),
+            _req(body, "agent_id"),
+            actor=self.signer,
+            replace=bool(body.get("replace", False)),
+        )
+
+    def _policy_dry_run(self, body: Dict[str, Any]) -> Any:
+        return self.policy_dry_run(
+            policy=body.get("policy"),
+            policy_yaml=body.get("policy_yaml"),
+            since=body.get("since"),
+        )
+
+    def policy_dry_run(
+        self,
+        *,
+        policy: Any = None,
+        policy_yaml: Optional[str] = None,
+        since: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        from flowtroupe.policy import Policy
+        from flowtroupe.policy_dry_run import dry_run_policy, render_dry_run_console
+        import yaml
+
+        grants = None
+        if isinstance(policy, dict):
+            data = dict(policy)
+            perms = data.pop("permissions", None)
+            data.pop("grants", None)
+            if isinstance(perms, dict):
+                grants = list(perms.get("grants") or [])
+            elif isinstance(policy.get("grants"), list):
+                grants = list(policy.get("grants") or [])
+            candidate = Policy.model_validate(data)
+        elif policy_yaml:
+            loaded = yaml.safe_load(str(policy_yaml)) or {}
+            if not isinstance(loaded, dict):
+                raise OperationError("policy_yaml must be a mapping", 400)
+            return self.policy_dry_run(policy=loaded, since=since)
+        else:
+            candidate = self.ledger.policy
+        report = dry_run_policy(
+            self.ledger, candidate, permission_grants=grants, since=since
+        )
+        return render_dry_run_console(report)
 
     def _counterfactual(self, body: Dict[str, Any]) -> Any:
         def lst(key: str) -> Optional[list]:

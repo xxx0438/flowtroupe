@@ -1,0 +1,20 @@
+# Built-in permission template. Starting point only; humans may tune grants later.
+# Example names and amounts in FlowTroupe docs are fictional.
+id: code-agent
+title: Code agent
+title_zh: 代码智能体
+summary: Repository writes are allowed. Deploy and delete still require human approval.
+summary_zh: 允许仓库写入。部署与删除仍需人工审批。
+notes:
+  - Repo write maps to api_write and other:repo_write.
+  - Deploy and delete are omitted so those operations escalate.
+  - CI, automation, and humans are never blocked by the approval gate.
+  - Tune later from dry-run or shadow-mode trial data. Do not treat this file as usage statistics.
+grants:
+  - action: other:research
+  - action: other:draft
+  - action: api_write
+  - action: other:repo_write
+gated:
+  - other:deploy
+  - other:delete

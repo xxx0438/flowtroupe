@@ -20,7 +20,7 @@ from flowtroupe.demo import run_demo
 from flowtroupe.errors import LedgerError
 from flowtroupe.ledger import RunLedger
 from flowtroupe.mcp_server import AdminMCPServer, LedgerMCPServer
-from flowtroupe.models import ApprovalDecision, GateMode
+from flowtroupe.models import ApprovalDecision, GateMode, PolicyMode
 from flowtroupe.policy import Policy
 
 
@@ -80,7 +80,9 @@ def _open_ledger(
     config_path: Optional[str] = None,
 ) -> RunLedger:
     policy = Policy.from_file(policy_path) if policy_path else Policy()
-    if gate_mode:
+    if gate_mode == "shadow":
+        policy = policy.model_copy(update={"mode": PolicyMode.SHADOW})
+    elif gate_mode:
         policy = policy.model_copy(update={"gate_mode": GateMode(gate_mode)})
     ledger = RunLedger(db_path=db, policy=policy)
     cfg = _load_cli_config(config_path)
@@ -108,7 +110,7 @@ def _load_signing_key(principal_id: Optional[str], key_file: Optional[str]) -> S
 @click.option("--policy", "policy_path", envvar="FLOWTROUPE_POLICY", default=None)
 @click.option(
     "--gate-mode",
-    type=click.Choice(["block", "record_only"]),
+    type=click.Choice(["block", "record_only", "shadow"]),
     envvar="FLOWTROUPE_GATE_MODE",
     default=None,
 )
@@ -150,6 +152,7 @@ def main(
 @click.option("--generate-admin-password", is_flag=True, default=False, help="Generate the admin password and print it once.")
 @click.option("--human", "humans", multiple=True, help="Non-interactive human as id:display_name:email:role (repeatable).")
 @click.option("--agent", "agents", multiple=True, help="Non-interactive agent as id:display_name:cap1,cap2 (repeatable).")
+@click.option("--permission-template", "permission_template", default=None, help="Built-in permission template applied to every agent: researcher, content-drafter, outbound-sender, code-agent, finance-procurement, admin.")
 @click.option("--outbound", default=None, help="Comma-separated outbound actions that need approval (email,x,publish,custom).")
 @click.option("--db-path", "init_db_path", default=None, help="Ledger path relative to the project dir (default ./flowtroupe.db).")
 @click.option("--force", is_flag=True, default=False, help="Overwrite existing project files after writing backups.")
@@ -176,6 +179,7 @@ def init(
     generate_admin_password: bool,
     humans: tuple,
     agents: tuple,
+    permission_template: Optional[str],
     outbound: Optional[str],
     init_db_path: Optional[str],
     force: bool,
@@ -219,6 +223,8 @@ def init(
             flag_overrides["agents"] = [_parse_agent_flag(item) for item in agents]
         if outbound:
             flag_overrides["outbound_approval"] = [part.strip() for part in outbound.split(",") if part.strip()]
+        if permission_template:
+            flag_overrides["permission_template"] = permission_template
         if project_dir and project_dir != ".":
             flag_overrides["project_dir"] = project_dir
 
@@ -241,6 +247,10 @@ def init(
                 prompt_fn=lambda label, default: click.prompt(label, default=default if default is not None else "", show_default=default is not None),
                 stdout=sys.stdout,
             )
+            if permission_template:
+                from flowtroupe.onboarding import apply_permission_template_to_answers
+
+                answers = apply_permission_template_to_answers(answers, permission_template)
         else:
             if not non_interactive and not template and not humans:
                 raise click.ClickException(
@@ -676,7 +686,7 @@ def mcp(
 @click.option("--key-file", envvar="FLOWTROUPE_KEY_FILE", required=True)
 @click.pass_context
 def admin_mcp(ctx: click.Context, principal_id: str, key_file: str) -> None:
-    """Start the FlowTroupe human/admin-only MCP stdio server (11 tools)."""
+    """Start the FlowTroupe human/admin-only MCP stdio server (14 tools)."""
     key = _load_signing_key(principal_id, key_file)
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         server = AdminMCPServer(ledger, key)
@@ -829,6 +839,7 @@ def a2a_serve_cmd(
 @click.option("--target-pattern", default=None, help="Optional target, bare domain, or glob.")
 @click.option("--expires-in", "expires_in_seconds", default=None, type=int, help="Optional lifetime in seconds.")
 @click.option("--require-untainted", is_flag=True, default=False, help="Require untainted inputs; tainted actions fall back to human approval.")
+@click.option("--max-amount-usd", default=None, type=float, help="Optional spend cap; amounts over this still need approval.")
 @click.pass_context
 def grant_permission_cmd(
     ctx: click.Context,
@@ -839,6 +850,7 @@ def grant_permission_cmd(
     target_pattern: Optional[str],
     expires_in_seconds: Optional[int],
     require_untainted: bool,
+    max_amount_usd: Optional[float],
 ) -> None:
     """Grant an agent a permission (authenticated registered human only)."""
     key = _load_signing_key(granted_by, key_file)
@@ -851,6 +863,7 @@ def grant_permission_cmd(
                 target_pattern=target_pattern,
                 expires_in_seconds=expires_in_seconds,
                 require_untainted=require_untainted,
+                max_amount_usd=max_amount_usd,
             )
     except (LedgerError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
@@ -1842,3 +1855,108 @@ def report_serve_cmd(
                 server.server_close()
     except (LedgerError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
+
+
+@main.group("policy")
+def policy_group() -> None:
+    """Permission templates and policy dry-run."""
+
+
+@policy_group.group("templates")
+def policy_templates_group() -> None:
+    """List, show, and apply built-in permission templates."""
+
+
+@policy_templates_group.command("list")
+def policy_templates_list() -> None:
+    """List built-in permission templates."""
+    from flowtroupe.permission_templates import list_permission_templates
+
+    click.echo(json.dumps(list_permission_templates(), indent=2, ensure_ascii=False))
+
+
+@policy_templates_group.command("show")
+@click.argument("template")
+def policy_templates_show(template: str) -> None:
+    """Show one built-in permission template."""
+    from flowtroupe.permission_templates import PermissionTemplateError, load_permission_template
+
+    try:
+        data = load_permission_template(template)
+    except PermissionTemplateError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(data, indent=2, ensure_ascii=False))
+
+
+@policy_templates_group.command("apply")
+@click.argument("template")
+@click.option("--agent", "agent_id", required=True, help="Agent principal that receives the template grants.")
+@click.option("--applied-by", envvar="FLOWTROUPE_PRINCIPAL_ID", required=True, help="Registered human applying the template.")
+@click.option("--key-file", envvar="FLOWTROUPE_KEY_FILE", required=True, help="Human principal's Ed25519 PEM key.")
+@click.option("--preview", is_flag=True, default=False, help="Show the diff and do not write.")
+@click.option("--replace", is_flag=True, default=False, help="Revoke active grants that are not in the template.")
+@click.pass_context
+def policy_templates_apply(
+    ctx: click.Context,
+    template: str,
+    agent_id: str,
+    applied_by: str,
+    key_file: str,
+    preview: bool,
+    replace: bool,
+) -> None:
+    """Show the permission diff, then apply a template as an audited ledger event."""
+    from flowtroupe.permission_templates import (
+        PermissionTemplateError,
+        apply_permission_template,
+        format_permission_template_diff,
+        preview_permission_template,
+    )
+
+    key = _load_signing_key(applied_by, key_file)
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
+            diff = preview_permission_template(ledger, template, agent_id, replace=replace)
+            click.echo(format_permission_template_diff(diff))
+            if preview:
+                return
+            result = apply_permission_template(
+                ledger, template, agent_id, actor=key, replace=replace
+            )
+    except (LedgerError, PermissionTemplateError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps({"granted": result["granted"], "revoked": result["revoked"], "event_id": result["event_id"]}, indent=2))
+
+
+@policy_group.command("dry-run")
+@click.option("--policy", "candidate_policy", required=True, type=click.Path(exists=True, dir_okay=False), help="Candidate policy YAML/JSON file.")
+@click.option("--since", default=None, help="ISO-8601 start timestamp; earlier actions are skipped.")
+@click.option("--format", "fmt", type=click.Choice(["json", "html"]), default="json", show_default=True)
+@click.option("-o", "--out", "out_path", default=None, help="Optional output file for JSON or HTML.")
+@click.pass_context
+def policy_dry_run(
+    ctx: click.Context,
+    candidate_policy: str,
+    since: Optional[str],
+    fmt: str,
+    out_path: Optional[str],
+) -> None:
+    """Replay recorded operations against a candidate policy with no ledger writes."""
+    from flowtroupe.policy_dry_run import dry_run_policy, load_candidate_policy, render_dry_run_html
+
+    try:
+        policy, grants = load_candidate_policy(candidate_policy)
+        with _open_ledger(ctx.obj["db"], None, None, ctx.obj.get("config_path")) as ledger:
+            report = dry_run_policy(ledger, policy, permission_grants=grants, since=since)
+    except (LedgerError, ValueError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if fmt == "html":
+        text = render_dry_run_html(report)
+    else:
+        text = json.dumps(report, indent=2, default=str)
+    if out_path:
+        Path(out_path).write_text(text, encoding="utf-8")
+        click.echo(f"Wrote {fmt} dry-run report to {out_path}")
+    else:
+        click.echo(text)
+

@@ -75,6 +75,8 @@ ROLE_ALLOWED_OPS: Dict[str, FrozenSet[str]] = {
             "record_input",
             "record_outcome",
             "counterfactual",
+            "preview_permission_template",
+            "policy_dry_run",
         }
     ),
     UserRole.APPROVER.value: frozenset(
@@ -91,6 +93,8 @@ ROLE_ALLOWED_OPS: Dict[str, FrozenSet[str]] = {
             "execute",
             "cancel",
             "set_budget",
+            "preview_permission_template",
+            "policy_dry_run",
         }
     ),
     UserRole.ADMIN.value: frozenset(
@@ -115,6 +119,9 @@ ROLE_ALLOWED_OPS: Dict[str, FrozenSet[str]] = {
             "clear_taint",
             "rollback_memory",
             "checkpoint",
+            "preview_permission_template",
+            "apply_permission_template",
+            "policy_dry_run",
         }
     ),
 }

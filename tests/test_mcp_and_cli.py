@@ -1,7 +1,7 @@
 # Copyright (C) 2027 Yizhi Liu.
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Tests for separated Agent MCP (23 tools) and Admin MCP (11 tools) servers and CLI."""
+"""Tests for separated Agent MCP (23 tools) and Admin MCP (14 tools) servers and CLI."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from tests.helpers import register_keys
 def test_mcp_tool_catalog_and_annotations() -> None:
     assert len(AGENT_TOOLS) == 23
     assert len(TOOLS) == 23
-    assert len(ADMIN_TOOLS) == 11
+    assert len(ADMIN_TOOLS) == 14
 
     agent_names = {t["name"] for t in AGENT_TOOLS}
     # Human-only tools MUST NOT be on the agent MCP server
@@ -61,6 +61,8 @@ def test_mcp_tool_catalog_and_annotations() -> None:
         "admin_list_permissions",
         "admin_list_pending_approvals",
         "admin_verify_ledger",
+        "admin_list_permission_templates",
+        "admin_policy_dry_run",
     }
     for tool in ADMIN_TOOLS:
         assert len(tool["description"]) >= 50
@@ -218,7 +220,7 @@ def test_cli_demo_and_verify(tmp_path) -> None:
     payload = json.loads(demo_res.output)
     assert payload["summary"]["chain_verified"] is True
     assert payload["agent_mcp_tools_count"] == 23
-    assert payload["admin_mcp_tools_count"] == 11
+    assert payload["admin_mcp_tools_count"] == 14
     assert payload["otel_spans_exported"] >= 4
 
     db_file = str(tmp_path / "cli_test.db")

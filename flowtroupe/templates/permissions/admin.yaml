@@ -1,0 +1,24 @@
+# Built-in permission template. Starting point only; humans may tune grants later.
+# Example names and amounts in FlowTroupe docs are fictional.
+id: admin
+title: Admin agent
+title_zh: 管理智能体
+summary: Internal research, drafts, tickets, and API writes are allowed. Outbound send, spend, deploy, and delete still require human approval. An admin agent is still an agent.
+summary_zh: 允许内部调研、起草、工单与 API 写入。对外发送、支出、部署与删除仍需人工审批。管理智能体仍然是智能体。
+notes:
+  - This template never turns an agent into a human approver.
+  - CI, automation, and humans are never blocked by the approval gate.
+  - Tune later from dry-run or shadow-mode trial data. Do not treat this file as usage statistics.
+grants:
+  - action: other:research
+  - action: other:draft
+  - action: ticket
+  - action: api_write
+  - action: other:repo_write
+gated:
+  - email
+  - post
+  - comment
+  - other:spend
+  - other:deploy
+  - other:delete

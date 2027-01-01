@@ -704,7 +704,10 @@ _JS = r"""
     ["clear_taint", { en: "Clear a taint mark", zh: "清除污染标记" }, [["principal_id", "text"], ["reason", "text"]]],
     ["record_outcome", { en: "Record outcome feedback", zh: "记录结果反馈" }, [["outcome_type", "text"], ["action_id", "text"], ["task_id", "text"]]],
     ["cancel", { en: "Cancel an action", zh: "取消动作" }, [["action_id", "text"], ["reason", "text"]]],
-    ["counterfactual", { en: "What-if replay (simulation only)", zh: "假设推演（仅模拟）" }, [["deny_action_ids", "text"], ["revoke_permission_ids", "text"], ["mark_inputs_untrusted", "text"]]]
+    ["counterfactual", { en: "What-if replay (simulation only)", zh: "假设推演（仅模拟）" }, [["deny_action_ids", "text"], ["revoke_permission_ids", "text"], ["mark_inputs_untrusted", "text"]]],
+    ["preview_permission_template", { en: "Preview a permission template", zh: "预览权限模板" }, [["template", "text"], ["agent_id", "text"]]],
+    ["apply_permission_template", { en: "Apply a permission template", zh: "应用权限模板" }, [["template", "text"], ["agent_id", "text"]]],
+    ["policy_dry_run", { en: "Policy dry-run (no ledger writes)", zh: "策略试运行（不写账本）" }, [["policy_yaml", "textarea"], ["since", "text"]]]
   ];
 
   function renderManage() {
@@ -732,6 +735,24 @@ _JS = r"""
           req.then(function (r) { out.classList.remove("hidden"); out.textContent = JSON.stringify((r && r.summary) || r, null, 2); }).catch(function (e) { toast(e.message); });
           return;
         }
+        if (f[0] === "preview_permission_template" || f[0] === "apply_permission_template" || f[0] === "policy_dry_run") {
+          var show = function (payload) {
+            out.classList.remove("hidden");
+            out.textContent = JSON.stringify(payload, null, 2);
+          };
+          if (f[0] === "apply_permission_template") {
+            api("/api/ops/preview_permission_template", { method: "POST", body: body, write: true }).then(function (previewRes) {
+              show({ note: lang === "zh" ? "应用前差异" : "Diff before apply", preview: previewRes.result || previewRes });
+              return api("/api/ops/apply_permission_template", { method: "POST", body: body, write: true });
+            }).then(function (res) {
+              toast(t("saved") + " · " + (res.events || []).map(function (e) { return e.event_type; }).join(", "));
+              show({ note: lang === "zh" ? "已应用模板" : "Template applied", preview_before_apply: true, result: res.result || res });
+            }).catch(function (e) { toast(e.message); });
+            return;
+          }
+          op(f[0], body, function (res) { show(res.result || res); });
+          return;
+        }
         op(f[0], body, function (res) {
           if (res.result && res.result.private_key_pem) { out.classList.remove("hidden"); out.textContent = res.result.private_key_pem; }
         });
@@ -753,6 +774,38 @@ _JS = r"""
       });
       p.appendChild(table);
       main.appendChild(p);
+    }).then(function () {
+      return api("/api/permission-templates").then(function (data) {
+        var box = el("section", "panel");
+        box.appendChild(el("h3", null, lang === "zh" ? "权限模板" : "Permission templates"));
+        box.appendChild(el("p", "meta", lang === "zh" ? "模板是起点。先预览差异，再由管理员应用。示例数据均为虚构。" : "Templates are a starting point. Preview the diff, then an admin applies it. Example data is fictional."));
+        var table = el("table");
+        (data.templates || []).forEach(function (x) {
+          var tr = el("tr");
+          [x.id, lang === "zh" ? (x.title_zh || x.title) : x.title, lang === "zh" ? (x.summary_zh || x.summary) : x.summary].forEach(function (v) { tr.appendChild(el("td", null, v)); });
+          table.appendChild(tr);
+        });
+        box.appendChild(table);
+        main.appendChild(box);
+      });
+    }).then(function () {
+      return api("/api/policy-dry-run").then(function (data) {
+        var box = el("section", "panel");
+        box.appendChild(el("h3", null, lang === "zh" ? "当前策略对照（只读）" : "Current policy comparison (read-only)"));
+        var counts = data.counts || {};
+        box.appendChild(el("p", null, (lang === "zh" ? "允许 " : "Allowed ") + (counts.allowed || 0) + (lang === "zh" ? " · 需审批 " : " · Need approval ") + (counts.need_approval || 0) + (lang === "zh" ? " · 拒绝 " : " · Denied ") + (counts.denied || 0) + (lang === "zh" ? " · 与实际不同 " : " · Changed ") + (counts.changed || 0)));
+        var table = el("table");
+        (data.rows || []).forEach(function (row) {
+          var tr = el("tr");
+          [row.action_id, row.actor_id, row.action_type, row.actual, row.would_be, row.changed ? (lang === "zh" ? "不同" : "changed") : (lang === "zh" ? "相同" : "same")].forEach(function (v) { tr.appendChild(el("td", null, v)); });
+          table.appendChild(tr);
+        });
+        box.appendChild(table);
+        var link = el("a", "chip", lang === "zh" ? "打开 HTML 对照报告" : "Open HTML comparison report");
+        link.href = "/api/policy-dry-run?format=html";
+        box.appendChild(link);
+        main.appendChild(box);
+      });
     });
   }
 

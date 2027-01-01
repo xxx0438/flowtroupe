@@ -121,6 +121,7 @@ def build_postgres_schema_statements() -> List[str]:
             "ALTER TABLE actions ADD COLUMN IF NOT EXISTS tainted INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE actions ADD COLUMN IF NOT EXISTS taint_source_ids_json TEXT NOT NULL DEFAULT '[]'",
             "ALTER TABLE permissions ADD COLUMN IF NOT EXISTS require_untainted INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE permissions ADD COLUMN IF NOT EXISTS max_amount_usd DOUBLE PRECISION",
             "ALTER TABLE principals ADD COLUMN IF NOT EXISTS public_key TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE principals ADD COLUMN IF NOT EXISTS key_id TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE events ADD COLUMN IF NOT EXISTS actor_id TEXT",

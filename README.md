@@ -24,7 +24,8 @@ When multiple AI agents hand off tasks and call real tools (email, payments, web
 - **Per-user Ed25519 signatures & multi-user RBAC console**: Every human logs in with their own account (`admin`, `approver`, `operator`, `viewer`); private keys are encrypted at rest with `scrypt -> AES-256-GCM` and unlocked only in memory. Agents can never log in or self-approve.
 - **Tamper-evident hash chain & checkpoints**: Append-only SQLite or PostgreSQL event log with SHA-256 hash chaining, Ed25519 signatures, taint propagation, shared-memory rollback, and OCSF SIEM / OpenTelemetry export.
 - **Readable console for large runs**: The flowchart keeps type at a readable size and scrolls sideways instead of shrinking; large runs collapse into compact phase cards with per-person done / blocked / tainted counts, a phase list and mini-map, and click-to-expand steps. The Users page writes sign-in and account changes as plain sentences in local time, and keeps the raw audit rows on the Technical log. English and 中文.
-- **Framework & protocol native**: Drop-in adapters for **LangGraph**, **CrewAI** (with thread-safe context propagation), **AutoGen**, and **OpenAI Agents SDK**, plus **MCP** (23 agent tools + 11 admin tools) and **A2A 1.0**. Adapters record duration and any token usage the framework exposes; missing values stay unknown.
+- **Framework & protocol native**: Drop-in adapters for **LangGraph**, **CrewAI** (with thread-safe context propagation), **AutoGen**, and **OpenAI Agents SDK**, plus **MCP** (23 agent tools + 14 admin tools) and **A2A 1.0**. Adapters record duration and any token usage the framework exposes; missing values stay unknown.
+- **Permission templates and policy dry-run**: built-in role templates (`researcher`, `content-drafter`, `outbound-sender`, `code-agent`, `finance-procurement`, `admin`) are starting grants on the existing permission model. `flowtroupe policy dry-run` replays recorded operations against a candidate policy with no ledger writes. `mode: shadow` evaluates and logs would-be decisions without blocking.
 - **Per-agent metrics, run export, and MCP client setup**: `flowtroupe metrics` and the flowchart/story views show duration, tokens, and cost per participant. `flowtroupe export <run> --format html|pdf` writes a self-contained audit report. `flowtroupe mcp-config --client claude-desktop|cursor|vscode|windsurf|generic` prints (or, with `--install`, merges) MCP client config.
 - **Approval notifications and dogfood adapters**: pending approvals notify humans over stdout, SMTP, or a signed webhook; timeouts escalate and default to auto-deny. File handoffs, gated `send_email` / `post_x` / `reply_x`, and `flowtroupe record` support chat-based teams that are not on LangGraph/CrewAI.
 - **Mobile approval page**: email and webhook links open a phone-sized page for one action. The page shows the agent, tool, redacted payload summary, and payload hash, with large Approve / Deny buttons. The link alone never approves.
@@ -77,7 +78,7 @@ flowtroupe init
 flowtroupe up
 ```
 
-`flowtroupe init` asks for the project directory, team name, humans, agents, outbound actions that need approval, notifier, handoff directory, and console port. It generates principal keys (`0600` files in a `0700` directory), registers principals, writes `policy.yaml` and `flowtroupe.yaml`, creates a console admin, and prints next steps. The admin password is prompted or generated and shown once; it is never written to disk in plaintext. Secrets belong only in environment variables named in `.env.example`.
+`flowtroupe init` asks for the project directory, team name, humans, agents, a permission template for each agent, outbound actions that need approval, notifier, handoff directory, and console port. It generates principal keys (`0600` files in a `0700` directory), registers principals, writes `policy.yaml` and `flowtroupe.yaml`, creates a console admin, and prints next steps. The admin password is prompted or generated and shown once; it is never written to disk in plaintext. Secrets belong only in environment variables named in `.env.example`.
 
 Non-interactive mode for CI and agents:
 
@@ -162,7 +163,7 @@ flowchart LR
     subgraph Console["Multi-User Console (RBAC + Per-User Encrypted Ed25519 Keys)"]
         U1["Approver (Maya)"] -->|Signed Approval| HOLD
         U2["Admin (Alex)"] -->|Manage Users & Permissions| OPS[Shared HumanOps Layer]
-        MCPA["Admin MCP (11 tools)"] --> OPS
+        MCPA["Admin MCP (14 tools)"] --> OPS
     end
 
     HOLD -->|Approved| EXEC
@@ -245,10 +246,57 @@ Webhook receivers must verify `X-FlowTroupe-Signature` with HMAC-SHA256 over the
 
 See [`examples/marketing_team/`](examples/marketing_team/) for a fictional 10-assistant marketing team: drafting/research allowed, email/X/publish gated.
 
-### MCP Servers (23 Agent Tools + 11 Admin Tools)
+### Permission templates
+
+Templates are starting points on the existing model: humans grant agent permissions first; only agent operations outside those grants are blocked or escalated. The gate still distinguishes only humans vs agents. CI and other automation are never blocked by approvals.
+
+| Template | Starting grants | Still needs approval |
+| --- | --- | --- |
+| `researcher` | `other:research` (untainted) | drafts for outbound use, send, publish, spend, deploy, delete |
+| `content-drafter` | research, draft | email, X, publish, and other outbound sends |
+| `outbound-sender` | research, draft | email and X send/reply |
+| `code-agent` | research, draft, `api_write`, `other:repo_write` | deploy, delete |
+| `finance-procurement` | research, draft, spend/purchase at or under a fictional 100 USD default | spend over that threshold, missing amounts |
+| `admin` | research, draft, ticket, API/repo write | outbound send, spend, deploy, delete. An admin agent is still an agent |
+
+The 100 USD finance cap is a fictional default for new teams, not measured usage. Tune templates later from dry-run or shadow-mode trial data.
+
+```bash
+flowtroupe policy templates list
+flowtroupe policy templates show content-drafter
+flowtroupe --db ./ledger.db policy templates apply content-drafter --agent agent_copy \
+  --applied-by human_alex --key-file ./human_alex.pem --preview
+flowtroupe --db ./ledger.db policy templates apply content-drafter --agent agent_copy \
+  --applied-by human_alex --key-file ./human_alex.pem
+flowtroupe init --non-interactive --template blank --permission-template content-drafter \
+  --human human_alex:Alex:alex@example.invalid:admin --agent agent_copy:CopyBot:draft \
+  --project-dir ./team --generate-admin-password
+```
+
+Apply prints the grant/revoke diff first. Applying writes signed `permission.granted` events and a `permission.template_applied` audit event. The console Manage page and Admin MCP tools `admin_list_permission_templates` / `admin_apply_permission_template` use the same preview-then-apply path. See [`docs/permission-templates-and-dry-run.md`](docs/permission-templates-and-dry-run.md).
+
+### Policy dry-run and shadow mode
+
+```bash
+flowtroupe --db ./ledger.db policy dry-run --policy ./candidate-policy.yaml
+flowtroupe --db ./ledger.db policy dry-run --policy ./candidate-policy.yaml --since 2027-01-01T00:00:00Z --format html -o dry-run.html
+```
+
+Dry-run replays recorded ledger operations against the candidate policy and reports what would be allowed, need approval, or be denied versus what actually happened. It has no side effects and writes nothing to the ledger. A candidate file may include `permissions.grants`; otherwise current ledger grants are used. The console Manage page shows the comparison and an HTML report. Admin MCP: `admin_policy_dry_run`.
+
+To trial a policy on live traffic without blocking:
+
+```yaml
+gate_mode: block
+mode: shadow
+```
+
+Shadow mode evaluates each agent action, logs `policy.shadow_decision` with the would-be result, and does not block. Humans and CI/automation stay ungated.
+
+### MCP Servers (23 Agent Tools + 14 Admin Tools)
 
 - **Agent MCP Server (`flowtroupe-mcp`, 23 tools)**: task handoffs, action drafts, permission checks, execution receipts, untrusted input recording, shared-memory reads/writes, Jev decision import, timeline & verification reads.
-- **Admin MCP Server (`flowtroupe-admin-mcp`, 11 tools)**: principal registration/kind changes, permission grant/revoke, human approvals, checkpoints, taint clearing (`admin_clear_principal_taint`), memory rollback (`admin_rollback_memory`), ledger verification (`admin_verify_ledger`) — backed by the same `HumanOps` service layer as the web console.
+- **Admin MCP Server (`flowtroupe-admin-mcp`, 14 tools)**: principal registration/kind changes, permission grant/revoke, permission templates (`admin_list_permission_templates`, `admin_apply_permission_template`), policy dry-run (`admin_policy_dry_run`), human approvals, checkpoints, taint clearing (`admin_clear_principal_taint`), memory rollback (`admin_rollback_memory`), ledger verification (`admin_verify_ledger`) — backed by the same `HumanOps` service layer as the web console.
 
 ---
 
@@ -289,7 +337,8 @@ AGPL-3.0-only — Copyright (C) 2027 Yizhi Liu.
 - **默认拦截闸门（Fail-Closed）**：智能体超出人工授权范围，或读取了不可信输入（如外部邮件/网页）时，执行前自动拦截并升级为人工审批。
 - **多人登录与 RBAC 权限管理台**：支持 `admin`（管理员）、`approver`（审批人）、`operator`（操作员）、`viewer`（只读观察者）四种角色；每位成员拥有独立的 Ed25519 签名密钥，静态加密存储在账本数据库中（`scrypt -> AES-256-GCM`），仅在登录会话期间解锁于内存。退出登录、禁用账号或重置密码会立即清除内存中的密钥。智能体永远无法登录或自批。登录失败一律返回相同错误信息。会话 Cookie 仅在 `--https` 或受信任反向代理（`--trust-proxy`）下附加 `Secure`。用户管理写操作与账本变更在检测到篡改时一律拒绝（fail-closed）。
 - **防篡改哈希链与可视化流程图**：支持 SQLite 和 PostgreSQL，提供中英文双语「动态故事」「流程图（大运行按阶段聚合、默认可读缩放并在图内横向滚动、阶段卡片按内容收缩、按参与者汇总已完成/已拦截/受污染、点击展开步骤、阶段列表与迷你导航）」「审批队列」「用户管理（审计记录显示为本地时间的完整句子，失败登录高亮；原始记录保留在技术日志）」和「技术日志」。
-- **生态兼容**：内置 LangGraph、CrewAI（支持跨线程上下文传播与缺失上下文默认拦截）、AutoGen、OpenAI Agents SDK 适配器，以及 MCP（23 个智能体工具 + 11 个管理员工具）与 A2A 1.0。适配器会记录耗时，并在框架提供时记录 token；缺失值显示为未知，不会编造。
+- **生态兼容**：内置 LangGraph、CrewAI（支持跨线程上下文传播与缺失上下文默认拦截）、AutoGen、OpenAI Agents SDK 适配器，以及 MCP（23 个智能体工具 + 14 个管理员工具）与 A2A 1.0。适配器会记录耗时，并在框架提供时记录 token；缺失值显示为未知，不会编造。
+- **权限模板与策略试运行**：内置角色模板（`researcher`、`content-drafter`、`outbound-sender`、`code-agent`、`finance-procurement`、`admin`）是现有权限模型上的起点授权。`flowtroupe policy dry-run` 用候选策略回放已记录操作，不写账本。`mode: shadow` 只评估并记录本应作出的决定，不拦截。
 - **指标、审计导出与 MCP 客户端配置**：`flowtroupe metrics` 与流程图/动态页展示各参与者的耗时、token 与成本。`flowtroupe export <run> --format html|pdf` 导出含时间线、流程图、审批签名人、验链结果和指标的审计报告。`flowtroupe mcp-config` 可生成 Claude Desktop、Cursor、VS Code、Windsurf 配置（默认只打印，`--install` 会先备份再写入）。
 - **审批通知与非框架团队适配**：待审批动作可通过标准输出、SMTP 或带 HMAC 签名的 Webhook 通知审批人；超时后升级，默认自动拒绝。文件交接、`send_email` / `post_x` / `reply_x` 闸门助手，以及 `flowtroupe record` 支持不依赖 LangGraph/CrewAI 的对话式团队。
 - **手机审批页**：邮件和 Webhook 链接打开针对单个动作的手机页面，展示智能体、工具、脱敏后的载荷摘要和载荷哈希，并提供大号「批准 / 拒绝」按钮。仅打开链接不会批准。
@@ -322,7 +371,7 @@ flowtroupe init
 flowtroupe up
 ```
 
-`flowtroupe init` 会询问项目目录、团队名称、人员、智能体、需审批的对外动作、通知方式、交接目录和控制台端口，并生成密钥（密钥文件 `0600`，目录 `0700`）、登记主体、写入 `policy.yaml` 与 `flowtroupe.yaml`、创建控制台管理员。管理员密码可交互输入或自动生成并只显示一次，不会以明文写入磁盘。密钥只通过 `.env.example` 中列出的环境变量名提供。
+`flowtroupe init` 会询问项目目录、团队名称、人员、智能体、每个智能体的权限模板、需审批的对外动作、通知方式、交接目录和控制台端口，并生成密钥（密钥文件 `0600`，目录 `0700`）、登记主体、写入 `policy.yaml` 与 `flowtroupe.yaml`、创建控制台管理员。管理员密码可交互输入或自动生成并只显示一次，不会以明文写入磁盘。密钥只通过 `.env.example` 中列出的环境变量名提供。
 
 CI / 智能体可用非交互模式：
 
@@ -390,10 +439,57 @@ Webhook 接收方须用 HMAC-SHA256 校验原始正文，并使用 `hmac.compare
 
 虚构营销团队示例见 [`examples/marketing_team/`](examples/marketing_team/)：起草/调研允许，邮件、X 与对外发布需审批。通知链接指向手机审批页；可选查看令牌不能批准或拒绝。
 
-### MCP 服务（23 个智能体工具 + 11 个管理员工具）
+### 权限模板
+
+模板是现有模型上的起点：人员先给智能体授权；只有超出授权的智能体操作才会被拦截或升级。闸门仍然只区分人员与智能体。CI 及其他自动化不会被审批闸门拦截。
+
+| 模板 | 起始授权 | 仍需审批 |
+| --- | --- | --- |
+| `researcher` | `other:research`（要求未污染） | 对外起草、发送、发布、支出、部署、删除 |
+| `content-drafter` | 调研、起草 | 邮件、X、发布及其他对外发送 |
+| `outbound-sender` | 调研、起草 | 邮件与 X 发送/回复 |
+| `code-agent` | 调研、起草、`api_write`、`other:repo_write` | 部署、删除 |
+| `finance-procurement` | 调研、起草、不超过虚构默认 100 美元的支出/采购 | 超过该阈值的支出，以及缺少金额的支出 |
+| `admin` | 调研、起草、工单、API/仓库写入 | 对外发送、支出、部署、删除。管理智能体仍然是智能体 |
+
+财务模板的 100 美元上限是给新团队的虚构默认值，不是实测用量。之后可用试运行或影子模式的真实试验数据再调。
+
+```bash
+flowtroupe policy templates list
+flowtroupe policy templates show content-drafter
+flowtroupe --db ./ledger.db policy templates apply content-drafter --agent agent_copy \
+  --applied-by human_alex --key-file ./human_alex.pem --preview
+flowtroupe --db ./ledger.db policy templates apply content-drafter --agent agent_copy \
+  --applied-by human_alex --key-file ./human_alex.pem
+flowtroupe init --non-interactive --template blank --permission-template content-drafter \
+  --human human_alex:Alex:alex@example.invalid:admin --agent agent_copy:CopyBot:draft \
+  --project-dir ./team --generate-admin-password
+```
+
+应用前会先打印授予/撤销差异。应用会写入签名的 `permission.granted` 事件和 `permission.template_applied` 审计事件。控制台「管理」页与管理员 MCP 工具 `admin_list_permission_templates` / `admin_apply_permission_template` 走同一套先预览再应用的路径。详见 [`docs/permission-templates-and-dry-run.md`](docs/permission-templates-and-dry-run.md)。
+
+### 策略试运行与影子模式
+
+```bash
+flowtroupe --db ./ledger.db policy dry-run --policy ./candidate-policy.yaml
+flowtroupe --db ./ledger.db policy dry-run --policy ./candidate-policy.yaml --since 2027-01-01T00:00:00Z --format html -o dry-run.html
+```
+
+试运行用候选策略回放已记录的账本操作，报告本应允许、需要审批或拒绝的结果，并与实际结果对照。无副作用，不写账本。候选文件可包含 `permissions.grants`；否则使用账本当前授权。控制台「管理」页展示对照表和 HTML 报告。管理员 MCP：`admin_policy_dry_run`。
+
+若要在真实流量上试用策略且不拦截：
+
+```yaml
+gate_mode: block
+mode: shadow
+```
+
+影子模式评估每个智能体动作，记录带有本应结果的 `policy.shadow_decision`，并且不拦截。人员与 CI/自动化仍然不受闸门限制。
+
+### MCP 服务（23 个智能体工具 + 14 个管理员工具）
 
 - **智能体 MCP 服务（`flowtroupe-mcp`，23 个工具）**：任务交接、动作草稿、权限检查、执行回执、不可信输入记录、共享记忆读写、Jev 决策导入、时间线与校验读取。
-- **管理员 MCP 服务（`flowtroupe-admin-mcp`，11 个工具）**：主体注册/类型变更、权限授予/撤销、人工审批、校验点、清除污染（`admin_clear_principal_taint`）、记忆回滚（`admin_rollback_memory`）、账本校验（`admin_verify_ledger`）——与网页控制台共用同一套 `HumanOps` 服务层。
+- **管理员 MCP 服务（`flowtroupe-admin-mcp`，14 个工具）**：主体注册/类型变更、权限授予/撤销、权限模板（`admin_list_permission_templates`、`admin_apply_permission_template`）、策略试运行（`admin_policy_dry_run`）、人工审批、校验点、清除污染（`admin_clear_principal_taint`）、记忆回滚（`admin_rollback_memory`）、账本校验（`admin_verify_ledger`）——与网页控制台共用同一套 `HumanOps` 服务层。
 
 ### 社区
 

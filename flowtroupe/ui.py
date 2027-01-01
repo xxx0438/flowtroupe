@@ -1699,6 +1699,26 @@ def _handle_read_app(self: "_UIRequestHandler", head_only: bool = False) -> None
                 perms.append(d)
             self._send_json(HTTPStatus.OK, {"permissions": perms}, head_only=head_only)
             return
+        if path == "/api/permission-templates":
+            from flowtroupe.permission_templates import list_permission_templates, load_permission_template
+
+            wanted = _first_param(qs, "template")
+            if wanted:
+                self._send_json(HTTPStatus.OK, {"template": load_permission_template(wanted)}, head_only=head_only)
+            else:
+                self._send_json(HTTPStatus.OK, {"templates": list_permission_templates()}, head_only=head_only)
+            return
+        if path == "/api/policy-dry-run":
+            from flowtroupe.policy_dry_run import dry_run_policy, render_dry_run_html
+
+            report = dry_run_policy(ledger, ledger.policy, since=_first_param(qs, "since"))
+            fmt = (_first_param(qs, "format") or "json").lower()
+            if fmt == "html":
+                raw = render_dry_run_html(report).encode("utf-8")
+                _send_bytes(self, HTTPStatus.OK, "text/html; charset=utf-8", raw, head_only=head_only)
+            else:
+                self._send_json(HTTPStatus.OK, report, head_only=head_only)
+            return
         if path == "/api/event":
             eid = _first_param(qs, "event_id")
             for ev in build_timeline_payload(ledger, include_raw=server.include_raw).get("timeline", []):

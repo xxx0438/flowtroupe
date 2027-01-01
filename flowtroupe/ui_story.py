@@ -295,6 +295,18 @@ def describe_event(ev: Dict[str, Any], ctx: _Ctx, lang: str = "en") -> str:
             return s + "，且要求内容未被污染" if p.get("require_untainted") else s
         s = actor + " allowed " + agent + " to " + _action_phrase(_text(p.get("action") or ""), lang) + ((" (" + pat + ")") if pat else "")
         return s + ", only with untainted content" if p.get("require_untainted") else s
+    if etype == "permission.template_applied":
+        agent = ctx.name(p.get("agent_id"))
+        tmpl = _text(p.get("template_id") or "")
+        return (actor + " 将权限模板 " + tmpl + " 应用于 " + agent) if zh else (
+            actor + " applied permission template " + tmpl + " to " + agent)
+    if etype == "policy.shadow_decision":
+        who = ctx.name(p.get("actor_id") or ev.get("actor_id"))
+        decision = _text(p.get("gate_decision") or "")
+        blocked = p.get("would_block")
+        if zh:
+            return who + " 的动作在影子策略下评估为 " + decision + ("，正式模式会拦截" if blocked else "，未拦截")
+        return who + " was evaluated in shadow mode as " + decision + (" and would have been blocked" if blocked else " and was not blocked")
     if etype == "permission.revoked":
         agent = ctx.name(p.get("agent_id")) if p.get("agent_id") else ""
         return (actor + " 撤销了" + (agent + " 的" if agent else "") + "一项权限") if zh else (

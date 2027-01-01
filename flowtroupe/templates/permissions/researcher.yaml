@@ -1,0 +1,14 @@
+# Built-in permission template. Starting point only; humans may tune grants later.
+# Example names and amounts in FlowTroupe docs are fictional.
+id: researcher
+title: Read-only researcher
+title_zh: 只读研究员
+summary: Research reads only. No drafts for outbound use, and no send, publish, spend, deploy, or delete.
+summary_zh: 仅允许调研读取。不授予对外起草、发送、发布、支出、部署或删除。
+notes:
+  - Maps onto existing agent permissions. Humans still grant first; operations outside those grants stay blocked or escalated.
+  - CI, automation, and humans are never blocked by the approval gate.
+  - Tune later from dry-run or shadow-mode trial data. Do not treat this file as usage statistics.
+grants:
+  - action: other:research
+    require_untainted: true

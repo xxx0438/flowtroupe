@@ -8,6 +8,16 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
 
 ## [Unreleased]
 
+## [0.11.0] - 2027-01-02
+
+### Added
+- Built-in permission templates mapped onto existing agent grants: `researcher`, `content-drafter`, `outbound-sender`, `code-agent`, `finance-procurement`, and `admin`. Humans still grant first; only agent operations outside those grants are blocked or escalated. CI and automation stay ungated. The finance template uses a fictional 100 USD starting threshold, not measured usage.
+- `flowtroupe policy templates list|show|apply <template> --agent <id>`. Apply prints the grant/revoke diff first and records a signed `permission.template_applied` event. `flowtroupe init` can select a permission template per agent, including `--permission-template`.
+- Policy dry-run: `flowtroupe policy dry-run --policy <file> [--since ...]` replays recorded ledger operations against a candidate policy and reports allowed / need approval / denied versus what actually happened, with no side effects and no ledger writes. JSON, HTML, the console Manage page, and `admin_policy_dry_run` show the comparison.
+- Policy `mode: shadow` evaluates live agent actions, logs `policy.shadow_decision` with the would-be result, and does not block.
+- Admin MCP tools `admin_list_permission_templates`, `admin_apply_permission_template`, and `admin_policy_dry_run`. Admin MCP surface is now 14 tools; agent MCP surface stays at 23 tools.
+- Optional permission `max_amount_usd` so a grant can allow spend at or under a cap and escalate amounts above it. Missing amounts fail closed.
+
 ## [0.10.0] - 2027-01-02
 
 ### Added
@@ -297,7 +307,8 @@ Pull request: [#1](https://github.com/xxx0438/flowtroupe/pull/1)
   OpenTelemetry OTLP/JSON export.
 - MCP stdio server, Click CLI, and a fictional multi-agent demo.
 
-[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/xxx0438/flowtroupe/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/xxx0438/flowtroupe/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/xxx0438/flowtroupe/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/xxx0438/flowtroupe/compare/v0.8.0...v0.9.0

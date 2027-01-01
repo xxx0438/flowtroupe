@@ -31,6 +31,7 @@ HUMAN_ONLY_EVENT_TYPES = frozenset(
         "principal.kind_changed",
         "permission.granted",
         "permission.revoked",
+        "permission.template_applied",
         "action.approved",
         "action.rejected",
         "checkpoint.created",
@@ -68,6 +69,7 @@ EVENT_ALLOWED_SIGNER_KINDS: Dict[str, frozenset[str]] = {
     "principal.kind_changed": frozenset({"human"}),
     "permission.granted": frozenset({"human"}),
     "permission.revoked": frozenset({"human"}),
+    "permission.template_applied": frozenset({"human"}),
     "action.approved": frozenset({"human"}),
     "action.rejected": frozenset({"human"}),
     "checkpoint.created": frozenset({"human"}),
@@ -118,6 +120,7 @@ EVENT_ALLOWED_SIGNER_KINDS: Dict[str, frozenset[str]] = {
     "notification.escalated": frozenset({"human", "system", "automation", "ci"}),
     "policy.timeout_denied": frozenset({"human", "system", "automation", "ci"}),
     "policy.auto_approved": frozenset({"human", "system", "automation", "ci"}),
+    "policy.shadow_decision": _ALL_REGISTERED_KINDS,
     "handoff": _ALL_REGISTERED_KINDS,
     "step.recorded": _ALL_REGISTERED_KINDS,
 }
@@ -373,7 +376,8 @@ CREATE TABLE IF NOT EXISTS permissions (
     expires_at TEXT,
     revoked_at TEXT,
     revoked_by TEXT,
-    require_untainted INTEGER NOT NULL DEFAULT 0
+    require_untainted INTEGER NOT NULL DEFAULT 0,
+    max_amount_usd REAL
 );
 CREATE INDEX IF NOT EXISTS idx_permissions_agent ON permissions (agent_id);
 
@@ -678,6 +682,8 @@ class SQLiteStorage:
             self.conn.execute(
                 "ALTER TABLE permissions ADD COLUMN require_untainted INTEGER NOT NULL DEFAULT 0"
             )
+        if "max_amount_usd" not in perm_cols:
+            self.conn.execute("ALTER TABLE permissions ADD COLUMN max_amount_usd REAL")
 
         principal_cols = {
             r["name"] for r in self.conn.execute("PRAGMA table_info(principals)").fetchall()
@@ -1061,6 +1067,11 @@ class SQLiteStorage:
                     "revoked_at": None,
                     "revoked_by": None,
                     "require_untainted": 1 if payload.get("require_untainted") else 0,
+                    "max_amount_usd": (
+                        None
+                        if payload.get("max_amount_usd") is None
+                        else float(payload.get("max_amount_usd"))
+                    ),
                 }
             elif etype == "permission.revoked":
                 if eid in replayed_permissions:
@@ -1477,12 +1488,17 @@ class SQLiteStorage:
                 "revoked_at": r["revoked_at"],
                 "revoked_by": r["revoked_by"],
                 "require_untainted": int(r["require_untainted"]),
+                "max_amount_usd": (
+                    None
+                    if ("max_amount_usd" not in r.keys() or r["max_amount_usd"] is None)
+                    else float(r["max_amount_usd"])
+                ),
             }
             for r in self.conn.execute(
                 """
                 SELECT permission_id, agent_id, action, target_pattern,
                        granted_by, granted_at, expires_at, revoked_at, revoked_by,
-                       require_untainted
+                       require_untainted, max_amount_usd
                 FROM permissions
                 """
             ).fetchall()

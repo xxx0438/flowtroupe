@@ -1,0 +1,24 @@
+# Built-in permission template. Starting point only; humans may tune grants later.
+# The 100 USD threshold is a fictional default for new teams, not measured usage.
+id: finance-procurement
+title: Finance / procurement
+title_zh: 财务 / 采购
+summary: Research and drafts are allowed. Spend at or under a fictional 100 USD starting threshold is allowed; spend over that threshold requires approval.
+summary_zh: 允许调研与起草。不超过虚构起始阈值 100 美元的支出可执行；超过该阈值需人工审批。
+notes:
+  - The 100 USD cap is a fictional starting point so teams can trial and retune from dry-run data.
+  - Spend actions without a parseable amount fail closed and need approval.
+  - CI, automation, and humans are never blocked by the approval gate.
+  - Do not treat this file as usage statistics.
+fictional_defaults:
+  spend_threshold_usd: 100
+grants:
+  - action: other:research
+  - action: other:draft
+  - action: other:spend
+    max_amount_usd: 100
+  - action: other:purchase
+    max_amount_usd: 100
+gated:
+  - other:spend
+  - other:purchase

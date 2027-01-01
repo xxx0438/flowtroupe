@@ -7,9 +7,10 @@ Surface separation:
 - LedgerMCPServer (flowtroupe-mcp): 23 agent-facing tools bound to an authenticated
   principal's Ed25519 SigningKey. Contains NO human-only admin/approval/grant tools,
   and never accepts caller-asserted identity fields or arbitrary OTLP push URLs.
-- AdminMCPServer (flowtroupe-admin-mcp): 11 human/admin-only tools bound to a
+- AdminMCPServer (flowtroupe-admin-mcp): 14 human/admin-only tools bound to a
   registered human principal's Ed25519 SigningKey for principal registration,
-  permission grants/revocations, approvals, signed checkpoints, and verification.
+  permission grants/revocations, permission templates, policy dry-run, approvals,
+  signed checkpoints, and verification.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from flowtroupe.ledger import RunLedger
 from flowtroupe.models import GateMode, PrincipalKind
 from flowtroupe.policy import Policy
 
-__version__ = "0.10.0"
+__version__ = "0.11.0"
 SERVER_NAME = "flowtroupe"
 ADMIN_SERVER_NAME = "flowtroupe-admin"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -862,6 +863,74 @@ ADMIN_TOOLS: List[Dict[str, Any]] = [
             "required": ["principal_id", "reason"],
         },
     },
+    {
+        "name": "admin_list_permission_templates",
+        "title": "List Permission Templates",
+        "description": (
+            "List built-in permission templates (researcher, content-drafter, outbound-sender, "
+            "code-agent, finance-procurement, admin). Optionally show one template in full."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "template": {"type": "string", "description": "Optional template id to show in full."},
+            },
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "admin_apply_permission_template",
+        "title": "Preview or Apply a Permission Template",
+        "description": (
+            "Show the permission diff for applying a built-in template to an agent. "
+            "Set preview=true to avoid writes. Applying grants missing permissions and "
+            "records a signed permission.template_applied event."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "template": {"type": "string", "description": "Built-in permission template id."},
+                "agent_id": {"type": "string", "description": "Agent that receives the grants."},
+                "preview": {"type": "boolean", "default": False, "description": "If true, return the diff and do not write."},
+                "replace": {"type": "boolean", "default": False, "description": "If true, revoke active grants that are not in the template."},
+            },
+            "required": ["template", "agent_id"],
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "admin_policy_dry_run",
+        "title": "Policy Dry-Run Against Recorded Operations",
+        "description": (
+            "Replay recorded ledger operations against a candidate policy and report what "
+            "would be allowed, need approval, or be denied versus what actually happened. "
+            "No side effects and no ledger writes."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "policy": {"type": "object", "description": "Candidate policy mapping. May include permissions.grants."},
+                "policy_yaml": {"type": "string", "description": "Candidate policy YAML text. Used when policy is omitted."},
+                "since": {"type": "string", "description": "Optional ISO-8601 start timestamp."},
+            },
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
 ]
 
 
@@ -1292,7 +1361,7 @@ class LedgerMCPServer(_BaseMCPServer):
 
 
 class AdminMCPServer(_BaseMCPServer):
-    """Human/Admin-only JSON-RPC 2.0 MCP server (11 tools).
+    """Human/Admin-only JSON-RPC 2.0 MCP server (14 tools).
 
     Refuses to initialize unless actor_key belongs to a registered HUMAN principal.
     Delegates all mutations and admin reads through the shared HumanOps service
@@ -1431,6 +1500,34 @@ class AdminMCPServer(_BaseMCPServer):
             anchor = Checkpoint.model_validate(raw_cp) if raw_cp is not None else None
             ok, count, err = self.ops.verify_ledger(anchor_checkpoint=anchor)
             return {"ok": ok, "event_count": count, "error": err}
+
+        if tool_name == "admin_list_permission_templates":
+            from flowtroupe.permission_templates import list_permission_templates, load_permission_template
+
+            template = args.get("template")
+            if template:
+                return {"template": load_permission_template(str(template))}
+            return {"templates": list_permission_templates()}
+
+        if tool_name == "admin_apply_permission_template":
+            preview = bool(args.get("preview", False))
+            op = "preview_permission_template" if preview else "apply_permission_template"
+            result = self.ops.run_raw(
+                op,
+                {
+                    "template": args["template"],
+                    "agent_id": args["agent_id"],
+                    "replace": bool(args.get("replace", False)),
+                },
+            )
+            return result if isinstance(result, dict) else {"result": result}
+
+        if tool_name == "admin_policy_dry_run":
+            return self.ops.policy_dry_run(
+                policy=args.get("policy"),
+                policy_yaml=args.get("policy_yaml"),
+                since=args.get("since"),
+            )
 
         raise ValueError(f"Unknown admin tool: {tool_name}")
 
