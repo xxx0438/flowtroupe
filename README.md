@@ -8,7 +8,7 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](pyproject.toml)
 [![PyPI](https://img.shields.io/pypi/v/flowtroupe)](https://pypi.org/project/flowtroupe/)
 
-[English](#english) · [中文说明](#中文说明) · [Online demo](https://xxx0438.github.io/flowtroupe/)
+[English](#english) · [中文说明](#中文说明) · [Online demo](https://xxx0438.github.io/flowtroupe/) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [CLA](docs/legal/ICLA.md)
 
 ---
 
@@ -263,6 +263,14 @@ See [`examples/marketing_team/`](examples/marketing_team/) for a fictional 10-as
 - Slack / Teams approval notifications (generic signed webhooks shipped in 0.8.0)
 - Additional framework adapters and policy templates
 
+### Community
+
+- [CONTRIBUTING.md](CONTRIBUTING.md) — development setup, tests, pull request order, and the CLA
+- [docs/legal/ICLA.md](docs/legal/ICLA.md) — Individual Contributor License Agreement
+- [docs/legal/CCLA.md](docs/legal/CCLA.md) — Corporate Contributor License Agreement
+- [SECURITY.md](SECURITY.md) — supported versions and private vulnerability reporting
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — Contributor Covenant 2.1
+
 ### License
 
 AGPL-3.0-only — Copyright (C) 2027 Yizhi Liu.
@@ -384,6 +392,14 @@ Webhook 接收方须用 HMAC-SHA256 校验原始正文，并使用 `hmac.compare
 
 - **智能体 MCP 服务（`flowtroupe-mcp`，23 个工具）**：任务交接、动作草稿、权限检查、执行回执、不可信输入记录、共享记忆读写、Jev 决策导入、时间线与校验读取。
 - **管理员 MCP 服务（`flowtroupe-admin-mcp`，11 个工具）**：主体注册/类型变更、权限授予/撤销、人工审批、校验点、清除污染（`admin_clear_principal_taint`）、记忆回滚（`admin_rollback_memory`）、账本校验（`admin_verify_ledger`）——与网页控制台共用同一套 `HumanOps` 服务层。
+
+### 社区
+
+- [CONTRIBUTING.md](CONTRIBUTING.md) — 开发环境、测试、拉取请求顺序与贡献者许可协议（CLA）
+- [docs/legal/ICLA.md](docs/legal/ICLA.md) — 个人贡献者许可协议
+- [docs/legal/CCLA.md](docs/legal/CCLA.md) — 企业贡献者许可协议
+- [SECURITY.md](SECURITY.md) — 支持版本与私下漏洞报告
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — Contributor Covenant 2.1 行为准则
 
 ### 许可证
 
