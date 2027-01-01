@@ -61,7 +61,10 @@ _JS = r"""
       needLogin: "Sign in as an approver to decide.", needApprover: "Your role cannot approve or deny.",
       doneApprove: "Approved.", doneDeny: "Denied.", langBtn: "中文", missing: "Missing action.",
       changed: "The payload changed. Reload and review the new hash before deciding.",
-      viewOnly: "Viewing only. Sign in to approve or deny."
+      viewOnly: "Viewing only. Sign in to approve or deny.",
+      decidedSub: "This action is no longer awaiting a decision.",
+      statusAwaiting: "Awaiting approval", statusApproved: "Approved", statusRejected: "Rejected",
+      statusExecuted: "Executed", statusFailed: "Failed", statusCancelled: "Cancelled", statusDraft: "Draft"
     },
     zh: {
       title: "审批此动作",
@@ -73,10 +76,20 @@ _JS = r"""
       needLogin: "请以审批人身份登录后再决定。", needApprover: "当前角色不能批准或拒绝。",
       doneApprove: "已批准。", doneDeny: "已拒绝。", langBtn: "EN", missing: "缺少动作编号。",
       changed: "载荷已变化。请重新加载并核对新哈希后再决定。",
-      viewOnly: "当前仅可查看。登录后才能批准或拒绝。"
+      viewOnly: "当前仅可查看。登录后才能批准或拒绝。",
+      decidedSub: "此动作已不再等待决定。",
+      statusAwaiting: "待审批", statusApproved: "已批准", statusRejected: "已拒绝",
+      statusExecuted: "已执行", statusFailed: "失败", statusCancelled: "已取消", statusDraft: "草稿"
     }
   };
   function t(k) { return (L[lang] || L.en)[k] || k; }
+  function statusLabel(status) {
+    var map = {
+      awaiting_approval: "statusAwaiting", approved: "statusApproved", rejected: "statusRejected",
+      executed: "statusExecuted", failed: "statusFailed", cancelled: "statusCancelled", draft: "statusDraft"
+    };
+    return map[status] ? t(map[status]) : (status || "");
+  }
   var params = new URLSearchParams(location.search);
   var actionId = params.get("action_id") || CFG.actionId || "";
   var openToken = params.get("open") || "";
@@ -147,14 +160,14 @@ _JS = r"""
     var d = state.detail;
     var card = el("div", "card");
     card.appendChild(el("h1", "", t("title")));
-    card.appendChild(el("p", "muted", t("sub")));
+    card.appendChild(el("p", "muted", d.awaiting_approval ? t("sub") : t("decidedSub")));
     if (d.tainted) card.appendChild(banner("info", t("tainted")));
     var kv = el("div", "kv");
     function row(k, v, cls) { kv.appendChild(el("div", "k", k)); kv.appendChild(el("div", "v" + (cls ? " " + cls : ""), v)); }
     row(t("agent"), (d.agent_name || "") + " (" + (d.agent_id || "") + ")");
     row(t("tool"), d.tool || d.action_label || "");
     row(t("target"), d.target || "—");
-    row(t("status"), d.status || "");
+    row(t("status"), statusLabel(d.status));
     row(t("hash"), d.payload_hash || "", "hash");
     card.appendChild(kv);
     card.appendChild(el("div", "k", t("payload")));
@@ -173,7 +186,7 @@ _JS = r"""
       return;
     }
     if (!d.awaiting_approval) {
-      root.appendChild(banner("ok", d.status || ""));
+      root.appendChild(banner("ok", statusLabel(d.status)));
       return;
     }
     var actions = el("div", "actions");
@@ -181,7 +194,7 @@ _JS = r"""
     var no = el("button", "deny", t("deny"));
     function decide(decision) {
       api("/api/mobile/decide", { method: "POST", write: true, body: { action_id: d.action_id, decision: decision, content_hash: d.payload_hash } })
-        .then(function () { boot(decision === "approved" ? t("doneApprove") : t("doneDeny")); })
+        .then(function () { boot(); })
         .catch(function (e) {
           if (e.status === 409) { alert(t("changed")); boot(); }
           else if (e.data && e.data.needs_unlock) { boot(); }

@@ -126,7 +126,12 @@ def _setup(tmp_path: Path) -> Tuple[RunLedger, Any, Dict[str, str], UserManager]
         task_id=task.task_id,
         action_type="email",
         target="https://alice:SecretPass@api.example.com/v1?token=abc123",
-        content={"subject": "hi", "api_key": "sk-live_secretvalue", "body": "hello"},
+        content={
+            "subject": "hi",
+            "api_key": "sk-live_secretvalue",
+            "body": "hello",
+            "note": "<script>alert(1)</script>",
+        },
         submit_for_approval=True,
         actor=agent,
     )
@@ -167,7 +172,13 @@ def test_open_token_is_hashed_bound_single_use_and_expires(tmp_path: Path) -> No
         html = render_mobile_approval_html("zh", action.action_id)
         assert "viewport" in html
         assert "innerHTML" not in html
+        assert "textContent" in html
         assert "overflow-x:hidden" in html.replace(" ", "")
+        assert "payload_hash" in html
+        assert "Approve" in html or "approve" in html
+        assert "待审批" in html
+        assert "已批准" in html
+        assert "statusLabel" in html
     finally:
         ledger.close()
 
@@ -195,9 +206,14 @@ def test_get_link_never_approves_and_open_token_only_views(tmp_path: Path) -> No
         store = MobileApprovalStore(ledger)
         raw = store.issue_open_token(action_id=action.action_id, approver_id="user_approver1")
         page = f"{base}/m/approve?action_id={action.action_id}&open={raw}&decision=approve"
-        st, _hdrs, data = _http(page)
+        st, hdrs, data = _http(page)
         assert st == 200
         assert "Approve" in data["_raw"] or "FlowTroupe" in data["_raw"]
+        assert "<script>alert(1)</script>" not in data["_raw"]
+        csp = hdrs.get("Content-Security-Policy") or ""
+        assert "frame-ancestors 'none'" in csp
+        assert (hdrs.get("X-Frame-Options") or "") == "DENY"
+        assert (hdrs.get("Referrer-Policy") or "") == "no-referrer"
         refreshed = ledger.get_action(action.action_id)
         assert refreshed is not None
         assert refreshed.status == ActionStatus.AWAITING_APPROVAL
@@ -225,6 +241,7 @@ def test_get_link_never_approves_and_open_token_only_views(tmp_path: Path) -> No
         assert st == 200
         assert detail["payload_hash"] == action.content_hash
         assert "sk-live_secretvalue" not in json.dumps(detail)
+        assert "<script>alert(1)</script>" in detail["payload_summary"]
 
         st, _h, denied = _http(
             f"{base}/api/mobile/decide",
@@ -261,6 +278,50 @@ def test_get_link_never_approves_and_open_token_only_views(tmp_path: Path) -> No
         srv.shutdown()
         srv.server_close()
         ledger.close()
+
+
+def test_mobile_view_and_decide_fail_closed_on_tamper(tmp_path: Path) -> None:
+    ledger, action, passwords, _um = _setup(tmp_path)
+    srv, base = _start(ledger, multi_user=True)
+    try:
+        cookie, csrf = _login(base, "approver1", passwords["approver"])
+        ledger.storage.conn.execute("DROP TRIGGER IF EXISTS trg_events_no_update")
+        ledger.storage.conn.execute("UPDATE events SET payload_json = '{}' WHERE seq = 1")
+        ledger.storage.conn.commit()
+        assert ledger.verify_chain()[0] is False
+        st, _h, viewed = _http(
+            f"{base}/api/mobile/approval?action_id={action.action_id}",
+            headers={"Cookie": cookie},
+        )
+        assert st == 409
+        assert "LedgerIntegrityError" in str(viewed.get("error") or "")
+        st, _h, decided = _http(
+            f"{base}/api/mobile/decide",
+            method="POST",
+            body={
+                "action_id": action.action_id,
+                "decision": "approved",
+                "content_hash": action.content_hash,
+            },
+            headers={"Cookie": cookie, "X-CSRF-Token": csrf, "Origin": base},
+        )
+        assert st == 409
+        assert ledger.get_action(action.action_id).status == ActionStatus.AWAITING_APPROVAL
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        ledger.close()
+
+
+def test_mobile_html_renderer_uses_textcontent_for_untrusted_payload() -> None:
+    html = render_mobile_approval_html("en", "act_xss")
+    assert "textContent" in html
+    assert "innerHTML" not in html
+    assert "<script>alert(1)</script>" not in html
+    zh = render_mobile_approval_html("zh", "act_xss")
+    assert "待审批" in zh
+    assert "已批准" in zh
+    assert "statusLabel" in zh
 
 
 def test_decide_requires_csrf_unlock_role_and_matching_hash(tmp_path: Path) -> None:

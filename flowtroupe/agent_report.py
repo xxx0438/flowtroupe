@@ -334,4 +334,7 @@ class _AgentReportHandler(BaseHTTPRequestHandler):
         except (ValueError, LedgerError, json.JSONDecodeError) as exc:
             self._send(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
+        except Exception:
+            self._send(HTTPStatus.BAD_REQUEST, {"error": "record rejected"})
+            return
         self._send(HTTPStatus.OK, {"ok": True, "result": result})

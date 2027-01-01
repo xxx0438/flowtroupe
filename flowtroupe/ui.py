@@ -30,7 +30,8 @@ _SECURITY_HEADERS: Tuple[Tuple[str, str], ...] = (
     (
         "Content-Security-Policy",
         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
-        "connect-src 'self'; img-src 'self' data:;",
+        "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; "
+        "base-uri 'none'; form-action 'none'",
     ),
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
@@ -1564,6 +1565,17 @@ def _handle_read_app(self: "_UIRequestHandler", head_only: bool = False) -> None
                 head_only=head_only,
             )
             return
+        if getattr(ledger.policy, "fail_closed_on_tamper", True):
+            ok, _count, _reason = ledger.verify_chain()
+            if not ok:
+                self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {
+                        "error": "LedgerIntegrityError: ledger verification failed; approval details are blocked until the ledger is restored (fail closed).",
+                    },
+                    head_only=head_only,
+                )
+                return
         action = ledger.get_action(action_id)
         if action is None:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Action not found"}, head_only=head_only)

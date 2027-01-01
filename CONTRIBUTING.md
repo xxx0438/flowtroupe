@@ -31,9 +31,16 @@ You keep copyright in your contribution. The CLA grants Yizhi Liu a
 license that includes the right to sublicense and relicense, including
 under proprietary or commercial terms.
 
-The CLA check runs on `pull_request_target` and `issue_comment`. That
+The CLA check runs on `pull_request` and `issue_comment`. That
 workflow never checks out or runs pull-request code. Signatures are stored
-on the `cla-signatures` branch.
+on the unprotected `cla-signatures` branch. The first successful run creates
+that branch and an empty `signatures/cla.json` if they are missing, because
+CLA Assistant cannot create a branch that does not exist. GitHub blocks `pull_request_target` by
+default on public repositories, so this project does not use that event
+until an Actions policy allows it for `.github/workflows/cla.yml` only.
+Do not merge a pull request that edits `.github/workflows/cla.yml` without
+inspecting that change: a `pull_request` workflow can be rewritten by the
+pull request itself.
 
 The repository owner `xxx0438` and automation bots (Dependabot, GitHub
 Actions, and Cursor agents when they are identifiable) are allowlisted.

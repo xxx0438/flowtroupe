@@ -44,6 +44,7 @@ def test_contributing_documents_setup_tests_pr_order_and_cla() -> None:
     assert "Open the pull request" in text
     assert "never checks out or runs pull-request code" in text
     assert "cla-signatures" in text
+    assert "pull_request_target" in text
 
 
 def test_security_and_code_of_conduct() -> None:
@@ -80,15 +81,20 @@ def test_github_templates_codeowners_and_dependabot() -> None:
 
 def test_cla_workflow_is_pinned_and_does_not_run_pr_code() -> None:
     text = _read(".github/workflows/cla.yml")
-    assert "pull_request_target:" in text
+    assert "pull_request:" in text
+    assert "pull_request_target:" not in text
     assert "issue_comment:" in text
     assert f"contributor-assistant/github-action@{CLA_SHA}" in text
     assert "actions/checkout" not in text
     assert "github.event.pull_request.head" not in text
+    assert "github.event.pull_request.head.sha" not in text
     assert "contents: write" in text
     assert "pull-requests: write" in text
     assert "statuses: write" in text
     assert "branch: \"cla-signatures\"" in text
+    assert "Ensure unprotected cla-signatures branch" in text
+    assert "refs/heads/cla-signatures" in text
+    assert "contents/signatures/cla.json" in text
     assert "xxx0438" in text
     assert "dependabot[bot]" in text
     assert "github-actions[bot]" in text
