@@ -69,7 +69,7 @@ from flowtroupe.otel import push_otlp_http, redact_headers, validate_otlp_endpoi
 from flowtroupe.permissions import Permission
 from flowtroupe.policy import Policy
 
-__version__ = "0.12.0"
+__version__ = "0.13.0"
 
 __all__ = [
     "__version__",

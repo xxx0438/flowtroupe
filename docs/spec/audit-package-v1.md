@@ -10,7 +10,9 @@ HTML/PDF run reports remain human views. They are not a substitute for this pack
 
 ## What the package contains
 
-The package is a directory with these files:
+The package is a directory that must contain exactly these files and `manifest.json`. Unexpected names, nested directories, and symlink package files fail closed.
+
+The required payload files are:
 
 | File | Contents |
 | --- | --- |
@@ -43,7 +45,7 @@ Default export also omits raw `actions.content_json`. Approval binding is still 
 - `timestamps.exported_at.class`: `application`
 - `timestamps.exported_at.trusted`: `false`
 - `ledger_head`: `head_seq`, `event_count`, `head_hash`
-- `files`: map of filename to `{sha256, bytes}`
+- `files`: map of filename to `{sha256, bytes}`. Names must be exactly the required package files. Path separators, `..`, unexpected names, symlink package files, and a mismatched `bytes` value fail closed.
 - `package_sha256`: SHA-256 of the canonical JSON object mapping each filename to its `sha256` value
 - `include_action_content`: boolean
 - `contents` / `omitted`: human inventory
@@ -64,8 +66,8 @@ Verification rules:
 4. `event_hash` is recomputed from the stored fields, including `payload_json` as exported.
 5. Every event carries a valid Ed25519 signature over the v1 signing payload.
 6. The signer public key is taken from public-key history replayed from the events themselves. The first human principal may self-register. Later events require a registered principal whose `key_id` matches.
-7. Signer kind must be allowed for that event type. Unknown event types fail closed.
-8. `public_keys.json` must match the replayed history.
+7. Signer kind must be allowed for that event type. Unknown event types fail closed. Coverage and provenance event types use the same signer policy as the live ledger.
+8. `public_keys.json` must match the replayed history, including when `events.jsonl` is empty.
 
 Event signing payload (canonical JSON):
 
@@ -99,6 +101,7 @@ For every approval:
 
 - `content_hash` must equal the matching action `content_hash`
 - a signed `action.approved` or `action.rejected` event must carry the same `approval_id` and `content_hash`
+- every signed approval event must appear in `approvals.json`, and every signed `action.draft_registered` action must appear in `actions.json`
 
 If `actions.json` includes `content`, the verifier recomputes the type-tagged action hash over `action_type`, `target`, and `content` and requires it to equal `content_hash`.
 

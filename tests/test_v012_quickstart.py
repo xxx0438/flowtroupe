@@ -12,15 +12,23 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
 
 import pytest
 import yaml
 from click.testing import CliRunner
 
+from flowtroupe.auth import SigningKey
 from flowtroupe.cli import main as cli_main
+from flowtroupe.errors import HumanApprovalOnlyError
 from flowtroupe.ledger import RunLedger
+from flowtroupe.models import ActionStatus, PrincipalKind
+from flowtroupe.policy import Policy
 from flowtroupe.quickstart import (
     DEMO_AGENT_ID,
     DEMO_GOAL_ID,
@@ -263,16 +271,17 @@ def test_docs_readme_pages_and_version_012() -> None:
     assert "install.sh" in site
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## [0.12.0]" in changelog
+    assert "## [0.13.0]" in changelog
     from flowtroupe import __version__
     from flowtroupe.mcp_server import __version__ as mcp_version
 
-    assert __version__ == "0.12.0"
-    assert mcp_version == "0.12.0"
+    assert __version__ == "0.13.0"
+    assert mcp_version == "0.13.0"
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "0.12.0"' in pyproject
+    assert 'version = "0.13.0"' in pyproject
     server = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
-    assert server["version"] == "0.12.0"
-    assert server["packages"][0]["version"] == "0.12.0"
+    assert server["version"] == "0.13.0"
+    assert server["packages"][0]["version"] == "0.13.0"
     assert len(server["description"]) <= 100
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "quickstart" in dockerfile
@@ -591,3 +600,89 @@ def test_quickstart_prints_password_before_console_bind_failure(
     assert reused.generated_password is None
     assert password not in captured.out
     assert "shown on the first start" in captured.out
+
+
+def _http(
+    url: str,
+    *,
+    method: str = "GET",
+    body: Optional[Dict[str, Any]] = None,
+    headers: Optional[Dict[str, str]] = None,
+) -> Tuple[int, Dict[str, str], Any]:
+    hdrs = dict(headers or {})
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        hdrs.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = resp.read().decode("utf-8")
+            parsed: Any = json.loads(raw) if raw.startswith("{") or raw.startswith("[") else {"_raw": raw}
+            return resp.status, {k: v for k, v in resp.headers.items()}, parsed
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8")
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            parsed = {"_raw": raw}
+        return exc.code, {k: v for k, v in exc.headers.items()}, parsed
+
+
+def test_quickstart_console_admin_can_approve_demo_email(tmp_path: Path) -> None:
+    from flowtroupe.ui import build_ui_server
+
+    home = tmp_path / "approve-home"
+    result = prepare_quickstart(home=home, port=_free_port(), demo=True)
+    assert result.generated_password
+    policy = yaml.safe_load((home / "policy.yaml").read_text(encoding="utf-8"))
+    assert "human_admin" in policy["allowed_approvers"]
+    assert "user_admin" in policy["allowed_approvers"]
+    assert DEMO_AGENT_ID not in policy["allowed_approvers"]
+
+    with RunLedger(str(home / "flowtroupe.db"), policy=Policy.from_file(home / "policy.yaml")) as ledger:
+        pending = [
+            action
+            for action in ledger.list_actions()
+            if action.status == ActionStatus.AWAITING_APPROVAL
+        ]
+        assert pending, "quickstart demo should leave a blocked email awaiting approval"
+        action = pending[0]
+        agent_key = SigningKey.from_file(DEMO_AGENT_ID, str(home / "keys" / f"{DEMO_AGENT_ID}.pem"))
+        with pytest.raises(HumanApprovalOnlyError):
+            ledger.record_approval(
+                action_id=action.action_id,
+                actor=agent_key,
+                decision="approved",
+                content_hash=action.content_hash,
+            )
+        assert ledger.get_principal(DEMO_AGENT_ID).kind == PrincipalKind.AGENT
+
+        server = build_ui_server(ledger, host="127.0.0.1", port=0, multi_user=True)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            st, hdrs, data = _http(
+                f"{base}/api/session",
+                method="POST",
+                body={"username": "admin", "password": result.generated_password},
+            )
+            assert st == 200, data
+            cookie = (hdrs.get("Set-Cookie") or "").split(";")[0]
+            csrf = str(data["csrf"])
+            st, _hdrs, approved = _http(
+                f"{base}/api/ops/approve",
+                method="POST",
+                body={
+                    "action_id": action.action_id,
+                    "content_hash": action.content_hash,
+                    "reason": "Approved fictional demo email (example data).",
+                },
+                headers={"Cookie": cookie, "X-CSRF-Token": csrf, "Origin": base},
+            )
+            assert st == 200, approved
+            assert ledger.get_action(action.action_id).status == ActionStatus.APPROVED
+        finally:
+            server.shutdown()
+            server.server_close()

@@ -22,7 +22,7 @@ The file contains:
 
 The directory must live outside the database rollback domain. This backend is **not** write-once storage. A host administrator who can write the directory can still delete files.
 
-Publish refuses to overwrite an existing checkpoint id and refuses a symlink directory.
+Publish refuses to overwrite an existing checkpoint id, refuses a symlink directory, refuses a checkpoint behind an already published head, and refuses a conflicting hash at the same `head_seq`. Verification checks every published directory record, not only the newest one. A later checkpoint cannot hide an earlier anchored head.
 
 ## Defined, not implemented
 
@@ -50,7 +50,7 @@ These backend names are accepted in config so operators can see the intended int
 
 `--checkpoint-file` remains supported. A ledger behind that file is `rollback`.
 
-When `anchoring.required` is true, `execute_action` and other protected writes fail closed if the anchored-checkpoint invariant is violated.
+When `anchoring.required` is true, `execute_action` and other protected writes fail closed if the anchored-checkpoint invariant is violated. The first `create_checkpoint` remains allowed when the only failure is that no checkpoint has been published yet, so an operator can bootstrap the first anchor. After a published checkpoint exists, drafts, grants, and other mutating writes halt on rollback, mismatch, or a missing required anchor. Coverage lists, forensic provenance queries, approvals, and dry-run also halt on those failures, including when `fail_closed_on_tamper` is false.
 
 ## Timestamps
 

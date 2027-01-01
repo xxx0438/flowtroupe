@@ -118,7 +118,7 @@ def _load_signing_key(principal_id: Optional[str], key_file: Optional[str]) -> S
     envvar="FLOWTROUPE_GATE_MODE",
     default=None,
 )
-@click.option("--config", "config_path", envvar="FLOWTROUPE_CONFIG", default=None, help="YAML/JSON operator config (notifications, handoffs, outbound).")
+@click.option("--config", "config_path", envvar="FLOWTROUPE_CONFIG", default=None, help="YAML/JSON operator config (notifications, handoffs, outbound, anchoring).")
 @click.pass_context
 def main(
     ctx: click.Context,
@@ -512,13 +512,13 @@ def approve(
 ) -> None:
     """Approve a pending action as an authenticated human principal.
 
-    Halts when hash-chain verification fails and fail_closed_on_tamper is set,
-    matching console and Admin MCP HumanOps.
+    Halts when hash-chain verification fails and fail_closed_on_tamper or
+    anchoring.required is set, matching console and Admin MCP HumanOps.
     """
     key = _load_signing_key(approver, key_file)
     try:
         with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
-            if getattr(ledger.policy, "fail_closed_on_tamper", True):
+            if ledger.integrity_checks_required():
                 ok, _count, err = ledger.verify_chain()
                 if not ok:
                     raise click.ClickException(
@@ -560,13 +560,13 @@ def reject(
 ) -> None:
     """Reject a pending action as an authenticated human principal.
 
-    Halts when hash-chain verification fails and fail_closed_on_tamper is set,
-    matching console and Admin MCP HumanOps.
+    Halts when hash-chain verification fails and fail_closed_on_tamper or
+    anchoring.required is set, matching console and Admin MCP HumanOps.
     """
     key = _load_signing_key(approver, key_file)
     try:
         with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
-            if getattr(ledger.policy, "fail_closed_on_tamper", True):
+            if ledger.integrity_checks_required():
                 ok, _count, err = ledger.verify_chain()
                 if not ok:
                     raise click.ClickException(
@@ -2012,7 +2012,7 @@ def policy_dry_run(
     try:
         policy, grants = load_candidate_policy(candidate_policy)
         with _open_ledger(ctx.obj["db"], None, None, ctx.obj.get("config_path")) as ledger:
-            if getattr(ledger.policy, "fail_closed_on_tamper", True):
+            if ledger.integrity_checks_required():
                 ok, _count, err = ledger.verify_chain()
                 if not ok:
                     raise click.ClickException(
@@ -2182,7 +2182,7 @@ def coverage_assert(
 def coverage_list(ctx: click.Context) -> None:
     """List registered coverage inventory rows."""
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
-        if getattr(ledger.policy, "fail_closed_on_tamper", True):
+        if ledger.integrity_checks_required():
             ok, _count, reason = ledger.verify_chain()
             if not ok:
                 raise click.ClickException(
@@ -2201,7 +2201,7 @@ def coverage_report(ctx: click.Context, fmt: str, out_path: Optional[str]) -> No
     from flowtroupe.coverage import coverage_report_json, render_coverage_html, render_coverage_text
 
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
-        if getattr(ledger.policy, "fail_closed_on_tamper", True):
+        if ledger.integrity_checks_required():
             ok, _count, reason = ledger.verify_chain()
             if not ok:
                 raise click.ClickException(
@@ -2273,7 +2273,7 @@ def _open_cli_ledger(ctx: click.Context) -> RunLedger:
 
 
 def _fail_closed_provenance(ledger: RunLedger) -> None:
-    if getattr(ledger.policy, "fail_closed_on_tamper", True):
+    if ledger.integrity_checks_required():
         ok, _count, reason = ledger.verify_chain()
         if not ok:
             raise click.ClickException(

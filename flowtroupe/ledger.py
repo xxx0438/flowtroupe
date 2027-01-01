@@ -162,19 +162,50 @@ def _parse_dt(val: Optional[str]) -> Optional[datetime]:
 def _serialized_write(fn: Any) -> Any:
     """Run a mutating ledger method inside one BEGIN IMMEDIATE transaction."""
 
+    skip_chain_check = frozenset({"execute_action"})
+    allow_unpublished_anchor = frozenset(
+        {
+            "register_principal",
+            "change_principal_kind",
+            "create_checkpoint",
+            "append_console_audit_event",
+        }
+    )
+
     @functools.wraps(fn)
     def wrapper(self: "RunLedger", *args: Any, **kwargs: Any) -> Any:
         storage = self.storage
         with storage.lock:
             storage.begin_write()
             try:
-                return fn(self, *args, **kwargs)
-            except BaseException:
+                if fn.__name__ not in skip_chain_check:
+                    self._assert_chain_writable(
+                        fn.__name__,
+                        allow_unpublished_anchor=fn.__name__ in allow_unpublished_anchor,
+                    )
+                result = fn(self, *args, **kwargs)
+                checkpoint = getattr(storage, "checkpoint_write_integrity", None)
+                if callable(checkpoint):
+                    checkpoint()
+                return result
+            except BaseException as exc:
                 self._provenance_node_ids = None
                 self._provenance_batch_nodes = []
                 self._provenance_batch_edges = []
                 if storage.conn.in_transaction:
                     storage.conn.rollback()
+                elif isinstance(exc, LedgerIntegrityError):
+                    clearer = getattr(storage, "_clear_write_integrity_cache", None)
+                    if callable(clearer):
+                        clearer()
+                else:
+                    # Some methods commit and then raise, for example a blocked
+                    # execute_action. Record the post-commit token so the next
+                    # write can skip a full scan. A later tamper still changes
+                    # total_changes, data_version, or the head hash.
+                    checkpoint = getattr(storage, "checkpoint_write_integrity", None)
+                    if callable(checkpoint):
+                        checkpoint()
                 raise
 
     return wrapper
@@ -329,13 +360,39 @@ class RunLedger:
             )
         return registered, actor
 
-    def _assert_chain_writable(self, verb: str) -> None:
+    def integrity_checks_required(self) -> bool:
+        """True when reads and writes must halt on tamper or a required anchor failure."""
+        return bool(
+            getattr(self.policy, "fail_closed_on_tamper", True)
+            or getattr(self, "require_anchored_checkpoint", False)
+        )
+
+    def _assert_chain_writable(
+        self, verb: str, *, allow_unpublished_anchor: bool = False
+    ) -> None:
         """Refuse mutating writes when the hash chain fails verification."""
         if getattr(self.policy, "fail_closed_on_tamper", True) or getattr(
             self, "require_anchored_checkpoint", False
         ):
-            ok, _count, reason = self.verify_chain()
+            if getattr(self, "require_anchored_checkpoint", False):
+                ok, _count, reason = self.verify_chain()
+            else:
+                checker = getattr(self.storage, "verify_chain_for_write", None)
+                if callable(checker):
+                    ok, _count, reason = checker()
+                else:
+                    ok, _count, reason = self.verify_chain()
             if not ok:
+                unpublished = bool(
+                    allow_unpublished_anchor
+                    and reason
+                    and "no published checkpoint" in str(reason).lower()
+                )
+                if unpublished:
+                    local_ok, _local_count, local_err = self.storage.verify_chain()
+                    if local_ok:
+                        return
+                    reason = local_err
                 raise LedgerIntegrityError(
                     f"{verb} halted (fail-closed): ledger tamper detected — {reason}"
                 )
@@ -2904,7 +2961,7 @@ class RunLedger:
         """Append a signed human console/user-audit event to the hash chain."""
         if event_type not in CONSOLE_AUDIT_EVENT_TYPES:
             raise ValueError(f"Unsupported console audit event type: {event_type!r}")
-        if getattr(self.policy, "fail_closed_on_tamper", True):
+        if self.integrity_checks_required():
             ok, _count, reason = self.verify_chain()
             if not ok:
                 raise LedgerIntegrityError(
@@ -2933,11 +2990,53 @@ class RunLedger:
         if resolve_err:
             _ok, count, _err = self.storage.verify_chain()
             return False, count, resolve_err
-        return self.storage.verify_chain(
+        ok, count, err = self.storage.verify_chain(
             anchor_checkpoint=resolved,
             anchor_public_keys=public_keys,
             anchor_source=source if resolved is not None else "stored",
         )
+        if not ok:
+            return ok, count, err
+        if anchor_checkpoint is None:
+            extra_err = self._verify_all_published_anchors(skip=resolved)
+            if extra_err:
+                return False, count, extra_err
+        return True, count, None
+
+    def _published_anchor_records(self) -> List[Any]:
+        backend = getattr(self, "anchor_backend", None)
+        if backend is None:
+            return []
+        list_records = getattr(backend, "list_records", None)
+        if callable(list_records):
+            return list(list_records())
+        latest = backend.latest()
+        return [latest] if latest is not None else []
+
+    def _verify_all_published_anchors(self, *, skip: Optional[Checkpoint]) -> Optional[str]:
+        records = self._published_anchor_records()
+        if not records:
+            return None
+        snapshot = getattr(self.storage, "_verify_snapshot", None) or {}
+        seq_to_hash = snapshot.get("seq_to_hash") or {}
+        replayed = snapshot.get("replayed_principals") or {}
+        event_count = int(snapshot.get("count") or 0)
+        skip_id = skip.checkpoint_id if skip is not None else None
+        for record in records:
+            checkpoint = record.checkpoint
+            if skip_id and checkpoint.checkpoint_id == skip_id:
+                continue
+            err = self.storage._verify_single_checkpoint(
+                checkpoint,
+                replayed_principals=replayed,
+                seq_to_hash=seq_to_hash,
+                event_count=event_count,
+                source="anchored",
+                anchor_public_keys=list(record.public_keys),
+            )
+            if err:
+                return err
+        return None
 
     def verify_chain_report(
         self,
@@ -5480,7 +5579,7 @@ class RunLedger:
             if rec.input_id in observed:
                 influence = InfluenceType.OBSERVED_DATA_FLOW.value
                 evidence = "content_hash_match"
-            elif rec.input_id in taint_ids or rec.tainted:
+            elif rec.input_id in taint_ids or (rec.tainted and rec.task_id in ancestor_ids):
                 influence = InfluenceType.INHERITED.value
                 evidence = "task_scope_taint"
             elif rec.task_id in ancestor_ids:
@@ -5554,7 +5653,7 @@ class RunLedger:
         return self._take_provenance_batch()
 
     def _assert_provenance_readable(self) -> None:
-        if getattr(self.policy, "fail_closed_on_tamper", True):
+        if self.integrity_checks_required():
             ok, _count, reason = self.verify_chain()
             if not ok:
                 raise LedgerIntegrityError(

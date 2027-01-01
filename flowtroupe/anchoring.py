@@ -184,6 +184,11 @@ class AnchorBackend(ABC):
     def fetch(self, checkpoint_id: str) -> AnchorRecord:
         """Return one published record by checkpoint id."""
 
+    def list_records(self) -> List[AnchorRecord]:
+        """Return every published record. Default implementations may override."""
+        latest = self.latest()
+        return [latest] if latest is not None else []
+
 
 def _refuse_symlink(path: Path) -> None:
     if path.exists() and path.is_symlink():
@@ -219,6 +224,20 @@ class DirectoryAnchorBackend(AnchorBackend):
 
     def publish(self, record: Mapping[str, Any]) -> Dict[str, Any]:
         parsed = parse_anchor_record(record, source="publish record")
+        for existing in self.list_records():
+            if parsed.checkpoint.head_seq < existing.checkpoint.head_seq:
+                raise AnchorError(
+                    "Refusing to publish a checkpoint behind existing anchor "
+                    + existing.checkpoint.checkpoint_id
+                )
+            if (
+                parsed.checkpoint.head_seq == existing.checkpoint.head_seq
+                and parsed.checkpoint.head_hash != existing.checkpoint.head_hash
+            ):
+                raise AnchorError(
+                    "Refusing to publish a conflicting checkpoint for head_seq="
+                    + str(parsed.checkpoint.head_seq)
+                )
         path = self._path_for(parsed.checkpoint.checkpoint_id)
         _refuse_symlink(path)
         payload = json.dumps(parsed.as_dict(), indent=2, sort_keys=True, ensure_ascii=False) + "\n"
@@ -304,6 +323,10 @@ class UnimplementedAnchorBackend(AnchorBackend):
         raise AssertionError("unreachable")
 
     def fetch(self, checkpoint_id: str) -> AnchorRecord:
+        self._raise()
+        raise AssertionError("unreachable")
+
+    def list_records(self) -> List[AnchorRecord]:
         self._raise()
         raise AssertionError("unreachable")
 

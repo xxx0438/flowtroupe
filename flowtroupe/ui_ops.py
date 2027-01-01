@@ -425,7 +425,9 @@ class HumanOps:
         return getattr(self, {"grant_permission": "_grant", "revoke_permission": "_revoke"}.get(op, "_" + op))
 
     def _check_tamper_unlocked(self) -> None:
-        if getattr(self.ledger.policy, "fail_closed_on_tamper", True):
+        if getattr(self.ledger.policy, "fail_closed_on_tamper", True) or getattr(
+            self.ledger, "require_anchored_checkpoint", False
+        ):
             ok, _count, reason = self.ledger.verify_chain()
             if not ok:
                 raise LedgerIntegrityError(

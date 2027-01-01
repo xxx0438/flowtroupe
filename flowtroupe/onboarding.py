@@ -788,6 +788,16 @@ def run_init(
         raise
     except Exception as exc:
         raise InitError(str(exc)) from exc
+    policy_path = project_dir / "policy.yaml"
+    if policy_path.is_symlink():
+        raise InitError(f"Refusing to overwrite symlink: {policy_path}")
+    flags = os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(policy_path), flags, 0o644)
+    try:
+        fchmod_fd(fd, 0o644)
+        os.write(fd, yaml.safe_dump(policy, sort_keys=False).encode("utf-8"))
+    finally:
+        os.close(fd)
 
     for pid, key in keys.items():
         path = keys_dir / f"{pid}.pem"
@@ -901,6 +911,37 @@ def _populate_ledger(
                 actor_username=admin_username,
             )
             extra_passwords[uname] = human_pw
+        _include_console_approvers(ledger, um, policy, policy_obj)
+
+
+def _include_console_approvers(
+    ledger: RunLedger,
+    um: UserManager,
+    policy: Dict[str, Any],
+    policy_obj: Policy,
+) -> None:
+    """Allow console admin/approver principals to approve.
+
+    Init registers humans such as ``human_admin`` and then creates console users
+    whose signing principal is ``user_<username>``. The seeded policy must list
+    those console principals. Agent principals are never added.
+    """
+    approvers = [str(item) for item in (policy.get("allowed_approvers") or [])]
+    seen = set(approvers)
+    for user in um.list_users():
+        if user.get("disabled"):
+            continue
+        if str(user.get("role") or "") not in {"admin", "approver"}:
+            continue
+        pid = str(user.get("principal_id") or "")
+        principal = ledger.get_principal(pid) if pid else None
+        if principal is None or principal.kind != PrincipalKind.HUMAN:
+            continue
+        if pid not in seen:
+            approvers.append(pid)
+            seen.add(pid)
+    policy["allowed_approvers"] = approvers
+    policy_obj.allowed_approvers = approvers
 
 
 def format_next_steps(result: InitResult) -> str:

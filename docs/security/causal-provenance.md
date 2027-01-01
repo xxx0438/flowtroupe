@@ -25,7 +25,7 @@ The next gated action inherits sticky taint. Risky tainted operations continue t
 | Type | Evidence | Confidence | Meaning |
 | --- | --- | --- | --- |
 | `observed_data_flow` | `content_hash_match` | 0.95 | A recorded input hash appears in the action content or nested arguments. |
-| `inherited` | `task_scope_taint`, `handoff_taint` | 0.55 | The action or task is tainted because its scope, ancestor, or principal session is tainted. |
+| `inherited` | `task_scope_taint`, `handoff_taint` | 0.55 | The action or task is tainted because its scope, ancestor, or principal session is tainted. A sibling-task input is not treated as reaching an unrelated action unless its hash matches or it is listed as a taint source. |
 | `unverified` | `context_presence` | 0.15 | The input was recorded on the task or goal. This is not proof of model influence. |
 | `approval` | `human_approval` | 1.0 | A human approval is bound to the action. |
 
@@ -42,7 +42,7 @@ flowtroupe provenance trace --since 2027-01-01T00:00:00Z --until 2027-01-02T00:0
 flowtroupe provenance export --format json|graphml|dot --out graph.json
 ```
 
-The query answers: which untrusted input reached this action, through which agents, and which human approved it, using the recorded graph. Missing action, input, task, or agent ids fail closed. Ledger verification failure blocks the query.
+The query answers: which untrusted input reached this action, through which agents, and which human approved it, using the recorded graph. Missing action, input, task, or agent ids fail closed. Ledger verification failure blocks the query, including rollback against a required anchored checkpoint.
 
 Admin MCP read tools: `admin_provenance_trace`, `admin_export_provenance`. The console Provenance page calls `/api/provenance`.
 

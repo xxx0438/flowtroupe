@@ -4,12 +4,12 @@
 
 | Version | Supported |
 | --- | --- |
-| 0.12.x | Yes |
+| 0.13.x | Yes |
+| 0.12.x | Security fixes only |
 | 0.11.x | Security fixes only |
-| 0.10.x | Security fixes only |
-| < 0.10 | No |
+| < 0.11 | No |
 
-Until 0.12.0 is tagged, `main` is the supported development line.
+Until 0.13.0 is tagged, `main` is the supported development line.
 
 ## Reporting a vulnerability
 

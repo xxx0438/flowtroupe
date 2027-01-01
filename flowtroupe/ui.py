@@ -1185,7 +1185,7 @@ def _handle_post(self: "_UIRequestHandler") -> None:
         if not mu:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "User management requires multi-user mode."})
             return
-        if getattr(server.ledger.policy, "fail_closed_on_tamper", True):
+        if server.ledger.integrity_checks_required():
             ok, _count, reason = server.ledger.verify_chain()
             if not ok:
                 self._send_json(
@@ -1572,7 +1572,7 @@ def _handle_read_app(self: "_UIRequestHandler", head_only: bool = False) -> None
                 head_only=head_only,
             )
             return
-        if getattr(ledger.policy, "fail_closed_on_tamper", True):
+        if ledger.integrity_checks_required():
             ok, _count, _reason = ledger.verify_chain()
             if not ok:
                 self._send_json(
@@ -1716,7 +1716,7 @@ def _handle_read_app(self: "_UIRequestHandler", head_only: bool = False) -> None
                 self._send_json(HTTPStatus.OK, {"templates": list_permission_templates()}, head_only=head_only)
             return
         if path == "/api/coverage":
-            if getattr(ledger.policy, "fail_closed_on_tamper", True):
+            if ledger.integrity_checks_required():
                 ok, _count, _reason = ledger.verify_chain()
                 if not ok:
                     self._send_json(
@@ -1743,7 +1743,7 @@ def _handle_read_app(self: "_UIRequestHandler", head_only: bool = False) -> None
                 self._send_json(HTTPStatus.OK, report, head_only=head_only)
             return
         if path == "/api/provenance":
-            if getattr(ledger.policy, "fail_closed_on_tamper", True):
+            if ledger.integrity_checks_required():
                 ok, _count, _reason = ledger.verify_chain()
                 if not ok:
                     self._send_json(
@@ -1783,7 +1783,7 @@ def _handle_read_app(self: "_UIRequestHandler", head_only: bool = False) -> None
         if path == "/api/policy-dry-run":
             from flowtroupe.policy_dry_run import dry_run_policy, render_dry_run_html
 
-            if getattr(ledger.policy, "fail_closed_on_tamper", True):
+            if ledger.integrity_checks_required():
                 ok, _count, _reason = ledger.verify_chain()
                 if not ok:
                     self._send_json(

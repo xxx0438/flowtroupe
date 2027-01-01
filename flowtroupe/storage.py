@@ -879,6 +879,11 @@ class SQLiteStorage:
         self._verified_event_fps: Dict[int, Tuple[Any, ...]] = {}
         self._action_hash_ok: Dict[str, Tuple[str, str]] = {}
         self._verify_snapshot: Optional[Dict[str, Any]] = None
+        self._write_event_fps: Dict[int, Tuple[Any, ...]] = {}
+        self._write_principals: Dict[str, Dict[str, Any]] = {}
+        self._write_ever_had_human = False
+        self._write_prev_hash = GENESIS_HASH
+        self._write_integrity_token: Optional[Tuple[Any, ...]] = None
         self.conn.commit()
 
     def _migrate(self) -> None:
@@ -1817,6 +1822,7 @@ class SQLiteStorage:
             return False, len(rows), err
 
         self._verified_event_fps = pending_fps
+        self._remember_write_events(rows, pending_fps, replayed_principals, ever_had_human, expected_prev)
         self._verify_snapshot = {
             "count": len(rows),
             "fps": pending_fps,
@@ -1843,6 +1849,85 @@ class SQLiteStorage:
             "replayed_provenance_edges": replayed_provenance_edges,
         }
         return True, len(rows), None
+
+    def _clear_write_integrity_cache(self) -> None:
+        self._write_event_fps = {}
+        self._write_principals = {}
+        self._write_ever_had_human = False
+        self._write_prev_hash = GENESIS_HASH
+        self._write_integrity_token = None
+
+    def _write_integrity_state(self) -> Optional[Tuple[Any, ...]]:
+        total_changes = getattr(self.conn, "total_changes", None)
+        if total_changes is None:
+            return None
+        try:
+            data_version = self.conn.execute("PRAGMA data_version").fetchone()
+        except Exception:
+            data_version = None
+        version = None if data_version is None else data_version[0]
+        head = self.conn.execute(
+            "SELECT COUNT(*) AS n, MAX(seq) AS max_seq FROM events"
+        ).fetchone()
+        last = self.conn.execute(
+            "SELECT event_hash FROM events ORDER BY seq DESC LIMIT 1"
+        ).fetchone()
+        return (
+            int(total_changes),
+            version,
+            int(head["n"] or 0),
+            None if head["max_seq"] is None else int(head["max_seq"]),
+            None if last is None else str(last["event_hash"]),
+        )
+
+    def checkpoint_write_integrity(self) -> None:
+        """Record the post-write integrity token so the next write can skip a full scan."""
+        if not self._write_event_fps:
+            return
+        self._write_integrity_token = self._write_integrity_state()
+
+    def _remember_write_events(
+        self,
+        rows: List[Any],
+        fps: Dict[int, Tuple[Any, ...]],
+        principals: Dict[str, Dict[str, Any]],
+        ever_had_human: bool,
+        prev_hash: str,
+    ) -> None:
+        self._write_event_fps = dict(fps)
+        self._write_principals = {
+            pid: {
+                "kind": str(info.get("kind") or ""),
+                "public_key": str(info.get("public_key") or ""),
+                "key_id": str(info.get("key_id") or ""),
+            }
+            for pid, info in principals.items()
+        }
+        self._write_ever_had_human = bool(ever_had_human)
+        self._write_prev_hash = prev_hash
+        if not rows:
+            self._write_prev_hash = GENESIS_HASH
+
+    def verify_chain_for_write(self) -> Tuple[bool, int, Optional[str]]:
+        """Fail-closed write check. Skip a full verify only when the ledger is unchanged.
+
+        ``total_changes`` and ``data_version`` catch same-connection and
+        cross-connection tamper, including table-only edits. Any change falls
+        back to ``verify_chain``.
+        """
+        token = self._write_integrity_state()
+        if (
+            token is not None
+            and self._write_integrity_token == token
+            and self._write_event_fps
+        ):
+            return True, int(token[2]), None
+        ok, count, err = self.verify_chain()
+        if not ok:
+            self._clear_write_integrity_cache()
+        else:
+            self._write_integrity_token = self._write_integrity_state()
+        return ok, count, err
 
     def _cached_event_signature_ok(
         self,
