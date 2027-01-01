@@ -62,7 +62,7 @@ No new performance numbers were measured for this audit. Where a prior document 
 | Mobile human approval | implemented+tested | Yes | Yes | No |
 | Signed checkpoints with optional external file | partial | Partial | Yes | No |
 | External checkpoint anchoring backends | interface-only | Comments / CLI file export | Truncation-vs-file test only | No |
-| Standalone offline verifier | partial | CLI `verify` needs FlowTroupe + DB | Yes, as CLI | No |
+| Standalone offline verifier | implemented | `flowtroupe-verify` checks `flowtroupe-audit-v1` without the DB; live `flowtroupe verify` still needs the DB | Yes | No |
 | Trusted / independent timestamps | missing | Application clocks only | N/A | No |
 | Enforcement coverage subsystem | missing at audit baseline; first slice later implemented+tested | Inventory, reports, dashboard | Yes, after the coverage slice | No |
 | Deep causal lineage graph | partial | Task tree + sticky taint | Yes, for current taint | No |
