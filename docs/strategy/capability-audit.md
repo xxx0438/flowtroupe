@@ -1,6 +1,6 @@
 # FlowTroupe capability audit
 
-**Subject:** FlowTroupe (AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu)  
+**Subject:** FlowTroupe (AGPL-3.0-only AND Apache-2.0, see [LICENSING.md](../../LICENSING.md); Copyright (C) 2027 Yizhi Liu)  
 **Audit baseline:** `main` at `711e8f4` (package version `0.11.0`)  
 **Also inspected:** open PR [#50](https://github.com/xxx0438/flowtroupe/pull/50) (`cursor/v012-quickstart-6f11`, version `0.12.0`)  
 **Audit type:** code and test inspection. No functional changes.  

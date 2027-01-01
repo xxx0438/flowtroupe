@@ -8,8 +8,8 @@ version = "0.13.0"
 description = "Cryptographically signed execution ledger, permission gate, team onboarding wizard, approval notifications, and multi-user RBAC console for multi-agent workflows (MCP + A2A + LangGraph/CrewAI/AutoGen/OpenAI Agents/Claude Code)."
 readme = "README.md"
 requires-python = ">=3.11"
-license = "AGPL-3.0-only"
-license-files = ["LICENSE", "NOTICE"]
+license = "AGPL-3.0-only AND Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "LICENSING.md", "LICENSES/*.txt"]
 authors = [{ name = "Yizhi Liu" }]
 keywords = [
     "multi-agent",

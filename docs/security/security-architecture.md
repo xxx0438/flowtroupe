@@ -1,6 +1,6 @@
 # FlowTroupe security architecture
 
-**Subject:** FlowTroupe (AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu)  
+**Subject:** FlowTroupe (AGPL-3.0-only AND Apache-2.0, see [LICENSING.md](../../LICENSING.md); Copyright (C) 2027 Yizhi Liu)  
 **Baseline:** `main` at `711e8f4` (package `0.11.0`)  
 **Date:** 2027-01-01 (UTC)
 

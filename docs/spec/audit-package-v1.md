@@ -1,8 +1,11 @@
+<!-- Copyright (C) 2027 Yizhi Liu. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # FlowTroupe audit package v1
 
 **Format id:** `flowtroupe-audit-v1`  
 **Format version:** `1`  
-**License:** AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu
+**License:** Apache-2.0, Copyright (C) 2027 Yizhi Liu
 
 This document specifies the offline audit package produced by `flowtroupe audit export` and checked by `flowtroupe-verify` or `tools/flowtroupe_audit_verify.py`. Verification does not require a running FlowTroupe server or the ledger database.
 

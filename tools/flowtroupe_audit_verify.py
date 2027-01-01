@@ -1,5 +1,5 @@
 # Copyright (C) 2027 Yizhi Liu.
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: Apache-2.0
 
 # Reference single-file verifier for auditors.
 # This file is intentionally self-contained: Python 3.11+ stdlib + cryptography.

@@ -4,7 +4,7 @@
 
 **Cryptographically signed execution ledger, fail-closed permission gate, and multi-user RBAC console for multi-agent AI workflows.**
 
-[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_3.0--only-blue.svg)](LICENSE)
+[![License: AGPL-3.0-only AND Apache-2.0](https://img.shields.io/badge/License-AGPL--3.0--only_AND_Apache--2.0-blue.svg)](LICENSING.md)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](pyproject.toml)
 [![PyPI](https://img.shields.io/pypi/v/flowtroupe)](https://pypi.org/project/flowtroupe/)
 
@@ -427,7 +427,12 @@ Shadow mode evaluates each agent action, logs `policy.shadow_decision` with the 
 
 ### License
 
-AGPL-3.0-only — Copyright (C) 2027 Yizhi Liu.
+Copyright (C) 2027 Yizhi Liu. FlowTroupe uses two licenses, split by path:
+
+- **Apache-2.0**: the standalone audit-package verifier (`flowtroupe_verify.py`, `tools/flowtroupe_audit_verify.py`) and the format specifications in `docs/spec/`.
+- **AGPL-3.0-only**: everything else, including the whole `flowtroupe` package and its framework adapters.
+
+Commercial licenses for the AGPL-3.0-only code are available from the copyright holder. See [LICENSING.md](LICENSING.md).
 
 ---
 
@@ -697,4 +702,9 @@ Claude Code 把 [`examples/claude_code/settings.json`](examples/claude_code/sett
 
 ### 许可证
 
-AGPL-3.0-only — Copyright (C) 2027 Yizhi Liu.
+Copyright (C) 2027 Yizhi Liu. FlowTroupe 按路径使用两种许可证：
+
+- **Apache-2.0**：独立的审计包校验器（`flowtroupe_verify.py`、`tools/flowtroupe_audit_verify.py`）和 `docs/spec/` 下的格式规范。
+- **AGPL-3.0-only**：其余全部内容，包括整个 `flowtroupe` 包及其框架适配器。
+
+如需 AGPL-3.0-only 代码的商业许可证，可联系版权持有人。见 [LICENSING.md](LICENSING.md)。

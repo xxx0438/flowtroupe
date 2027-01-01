@@ -1,8 +1,11 @@
+<!-- Copyright (C) 2027 Yizhi Liu. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # FlowTroupe checkpoint anchor v1
 
 **Format id:** `flowtroupe-anchor-v1`  
 **Format version:** `1`  
-**License:** AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu
+**License:** Apache-2.0, Copyright (C) 2027 Yizhi Liu
 
 In-database checkpoints share the ledger rollback domain. A restored earlier database snapshot can look locally consistent. Rollback evidence requires a signed checkpoint stored **outside** that domain.
 

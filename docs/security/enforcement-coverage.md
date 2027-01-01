@@ -1,6 +1,6 @@
 # Enforcement coverage
 
-**Subject:** FlowTroupe (AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu)  
+**Subject:** FlowTroupe (AGPL-3.0-only AND Apache-2.0, see [LICENSING.md](../../LICENSING.md); Copyright (C) 2027 Yizhi Liu)  
 **Status:** implemented and tested in this repository. Not production-validated.
 
 FlowTroupe gates side effects that enter ledger APIs, framework wrappers, Claude Code hooks, MCP/A2A adapters, and outbound helpers. It does not provide universal enforcement. Coverage reports classify a registered inventory and always state what FlowTroupe cannot see.
