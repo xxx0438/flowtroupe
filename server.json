@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.xxx0438/flowtroupe",
   "title": "FlowTroupe",
-  "description": "Ed25519-signed, hash-chained run ledger for multi-agent handoffs, permissions, approvals, notifications, and dogfood adapters.",
+  "description": "Multi-agent governance: permissions, human approvals and a signed, tamper-evident audit ledger.",
   "version": "0.8.0",
   "websiteUrl": "https://github.com/xxx0438/flowtroupe",
   "repository": {
