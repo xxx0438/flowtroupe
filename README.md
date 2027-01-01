@@ -24,6 +24,7 @@ When multiple AI agents hand off tasks and call real tools (email, payments, web
 - **Readable console for large runs**: The flowchart keeps type at a readable size and scrolls sideways instead of shrinking; large runs collapse into compact phase cards with per-person done / blocked / tainted counts, a phase list and mini-map, and click-to-expand steps. The Users page writes sign-in and account changes as plain sentences in local time, and keeps the raw audit rows on the Technical log. English and 中文.
 - **Framework & protocol native**: Drop-in adapters for **LangGraph**, **CrewAI** (with thread-safe context propagation), **AutoGen**, and **OpenAI Agents SDK**, plus **MCP** (23 agent tools + 11 admin tools) and **A2A 1.0**. Adapters record duration and any token usage the framework exposes; missing values stay unknown.
 - **Per-agent metrics, run export, and MCP client setup**: `flowtroupe metrics` and the flowchart/story views show duration, tokens, and cost per participant. `flowtroupe export <run> --format html|pdf` writes a self-contained audit report. `flowtroupe mcp-config --client claude-desktop|cursor|vscode|windsurf|generic` prints (or, with `--install`, merges) MCP client config.
+- **Approval notifications and dogfood adapters**: pending approvals notify humans over stdout, SMTP, or a signed webhook; timeouts escalate and default to auto-deny. File handoffs, gated `send_email` / `post_x` / `reply_x`, and `flowtroupe record` support chat-based teams that are not on LangGraph/CrewAI.
 
 ### Console Preview
 
@@ -214,6 +215,24 @@ models:
 
 If tokens, model, or prices are missing, cost stays unknown.
 
+### Approval notifications and non-framework teams
+
+```bash
+# Operator config: SMTP password and webhook secret come from env vars only
+export FLOWTROUPE_SMTP_PASSWORD='...'
+export FLOWTROUPE_WEBHOOK_SECRET='...'
+flowtroupe --db ./ledger.db --config ./flowtroupe.yaml notify test
+flowtroupe --db ./ledger.db --config ./flowtroupe.yaml notify watch
+
+# Chat-based agents record signed steps with their own keys
+flowtroupe --db ./ledger.db record --agent agent_copy --key-file ./agent_copy.pem \
+  --kind draft --task-id TASK_ID --title "Post draft" --content "..."
+flowtroupe --db ./ledger.db --config ./flowtroupe.yaml handoffs watch
+flowtroupe --db ./ledger.db --config ./flowtroupe.yaml report-serve
+```
+
+See [`examples/marketing_team/`](examples/marketing_team/) for a fictional 10-assistant marketing team: drafting/research allowed, email/X/publish gated.
+
 ### MCP Servers (23 Agent Tools + 11 Admin Tools)
 
 - **Agent MCP Server (`flowtroupe-mcp`, 23 tools)**: task handoffs, action drafts, permission checks, execution receipts, untrusted input recording, shared-memory reads/writes, Jev decision import, timeline & verification reads.
@@ -230,7 +249,7 @@ If tokens, model, or prices are missing, cost stays unknown.
 ### Roadmap
 
 - Optional OIDC / SAML SSO integration (with hardware-key / KMS-backed human signing options)
-- Webhook / Slack / Teams approval notifications
+- Slack / Teams approval notifications (generic signed webhooks shipped in 0.8.0)
 - Additional framework adapters and policy templates
 
 ---
@@ -248,6 +267,7 @@ If tokens, model, or prices are missing, cost stays unknown.
 - **防篡改哈希链与可视化流程图**：支持 SQLite 和 PostgreSQL，提供中英文双语「动态故事」「流程图（大运行按阶段聚合、默认可读缩放并在图内横向滚动、阶段卡片按内容收缩、按参与者汇总已完成/已拦截/受污染、点击展开步骤、阶段列表与迷你导航）」「审批队列」「用户管理（审计记录显示为本地时间的完整句子，失败登录高亮；原始记录保留在技术日志）」和「技术日志」。
 - **生态兼容**：内置 LangGraph、CrewAI（支持跨线程上下文传播与缺失上下文默认拦截）、AutoGen、OpenAI Agents SDK 适配器，以及 MCP（23 个智能体工具 + 11 个管理员工具）与 A2A 1.0。适配器会记录耗时，并在框架提供时记录 token；缺失值显示为未知，不会编造。
 - **指标、审计导出与 MCP 客户端配置**：`flowtroupe metrics` 与流程图/动态页展示各参与者的耗时、token 与成本。`flowtroupe export <run> --format html|pdf` 导出含时间线、流程图、审批签名人、验链结果和指标的审计报告。`flowtroupe mcp-config` 可生成 Claude Desktop、Cursor、VS Code、Windsurf 配置（默认只打印，`--install` 会先备份再写入）。
+- **审批通知与非框架团队适配**：待审批动作可通过标准输出、SMTP 或带 HMAC 签名的 Webhook 通知审批人；超时后升级，默认自动拒绝。文件交接、`send_email` / `post_x` / `reply_x` 闸门助手，以及 `flowtroupe record` 支持不依赖 LangGraph/CrewAI 的对话式团队。
 
 ### 在线演示（无需安装）
 
@@ -316,6 +336,18 @@ flowtroupe --db ./ledger.db mcp-config --client cursor \
 ```
 
 可选的按模型计价表（`FLOWTROUPE_METRICS_CONFIG`）在模型、输入/输出 token 和价格都齐全时才估算美元成本；任一缺失则成本保持未知。
+
+### 审批通知与非框架团队
+
+```bash
+export FLOWTROUPE_SMTP_PASSWORD='...'
+export FLOWTROUPE_WEBHOOK_SECRET='...'
+flowtroupe --db ./ledger.db --config ./flowtroupe.yaml notify test
+flowtroupe --db ./ledger.db record --agent agent_copy --key-file ./agent_copy.pem \
+  --kind draft --task-id TASK_ID --title "帖子草稿" --content "..."
+```
+
+虚构营销团队示例见 [`examples/marketing_team/`](examples/marketing_team/)：起草/调研允许，邮件、X 与对外发布需审批。通知链接指向控制台审批页，不含密钥或 token。
 
 ### MCP 服务（23 个智能体工具 + 11 个管理员工具）
 

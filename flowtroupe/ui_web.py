@@ -655,6 +655,11 @@ _JS = r"""
         var c = el("div", "pending-card");
         c.setAttribute("data-action", a.action_id);
         c.appendChild(el("div", null, lang === "zh" ? a.sentence_zh : a.sentence_en));
+        var n = a.notifications || {};
+        var nText = lang === "zh"
+          ? ("通知：" + (n.last_status || "none") + " · 已发送 " + (n.sent || 0) + " · 失败 " + (n.failed || 0) + (n.escalation_step ? " · 升级步骤 " + n.escalation_step : ""))
+          : ("Notifications: " + (n.last_status || "none") + " · sent " + (n.sent || 0) + " · failed " + (n.failed || 0) + (n.escalation_step ? " · escalation step " + n.escalation_step : ""));
+        c.appendChild(el("div", "meta notify-status", nText));
         var row = el("div", "row");
         var reason = el("input"); reason.placeholder = t("reason"); reason.className = "reason";
         row.appendChild(reason);

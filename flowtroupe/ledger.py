@@ -179,6 +179,20 @@ class RunLedger:
         else:
             self.storage = SQLiteStorage(db_path)
         self.policy = policy or Policy()
+        self._notification_service: Any = None
+
+    def attach_notification_service(self, service: Any) -> None:
+        self._notification_service = service
+
+    def _dispatch_approval_notifications(self, action: Action) -> None:
+        service = getattr(self, "_notification_service", None)
+        if service is None:
+            return
+        try:
+            service.notify_pending(action)
+        except Exception:
+            # Notification failure must never unblock or roll back the pending approval.
+            return
 
     def close(self) -> None:
         self.storage.close()
@@ -934,7 +948,6 @@ class RunLedger:
     # Side-Effect Ledger & Ed25519-Authenticated Permission/Approval Gate
     # ------------------------------------------------------------------
 
-    @_serialized_write
     def register_action_draft(
         self,
         *,
@@ -952,6 +965,33 @@ class RunLedger:
         created_by and created_by_kind are derived strictly from the authenticated Ed25519 actor.
         content_hash binds action_type, target, and content via canonical JSON.
         """
+        action = self._register_action_draft_write(
+            task_id=task_id,
+            action_type=action_type,
+            content=content,
+            actor=actor,
+            target=target,
+            submit_for_approval=submit_for_approval,
+            action_label=action_label,
+            input_ids=input_ids,
+        )
+        if submit_for_approval:
+            self._dispatch_approval_notifications(action)
+        return action
+
+    @_serialized_write
+    def _register_action_draft_write(
+        self,
+        *,
+        task_id: str,
+        action_type: ActionType | str,
+        content: Any,
+        actor: SigningKey,
+        target: str = "",
+        submit_for_approval: bool = False,
+        action_label: Optional[str] = None,
+        input_ids: Optional[List[str]] = None,
+    ) -> Action:
         principal, signer = self._authenticate_actor(actor, verb="register an action")
         tw = TaintEngine.for_write(
             principal,
@@ -1149,8 +1189,17 @@ class RunLedger:
         self.storage.conn.commit()
         return self.get_action(action_id)  # type: ignore[return-value]
 
-    @_serialized_write
     def request_approval(self, action_id: str, *, actor: SigningKey) -> Action:
+        """Move a draft action into awaiting_approval."""
+        before = self.get_action(action_id)
+        already_pending = before is not None and before.status == ActionStatus.AWAITING_APPROVAL
+        action = self._request_approval_write(action_id, actor=actor)
+        if action.status == ActionStatus.AWAITING_APPROVAL and not already_pending:
+            self._dispatch_approval_notifications(action)
+        return action
+
+    @_serialized_write
+    def _request_approval_write(self, action_id: str, *, actor: SigningKey) -> Action:
         """Move a draft action into awaiting_approval."""
         _, signer = self._authenticate_actor(actor, verb="request approval")
         action = self.get_action(action_id)
@@ -1571,6 +1620,24 @@ class RunLedger:
             require_untainted=bool(r["require_untainted"]) if "require_untainted" in r.keys() else False,
         )
 
+    def _find_policy_auto_approve(self, action: Action) -> Optional[Dict[str, Any]]:
+        """Return the latest signed policy auto-approve for this action hash, if any."""
+        latest: Optional[Dict[str, Any]] = None
+        for ev in self.list_events():
+            if ev.event_type != "policy.auto_approved":
+                continue
+            if ev.entity_id != action.action_id:
+                continue
+            if ev.payload.get("content_hash") != action.content_hash:
+                continue
+            latest = {
+                "event_id": ev.event_id,
+                "actor_id": ev.actor_id,
+                "content_hash": ev.payload.get("content_hash"),
+                "tool_key": ev.payload.get("tool_key"),
+            }
+        return latest
+
     def _find_valid_approval(self, action: Action, now: datetime) -> Optional[Approval]:
         approvals = self.list_approvals(action_id=action.action_id)
         for ap in reversed(approvals):
@@ -1626,13 +1693,18 @@ class RunLedger:
             approval_invalidated_by_taint = True
             invalidated_approval = valid_approval
             valid_approval = None
-        unapproved = needs_approval and valid_approval is None
+        policy_auto = (
+            self._find_policy_auto_approve(eval_action) if needs_approval and valid_approval is None else None
+        )
+        unapproved = needs_approval and valid_approval is None and policy_auto is None
         if not agent_actor:
             gate_decision = "not_gated_non_agent_actor"
         elif permission is not None:
             gate_decision = "allowed_by_permission"
         elif valid_approval is not None:
             gate_decision = "allowed_by_human_approval"
+        elif policy_auto is not None:
+            gate_decision = "allowed_by_policy_auto_approve"
         elif approval_invalidated_by_taint:
             gate_decision = "approval_invalidated_by_taint"
         else:
@@ -1650,6 +1722,7 @@ class RunLedger:
             "approval_invalidated_by_taint": approval_invalidated_by_taint,
             "unapproved": unapproved,
             "gate_decision": gate_decision,
+            "policy_auto_approve": policy_auto,
         }
 
     @_serialized_write
@@ -1725,6 +1798,7 @@ class RunLedger:
         effective_taint_sources = gate["effective_taint_sources"]
         permission = gate["permission"]
         valid_approval = gate["valid_approval"]
+        policy_auto = gate.get("policy_auto_approve")
         unapproved = gate["unapproved"]
         gate_decision = gate["gate_decision"]
         if gate["approval_invalidated_by_taint"] and gate["invalidated_approval"] is not None:
@@ -1813,7 +1887,11 @@ class RunLedger:
             payload={
                 "content_hash": action.content_hash,
                 "approval_id": valid_approval.approval_id if valid_approval else None,
-                "approver_id": valid_approval.approver_id if valid_approval else None,
+                "approver_id": (
+                    valid_approval.approver_id
+                    if valid_approval
+                    else (policy_auto or {}).get("actor_id")
+                ),
                 "unapproved_execution": unapproved,
                 "actor_id": actor_id,
                 "actor_kind": actor_kind,
@@ -3984,6 +4062,209 @@ class RunLedger:
             mark_memory_tainted=mark_memory_tainted,
             include_raw=include_raw,
         )
+
+    @_serialized_write
+    def record_notification_event(
+        self,
+        *,
+        actor: SigningKey,
+        event_type: str,
+        payload: Dict[str, Any],
+        action_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+        goal_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Append a signed notification.* event. Failures never change action status."""
+        if event_type not in {
+            "notification.sent",
+            "notification.failed",
+            "notification.escalated",
+        }:
+            raise ValueError(f"Unsupported notification event type: {event_type}")
+        principal, signer = self._authenticate_actor(actor, verb="record a notification event")
+        if principal.kind == PrincipalKind.AGENT:
+            raise AuthorizationError("Agent principals cannot record notification events")
+        self._assert_chain_writable("Recording a notification")
+        event_id = _new_id("evt")
+        self.storage.append_event(
+            event_id=event_id,
+            entity_type="notification",
+            entity_id=action_id or event_id,
+            event_type=event_type,
+            task_id=task_id,
+            goal_id=goal_id,
+            payload=payload,
+            signing_key=signer,
+        )
+        self.storage.conn.commit()
+        return {"event_id": event_id, "event_type": event_type}
+
+    @_serialized_write
+    def apply_timeout_policy(
+        self,
+        *,
+        action_id: str,
+        actor: SigningKey,
+        decision: str,
+        tool_key: str,
+        reason: str = "",
+    ) -> Action:
+        """Apply the configured timeout final action as a signed policy decision.
+
+        Default is deny. Auto-approve is allowed only when the caller already
+        verified the tool is on the explicit auto_approve_tools list.
+        """
+        principal, signer = self._authenticate_actor(actor, verb="apply a timeout policy decision")
+        if principal.kind == PrincipalKind.AGENT:
+            raise AuthorizationError("Agent principals cannot apply timeout policy decisions")
+        self._assert_chain_writable("Applying timeout policy")
+        action = self.get_action(action_id)
+        if action is None:
+            raise NotFoundError(f"Action not found: {action_id}")
+        if action.status != ActionStatus.AWAITING_APPROVAL:
+            raise InvalidStateTransitionError(
+                f"Timeout policy applies only to awaiting_approval actions, got {action.status.value}"
+            )
+        now = utc_now()
+        if decision == "auto_approve":
+            event_type = "policy.auto_approved"
+            new_status = ActionStatus.APPROVED
+        else:
+            event_type = "policy.timeout_denied"
+            new_status = ActionStatus.REJECTED
+        self.storage.conn.execute(
+            "UPDATE actions SET status = ?, updated_at = ? WHERE action_id = ?",
+            (new_status.value, now.isoformat(), action_id),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="action",
+            entity_id=action_id,
+            event_type=event_type,
+            task_id=action.task_id,
+            goal_id=action.goal_id,
+            payload={
+                "action_id": action_id,
+                "decision": "approved" if decision == "auto_approve" else "rejected",
+                "content_hash": action.content_hash,
+                "tool_key": tool_key,
+                "reason": reason,
+                "status": new_status.value,
+                "actor_id": principal.principal_id,
+                "actor_kind": principal.kind.value,
+            },
+            signing_key=signer,
+        )
+        self.storage.conn.commit()
+        return self.get_action(action_id)  # type: ignore[return-value]
+
+    @_serialized_write
+    def record_file_handoff(
+        self,
+        *,
+        actor: SigningKey,
+        path: str,
+        content_hash: str,
+        title: str,
+        to_principal_id: Optional[str] = None,
+        tainted: bool = False,
+        goal_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Record a signed `handoff` event from the declared agent."""
+        principal, signer = self._authenticate_actor(actor, verb="record a file handoff")
+        self._assert_chain_writable("Recording a file handoff")
+        if principal.kind == PrincipalKind.AGENT and task_id:
+            TaintEngine.assert_agent_task_assignment(
+                principal,
+                task_id=task_id,
+                get_task=self.get_task,
+                kind="recording a file handoff",
+                require_task_for_agent=False,
+            )
+        event_id = _new_id("evt")
+        payload = {
+            "path": path,
+            "content_hash": content_hash,
+            "title": title,
+            "from": principal.principal_id,
+            "to": to_principal_id,
+            "tainted": bool(tainted),
+            "channel": HandoffChannel.FILE.value,
+            "metadata": metadata or {},
+        }
+        self.storage.append_event(
+            event_id=event_id,
+            entity_type="handoff",
+            entity_id=event_id,
+            event_type="handoff",
+            task_id=task_id,
+            goal_id=goal_id,
+            payload=payload,
+            signing_key=signer,
+        )
+        if tainted and principal.kind == PrincipalKind.AGENT:
+            self._mark_principal_tainted(
+                principal.principal_id,
+                source_id=event_id,
+                signer=signer,
+                task_id=task_id,
+                goal_id=goal_id,
+            )
+        self.storage.conn.commit()
+        return {
+            "event_id": event_id,
+            "content_hash": content_hash,
+            "agent_id": principal.principal_id,
+            "tainted": bool(tainted),
+            "path": path,
+        }
+
+    @_serialized_write
+    def record_agent_step_event(
+        self,
+        *,
+        actor: SigningKey,
+        kind: str,
+        payload: Dict[str, Any],
+        task_id: Optional[str] = None,
+        goal_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        principal, signer = self._authenticate_actor(actor, verb="record an agent step")
+        self._assert_chain_writable("Recording an agent step")
+        if principal.kind == PrincipalKind.AGENT and task_id:
+            TaintEngine.assert_agent_task_assignment(
+                principal,
+                task_id=task_id,
+                get_task=self.get_task,
+                kind="recording an agent step",
+                require_task_for_agent=True,
+            )
+        resolved_goal = goal_id
+        if task_id and not resolved_goal:
+            task = self.get_task(task_id)
+            if task is not None:
+                resolved_goal = task.goal_id
+        event_id = _new_id("evt")
+        body = {"kind": kind, "agent_id": principal.principal_id, **payload}
+        self.storage.append_event(
+            event_id=event_id,
+            entity_type="step",
+            entity_id=event_id,
+            event_type="step.recorded",
+            task_id=task_id,
+            goal_id=resolved_goal,
+            payload=body,
+            signing_key=signer,
+        )
+        self.storage.conn.commit()
+        return {"event_id": event_id, "kind": kind}
+
+    def list_notification_status(self, action_id: str) -> Dict[str, Any]:
+        from flowtroupe.notify import notification_status_for_action
+
+        return notification_status_for_action(self, action_id)
 
     # ------------------------------------------------------------------
     # Internal row mappers

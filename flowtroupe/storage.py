@@ -113,6 +113,13 @@ EVENT_ALLOWED_SIGNER_KINDS: Dict[str, frozenset[str]] = {
     "user.login_succeeded": frozenset({"human"}),
     "user.token_created": frozenset({"human"}),
     "user.token_revoked": frozenset({"human"}),
+    "notification.sent": frozenset({"human", "system", "automation", "ci"}),
+    "notification.failed": frozenset({"human", "system", "automation", "ci"}),
+    "notification.escalated": frozenset({"human", "system", "automation", "ci"}),
+    "policy.timeout_denied": frozenset({"human", "system", "automation", "ci"}),
+    "policy.auto_approved": frozenset({"human", "system", "automation", "ci"}),
+    "handoff": _ALL_REGISTERED_KINDS,
+    "step.recorded": _ALL_REGISTERED_KINDS,
 }
 
 SCHEMA_SQL = """
@@ -983,6 +990,12 @@ class SQLiteStorage:
                     replayed_actions[eid]["status"] = "awaiting_approval"
                 if row["task_id"] and row["task_id"] in replayed_tasks:
                     replayed_tasks[row["task_id"]]["status"] = "awaiting_approval"
+            elif etype == "policy.timeout_denied":
+                if eid in replayed_actions:
+                    replayed_actions[eid]["status"] = "rejected"
+            elif etype == "policy.auto_approved":
+                if eid in replayed_actions:
+                    replayed_actions[eid]["status"] = "approved"
             elif etype in {"action.approved", "action.rejected"}:
                 if eid in replayed_actions:
                     replayed_actions[eid]["status"] = payload.get(

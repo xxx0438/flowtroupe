@@ -55,6 +55,7 @@ _GATE_REASONS = {
         "permission_expired": "the permission had expired",
         "rejected": "a human rejected it",
         "not_approved": "it has not been approved",
+        "allowed_by_policy_auto_approve": "an explicit per-tool timeout policy auto-approved it",
     },
     "zh": {
         "outside_permissions": "超出了人工授予的权限",
@@ -65,6 +66,7 @@ _GATE_REASONS = {
         "permission_expired": "权限已过期",
         "rejected": "已被人工拒绝",
         "not_approved": "尚未获得批准",
+        "allowed_by_policy_auto_approve": "已按预先配置的工具超时策略自动批准",
     },
 }
 
@@ -183,6 +185,31 @@ def describe_event(ev: Dict[str, Any], ctx: _Ctx, lang: str = "en") -> str:
         return s + " (carrying untrusted content)" if p.get("tainted") else s
     if etype == "handoff.deduplicated":
         return (actor + " 重复的任务交接被去重，没有重复创建") if zh else ("A repeated handoff from " + actor + " was de-duplicated")
+    if etype == "handoff":
+        title = _text(p.get("title") or p.get("path") or "")
+        if zh:
+            s = actor + " 记录了交接文件「" + title + "」"
+            return s + "（含外部来源内容）" if p.get("tainted") else s
+        s = actor + " recorded handoff file “" + title + "”"
+        return s + " (external-sourced content)" if p.get("tainted") else s
+    if etype == "notification.sent":
+        return (actor + " 已发送审批通知") if zh else (actor + " sent an approval notification")
+    if etype == "notification.failed":
+        return (actor + " 的审批通知发送失败，动作仍保持待审批") if zh else (
+            actor + " failed to send an approval notification; the action stays pending")
+    if etype == "notification.escalated":
+        who = ctx.name(p.get("approver_id"))
+        return (actor + " 将待审批动作升级通知给 " + who) if zh else (
+            actor + " escalated the pending approval to " + who)
+    if etype == "policy.timeout_denied":
+        return (actor + " 因审批超时按策略自动拒绝了该动作") if zh else (
+            actor + " auto-denied the action after the approval timeout")
+    if etype == "policy.auto_approved":
+        return (actor + " 按预先配置的工具策略自动批准了该动作") if zh else (
+            actor + " auto-approved the action under an explicit per-tool policy")
+    if etype == "step.recorded":
+        kind = _text(p.get("kind") or "step")
+        return (actor + " 记录了步骤：" + kind) if zh else (actor + " recorded a " + kind + " step")
     if etype == "input.recorded":
         label = _text(p.get("source_label") or "")
         untrusted = p.get("source_type") == "untrusted"
