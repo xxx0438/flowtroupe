@@ -1,4 +1,4 @@
-# Copyright (C) 2027 MachineryAEO.
+# Copyright (C) 2027 Yizhi Liu.
 # SPDX-License-Identifier: AGPL-3.0-only
 
 """End-to-end demo with clearly fictional agents exercising Ed25519 signing, gating, and checkpoints."""

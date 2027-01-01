@@ -1,6 +1,6 @@
 # FlowTroupe v0.9.0 challenge review
 
-**Subject:** FlowTroupe (AGPL-3.0-only, Copyright MachineryAEO)  
+**Subject:** FlowTroupe (AGPL-3.0-only, Copyright Yizhi Liu)  
 **Reviewed commit:** `57e7c5d` (`main`, PR #37)  
 **Last tagged release:** v0.5.0 (v0.6.0 through v0.9.0 remain untagged)  
 **Review type:** adversarial security review of `flowtroupe init`, `flowtroupe up` / `status` / `doctor`, the shared `verify_chain` signature-helper refactor, and flowchart performance work, plus independent verification  

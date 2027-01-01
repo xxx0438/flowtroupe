@@ -1,4 +1,4 @@
-# Copyright (C) 2027 MachineryAEO.
+# Copyright (C) 2027 Yizhi Liu.
 # SPDX-License-Identifier: AGPL-3.0-only
 
 """Regression tests reproducing every Critical, High, Medium, and Low finding from REVIEW.md."""
@@ -505,7 +505,7 @@ def test_medium_4_mcp_idempotent_hints_accurate() -> None:
 
 def test_low_1_tests_init_has_agpl_header() -> None:
     text = Path(__file__).with_name("__init__.py").read_text(encoding="utf-8")
-    assert "Copyright (C) 2027 MachineryAEO." in text
+    assert "Copyright (C) 2027 Yizhi Liu." in text
     assert "SPDX-License-Identifier: AGPL-3.0-only" in text
 
 

@@ -1,4 +1,4 @@
-# Copyright (C) 2027 MachineryAEO.
+# Copyright (C) 2027 Yizhi Liu.
 # SPDX-License-Identifier: AGPL-3.0-only
 
 """Tests for v0.9.0 init wizard, supervised up, doctor/status, and chain-verify cache."""
@@ -280,7 +280,7 @@ def test_readme_quickstart_and_version_090() -> None:
     assert "## [0.9.0]" in changelog
     from flowtroupe import __version__
 
-    assert __version__ == "0.9.0"
+    assert __version__ == "0.9.1"
 
 
 def test_init_smtp_and_webhook_store_env_names_only(tmp_path: Path) -> None:

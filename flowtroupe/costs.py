@@ -1,4 +1,4 @@
-# Copyright (C) 2027 MachineryAEO.
+# Copyright (C) 2027 Yizhi Liu.
 # SPDX-License-Identifier: AGPL-3.0-only
 
 """Per-goal and per-principal cost/usage tracking, rollups, and budget alerts."""

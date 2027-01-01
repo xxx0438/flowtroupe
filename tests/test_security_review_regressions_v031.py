@@ -1,4 +1,4 @@
-# Copyright (C) 2027 MachineryAEO.
+# Copyright (C) 2027 Yizhi Liu.
 # SPDX-License-Identifier: AGPL-3.0-only
 
 """Regression tests reproducing every finding from REVIEW-v0.3.0.dev0.md."""

@@ -1,4 +1,4 @@
-# Copyright (C) 2027 MachineryAEO.
+# Copyright (C) 2027 Yizhi Liu.
 # SPDX-License-Identifier: AGPL-3.0-only
 
 """SIEM OCSF-style JSONL export (with secret/URL redaction) and incident timeline replay."""
@@ -408,7 +408,7 @@ def event_to_ocsf(event: LedgerEvent, *, include_raw: bool = False) -> Dict[str,
             "version": "1.1.0",
             "product": {
                 "name": "FlowTroupe",
-                "vendor_name": "MachineryAEO",
+                "vendor_name": "Yizhi Liu",
             },
             "uid": event.event_id,
         },

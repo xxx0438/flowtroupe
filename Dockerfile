@@ -12,7 +12,9 @@ FROM python:3.12-slim
 LABEL org.opencontainers.image.title="FlowTroupe MCP Server" \
       org.opencontainers.image.description="Ed25519-signed, hash-chained run ledger for multi-agent handoffs, permissions, and approvals." \
       org.opencontainers.image.source="https://github.com/xxx0438/flowtroupe" \
-      org.opencontainers.image.licenses="AGPL-3.0-only"
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
+      org.opencontainers.image.authors="Yizhi Liu" \
+      org.opencontainers.image.vendor="Yizhi Liu"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

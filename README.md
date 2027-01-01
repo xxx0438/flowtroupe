@@ -263,6 +263,10 @@ See [`examples/marketing_team/`](examples/marketing_team/) for a fictional 10-as
 - Slack / Teams approval notifications (generic signed webhooks shipped in 0.8.0)
 - Additional framework adapters and policy templates
 
+### License
+
+AGPL-3.0-only — Copyright (C) 2027 Yizhi Liu.
+
 ---
 
 ## 中文说明
@@ -383,4 +387,4 @@ Webhook 接收方须用 HMAC-SHA256 校验原始正文，并使用 `hmac.compare
 
 ### 许可证
 
-AGPL-3.0-only — Copyright (C) 2027 MachineryAEO.
+AGPL-3.0-only — Copyright (C) 2027 Yizhi Liu.

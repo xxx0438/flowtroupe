@@ -1,6 +1,6 @@
 # FlowTroupe v0.8.0 challenge review
 
-**Subject:** FlowTroupe (AGPL-3.0-only, Copyright MachineryAEO)  
+**Subject:** FlowTroupe (AGPL-3.0-only, Copyright Yizhi Liu)  
 **Reviewed commit:** `9b3503a` (`main`, PR #34)  
 **Last tagged release:** v0.5.0 (v0.6.0, v0.7.0, and v0.8.0 remain untagged)  
 **Review type:** adversarial security review of approval notifications, timeout policy, file handoffs, gated outbound helpers, and `/v1/record`, plus independent verification  

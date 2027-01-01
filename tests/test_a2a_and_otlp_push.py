@@ -1,4 +1,4 @@
-# Copyright (C) 2027 MachineryAEO.
+# Copyright (C) 2027 Yizhi Liu.
 # SPDX-License-Identifier: AGPL-3.0-only
 
 """Tests for authenticated A2A 1.0 HTTP transport adapter and live OTLP/HTTP push exporter."""
