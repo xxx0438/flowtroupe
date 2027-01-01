@@ -1841,8 +1841,14 @@ class RunLedger:
         model_version: str = "",
         raw_ref: Optional[Dict[str, Any]] = None,
     ) -> DecisionRef:
-        _, signer = self._authenticate_actor(actor, verb="attach a decision reference")
-        task = self.get_task(task_id)
+        principal, signer = self._authenticate_actor(actor, verb="attach a decision reference")
+        task = TaintEngine.assert_agent_task_assignment(
+            principal,
+            task_id=task_id,
+            get_task=self.get_task,
+            kind="attaching a decision reference",
+            require_task_for_agent=True,
+        )
         if task is None:
             raise NotFoundError(f"Task not found: {task_id}")
         dec = DecisionRef(
@@ -1957,8 +1963,14 @@ class RunLedger:
         self, *, task_id: str, record: Dict[str, Any], actor: SigningKey
     ) -> ExecutionRecord:
         """Import a BoxRouter TaskRecord, SandboxRecord, or AuditEvent dict and link it to a task."""
-        _, signer = self._authenticate_actor(actor, verb="import a BoxRouter execution")
-        task = self.get_task(task_id)
+        principal, signer = self._authenticate_actor(actor, verb="import a BoxRouter execution")
+        task = TaintEngine.assert_agent_task_assignment(
+            principal,
+            task_id=task_id,
+            get_task=self.get_task,
+            kind="importing a BoxRouter execution",
+            require_task_for_agent=True,
+        )
         if task is None:
             raise NotFoundError(f"Task not found: {task_id}")
         if not isinstance(record, dict):
@@ -2116,7 +2128,7 @@ class RunLedger:
         consented: bool = False,
         occurred_at: Optional[datetime] = None,
     ) -> Outcome:
-        _, signer = self._authenticate_actor(actor, verb="record an outcome")
+        principal, signer = self._authenticate_actor(actor, verb="record an outcome")
         if action_id is None and task_id is None:
             raise ValueError("Either action_id or task_id must be provided")
 
@@ -2138,6 +2150,13 @@ class RunLedger:
                 raise NotFoundError(f"Task not found: {resolved_task_id}")
             goal_id = task.goal_id
 
+        TaintEngine.assert_agent_task_assignment(
+            principal,
+            task_id=resolved_task_id,
+            get_task=self.get_task,
+            kind="recording an outcome",
+            require_task_for_agent=True,
+        )
         out = Outcome(
             outcome_id=_new_id("out"),
             action_id=action_id,
@@ -2529,9 +2548,24 @@ class RunLedger:
         source: str = "agent",
         metadata: Optional[Dict[str, Any]] = None,
     ) -> CostEntry:
+        """Record a cost; agents must belong to the task and can attribute costs only to themselves."""
         principal, signer = self._authenticate_actor(actor, verb="record cost")
+        if (
+            principal.kind == PrincipalKind.AGENT
+            and principal_id is not None
+            and principal_id != principal.principal_id
+        ):
+            raise AuthorizationError(
+                "Agent principals may only record costs attributed to their authenticated principal"
+            )
         eff_principal_id = principal_id or principal.principal_id
-        task = self.get_task(task_id)
+        task = TaintEngine.assert_agent_task_assignment(
+            principal,
+            task_id=task_id,
+            get_task=self.get_task,
+            kind="recording cost",
+            require_task_for_agent=True,
+        )
         if task is None:
             raise NotFoundError(f"Task not found: {task_id}")
         entry = CostEntry(
@@ -2875,27 +2909,11 @@ class RunLedger:
         task_parent_map: Dict[str, Optional[str]] = {}
         task_tainted_sources: Dict[str, List[str]] = {}
         if task_id is not None:
-            scope_tasks = self._ancestor_task_ids(task_id)
-            for idx, tid in enumerate(scope_tasks):
-                task_parent_map[tid] = scope_tasks[idx + 1] if idx + 1 < len(scope_tasks) else None
-            placeholders = ",".join("?" for _ in scope_tasks)
-            for r in self.storage.conn.execute(
-                f"SELECT task_id, input_id FROM input_provenance WHERE task_id IN ({placeholders}) AND tainted = 1 ORDER BY rowid ASC LIMIT {MAX_TAINT_SUMMARY_IDS}",
-                scope_tasks,
-            ).fetchall():
-                task_tainted_sources.setdefault(r["task_id"], []).append(r["input_id"])
-            for r in self.storage.conn.execute(
-                f"SELECT task_id, memory_event_id FROM memory_events WHERE task_id IN ({placeholders}) AND tainted = 1 ORDER BY rowid ASC LIMIT {MAX_TAINT_SUMMARY_IDS}",
-                scope_tasks,
-            ).fetchall():
-                task_tainted_sources.setdefault(r["task_id"], []).append(r["memory_event_id"])
-            for r in self.storage.conn.execute(
-                f"SELECT entity_id, payload_json FROM events WHERE event_type = 'task.assigned' AND entity_id IN ({placeholders}) AND json_extract(payload_json, '$.tainted') = 1 ORDER BY seq ASC",
-                scope_tasks,
-            ).fetchall():
-                p = json.loads(r["payload_json"])
-                srcs = bound_taint_source_ids(p.get("taint_source_ids") or [f"handoff:{r['entity_id']}"])
-                task_tainted_sources.setdefault(r["entity_id"], []).extend(srcs)
+            with self.storage.lock:
+                cached_sources = self.storage.task_taint_cache.get(task_id)
+            task_parent_map[task_id] = None
+            if cached_sources:
+                task_tainted_sources[task_id] = cached_sources
 
         check_pids: List[str] = []
         if actor_id:
@@ -3136,6 +3154,22 @@ class RunLedger:
             if t is None:
                 raise NotFoundError(f"Task not found: {resolved_task_id}")
             resolved_goal_id = t.goal_id
+
+        checked_tasks: List[str] = []
+        if resolved_task_id is not None:
+            checked_tasks.append(resolved_task_id)
+        if action_id is not None:
+            referenced_action = self.get_action(action_id)
+            if referenced_action is not None and referenced_action.task_id not in checked_tasks:
+                checked_tasks.append(referenced_action.task_id)
+        for checked_task in checked_tasks:
+            TaintEngine.assert_agent_task_assignment(
+                principal,
+                task_id=checked_task,
+                get_task=self.get_task,
+                kind="recording credential use",
+                require_task_for_agent=False,
+            )
 
         rec = self._insert_credential_use(
             credential_ref=credential_ref,

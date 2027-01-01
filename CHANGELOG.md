@@ -10,6 +10,13 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 
 - _No unreleased changes yet._
 
+## [0.4.5] - 2027-01-01
+
+- **Counterfactual hypotheses**: Apply every supported `grant_overrides` field, including `agent_id` and `action`; reject unsupported override fields and unknown hypothesis identifiers with `ValueError`.
+- **Agent write authorization**: `record_cost`, `record_outcome`, `record_credential_use`, `import_boxrouter_execution`, and `attach_decision_ref` enforce agent task assignment. Agents cannot attribute costs to another principal.
+- **Deep task-chain performance**: Cache task and ancestor taint with automatic invalidation and add an index for task assignment events, making deep-chain construction and counterfactual replay linear.
+- **Changelog links**: Add compare links for 0.4.3, 0.4.4, and 0.4.5 and update the Unreleased link.
+
 ## [0.4.4] - 2027-01-01
 
 - **Single-implementation counterfactual replay**: Reimplemented `replay_counterfactual` to replay the signed event log into an isolated in-memory scratch `RunLedger` and evaluate every gate decision through the exact same live `RunLedger.evaluate_action_gate` + `TaintEngine` code path, deleting the parallel taint re-implementation from `siem.py`.
@@ -190,7 +197,10 @@ Pull request: [#1](https://github.com/xxx0438/flowtroupe/pull/1)
   OpenTelemetry OTLP/JSON export.
 - MCP stdio server, Click CLI, and a fictional multi-agent demo.
 
-[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.4.5...HEAD
+[0.4.5]: https://github.com/xxx0438/flowtroupe/compare/v0.4.4...v0.4.5
+[0.4.4]: https://github.com/xxx0438/flowtroupe/compare/v0.4.3...v0.4.4
+[0.4.3]: https://github.com/xxx0438/flowtroupe/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/xxx0438/flowtroupe/releases/tag/v0.4.2
 [0.4.1]: https://github.com/xxx0438/flowtroupe/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/xxx0438/flowtroupe/compare/v0.3.1...v0.4.0

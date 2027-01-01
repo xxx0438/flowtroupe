@@ -21,6 +21,7 @@ from flowtroupe.auth import (
     verify_raw_signature,
 )
 from flowtroupe.models import compute_action_hash
+from flowtroupe.task_taint_cache import LedgerConnection, TaskTaintCache
 
 GENESIS_HASH = "sha256:" + ("0" * 64)
 
@@ -243,6 +244,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_entity ON events (entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS idx_events_task ON events (task_id);
+CREATE INDEX IF NOT EXISTS idx_events_type_entity ON events (event_type, entity_id);
 
 CREATE TRIGGER IF NOT EXISTS trg_events_no_update
 BEFORE UPDATE ON events
@@ -462,11 +464,13 @@ class SQLiteStorage:
                         os.fchmod(fd, 0o600)
                     finally:
                         os.close(fd)
-        self.conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
+        self.conn = LedgerConnection(self.db_path, check_same_thread=False, timeout=30.0)
         self.conn.row_factory = sqlite3.Row
         self.lock = threading.RLock()
         self.conn.executescript(SCHEMA_SQL)
         self._migrate()
+        self.conn.commit()
+        self.task_taint_cache = TaskTaintCache(self.conn)
         self.conn.commit()
 
     def _migrate(self) -> None:
@@ -520,6 +524,7 @@ class SQLiteStorage:
     def begin_write(self) -> None:
         if not self.conn.in_transaction:
             self.conn.execute("BEGIN IMMEDIATE")
+            self.task_taint_cache.begin_transaction()
 
     def close(self) -> None:
         self.conn.close()
