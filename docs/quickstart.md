@@ -1,6 +1,6 @@
 # Five-minute quickstart
 
-FlowTroupe is AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu. This tutorial uses clearly labeled fictional demo data.
+FlowTroupe is AGPL-3.0-only, except the audit-package verifier and the format specifications, which are Apache-2.0 (see [LICENSING.md](../LICENSING.md)). Copyright (C) 2027 Yizhi Liu. This tutorial uses clearly labeled fictional demo data.
 
 ## 1. Install and start
 

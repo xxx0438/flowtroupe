@@ -1,9 +1,16 @@
 # Contributing to FlowTroupe
 
-Thank you for considering a contribution. FlowTroupe is licensed
-AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu. The owner plans dual
-licensing (AGPL for the community plus a commercial license), so inbound
-contributions must be covered by a Contributor License Agreement.
+Thank you for considering a contribution. FlowTroupe is Copyright (C) 2027
+Yizhi Liu and uses two licenses, split by path. Your contribution is
+licensed under the license of the path it changes:
+
+- Apache-2.0: `flowtroupe_verify.py`, `tools/flowtroupe_audit_verify.py`,
+  and `docs/spec/`.
+- AGPL-3.0-only: everything else, including the whole `flowtroupe/` package.
+
+Commercial licenses for the AGPL-3.0-only code are available from the owner,
+so inbound contributions to any path must be covered by a Contributor
+License Agreement. See [LICENSING.md](LICENSING.md).
 
 By participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 Report security issues privately as described in [SECURITY.md](SECURITY.md).
@@ -91,4 +98,5 @@ personal data. Examples must stay fictional.
 - README tool lists and counts if MCP tools change.
 - CHANGELOG notes under `[Unreleased]` or the version being prepared.
 - SPDX headers: `# Copyright (C) 2027 Yizhi Liu.` and
-  `# SPDX-License-Identifier: AGPL-3.0-only`.
+  `# SPDX-License-Identifier: AGPL-3.0-only`. On the Apache-2.0 paths, use
+  `Apache-2.0` and do not import from the `flowtroupe` package.

@@ -4,9 +4,14 @@ All notable changes to FlowTroupe are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/). Dates are the merge dates in UTC+8.
 
-FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
+FlowTroupe is licensed under AGPL-3.0-only AND Apache-2.0, split by path as
+described in [LICENSING.md](LICENSING.md), Copyright (C) 2027 Yizhi Liu.
+Releases up to and including 0.13.0 are AGPL-3.0-only.
 
 ## [Unreleased]
+
+### Changed
+- Licensing is split by path. The standalone audit-package verifier (`flowtroupe_verify.py`, `tools/flowtroupe_audit_verify.py`) and the format specifications in `docs/spec/` are relicensed from AGPL-3.0-only to Apache-2.0. Everything else stays AGPL-3.0-only, including the whole `flowtroupe` package and its framework adapters, which import the core. Commercial licenses for the AGPL-3.0-only code are available from the copyright holder. Package metadata and container labels now read `AGPL-3.0-only AND Apache-2.0`. Runtime behavior is unchanged. See [`LICENSING.md`](LICENSING.md).
 
 ## [0.13.0] - 2027-01-02
 

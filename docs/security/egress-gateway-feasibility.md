@@ -1,6 +1,6 @@
 # Optional outbound egress gateway — feasibility
 
-**Subject:** FlowTroupe (AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu)  
+**Subject:** FlowTroupe (AGPL-3.0-only AND Apache-2.0, see [LICENSING.md](../../LICENSING.md); Copyright (C) 2027 Yizhi Liu)  
 **Status:** feasibility note only. No gateway is implemented.
 
 An optional local or sidecar proxy is feasible for high-risk connectors. It is not feasible as a silent guarantee for every deployment.
