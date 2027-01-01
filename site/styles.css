@@ -26,6 +26,8 @@ th, td { text-align:left; padding:8px; border-bottom:1px solid var(--border); ve
 .flowwrap { overflow:auto; max-width:100%; }
 .flowwrap svg { display:block; max-width:100%; height:auto; }
 .hero { max-width:980px; margin:0 auto; padding:48px 24px 80px; }
+.install { background:var(--panel); border:1px solid var(--border); border-radius:16px; padding:16px 18px; margin:20px 0 8px; box-shadow:var(--shadow); }
+.install pre { margin:8px 0 0; padding:12px; overflow:auto; background:var(--panel2); border-radius:10px; font-family:var(--mono); font-size:13px; }
 .hero h1 { font-size:36px; letter-spacing:-.03em; margin:0 0 12px; }
 .lead { font-size:18px; color:var(--muted); }
 .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:16px; margin:28px 0; }

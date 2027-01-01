@@ -19,6 +19,11 @@
   <main class="hero">
     <h1 id="h1">Permissions, human approval, and a signed audit trail for multi-agent teams.</h1>
     <p class="lead" id="lead">FlowTroupe sits in the execution path: agents cannot take out-of-scope side effects, people approve with their own keys, and every handoff is written to an Ed25519-signed hash chain.</p>
+    <div class="install">
+      <strong id="inst-t">Install and start with one line</strong>
+      <pre id="inst-cmd">curl -fsSL https://xxx0438.github.io/flowtroupe/install.sh | sh</pre>
+      <p class="muted" id="inst-d">That command installs FlowTroupe and runs flowtroupe quickstart. Verify install.sh with the published SHA-256 before piping it to a shell. The online console below is still example data only.</p>
+    </div>
     <p>
       <a class="btn primary" href="console.html" id="cta">View the fictional sample run</a>
       <a class="btn" href="https://github.com/xxx0438/flowtroupe">GitHub</a>
@@ -55,6 +60,8 @@
         open: "Open example console", cta: "View the fictional sample run", langBtn: "中文",
         h1: "Permissions, human approval, and a signed audit trail for multi-agent teams.",
         lead: "FlowTroupe sits in the execution path: agents cannot take out-of-scope side effects, people approve with their own keys, and every handoff is written to an Ed25519-signed hash chain.",
+        instT: "Install and start with one line",
+        instD: "That command installs FlowTroupe and runs flowtroupe quickstart. Verify install.sh with the published SHA-256 before piping it to a shell. The online console below is still example data only.",
         c1t: "Permission gate", c1d: "Out-of-scope or tainted agent actions wait for a registered human. Agents cannot approve themselves.",
         c2t: "Human approval", c2d: "Approvals bind a content hash. Editing the draft invalidates the prior signature.",
         c3t: "Signed audit", c3d: "Every ledger write is attributed to an authenticated principal and can be verified later.",
@@ -72,6 +79,8 @@
         open: "打开示例控制台", cta: "查看虚构样例运行", langBtn: "EN",
         h1: "为多智能体团队提供权限、人工审批与签名审计。",
         lead: "FlowTroupe 位于执行路径上：智能体不能执行超出授权的副作用，人员用自己的密钥审批，每一次交接都写入 Ed25519 签名哈希链。",
+        instT: "一行命令安装并启动",
+        instD: "该命令会安装 FlowTroupe 并运行 flowtroupe quickstart。若不想直接管道执行，请先用公布的 SHA-256 校验 install.sh。下方在线控制台仍仅为示例数据。",
         c1t: "权限闸门", c1d: "越权或受污染的智能体动作会等待已登记人员处理。智能体不能自批。",
         c2t: "人工审批", c2d: "审批绑定内容哈希。修改草稿会使先前签名失效。",
         c3t: "签名审计", c3d: "每一笔账本写入都归属到已认证主体，事后可以校验。",
@@ -95,6 +104,8 @@
       document.getElementById("cta").textContent = t.cta;
       document.getElementById("cta").href = "console.html?lang=" + lang;
       document.getElementById("lang").textContent = t.langBtn;
+      document.getElementById("inst-t").textContent = t.instT;
+      document.getElementById("inst-d").textContent = t.instD;
       ["h1","lead","c1t","c1d","c2t","c2d","c3t","c3d","cmp","cmpLead","th1","r1","r1a","r1b","r2","r2a","r2b","r3","r3a","r3b","r4","r4a","r4b","note"].forEach(function (id) {
         var el = document.getElementById(id === "cmp" ? "cmp-title" : id === "cmpLead" ? "cmp-lead" : id);
         if (el) el.textContent = t[id];

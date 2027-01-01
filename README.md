@@ -14,6 +14,45 @@
 
 ## English
 
+### Quick start
+
+```bash
+curl -fsSL https://xxx0438.github.io/flowtroupe/install.sh | sh
+```
+
+That one line installs FlowTroupe and runs `flowtroupe quickstart`. On a clean machine it creates `~/.flowtroupe` (or `$FLOWTROUPE_HOME`), a SQLite ledger, signing keys, and a console admin, starts the console, and prints a dry-run MCP config. No Postgres and no manual config.
+
+Verify the installer before piping it to a shell:
+
+```bash
+curl -fsSL https://xxx0438.github.io/flowtroupe/install.sh -o install.sh
+curl -fsSL https://xxx0438.github.io/flowtroupe/install.sh.sha256 -o install.sh.sha256
+sha256sum -c install.sh.sha256   # macOS: shasum -a 256 -c install.sh.sha256
+sh install.sh
+```
+
+Alternatives, each of which also starts the service:
+
+```bash
+uvx flowtroupe quickstart
+pipx run flowtroupe quickstart
+pip install flowtroupe && flowtroupe quickstart
+```
+
+Windows PowerShell:
+
+```powershell
+irm https://xxx0438.github.io/flowtroupe/install.ps1 | iex
+```
+
+Docker:
+
+```bash
+docker run --rm -p 8080:8080 ghcr.io/xxx0438/flowtroupe quickstart
+```
+
+`flowtroupe quickstart` flags: `--no-browser`, `--port`, `--demo/--no-demo`. A second run reuses existing state. Stop with Ctrl+C. Five-minute tutorial: [`docs/quickstart.md`](docs/quickstart.md). On the development Linux VM, after the package was already installed, a first `flowtroupe quickstart` reached a healthy console in **0.51 seconds**. Install time is extra and depends on the machine and network.
+
 ### Why FlowTroupe?
 
 When multiple AI agents hand off tasks and call real tools (email, payments, webhooks, code execution, CRM writes), **plain observability logs are not enough**: logs tell you what went wrong *after* the damage happened, and they cannot prove *who* authorized an action or whether an untrusted prompt tainted it.
@@ -70,7 +109,7 @@ flowtroupe examples run 03 --db ./research_rollback.db
 
 ---
 
-### Quickstart: three commands
+### Team project setup: three commands
 
 ```bash
 pip install flowtroupe
@@ -371,6 +410,45 @@ AGPL-3.0-only — Copyright (C) 2027 Yizhi Liu.
 
 ## 中文说明
 
+### 快速开始
+
+```bash
+curl -fsSL https://xxx0438.github.io/flowtroupe/install.sh | sh
+```
+
+这一行会安装 FlowTroupe 并运行 `flowtroupe quickstart`。在干净环境中，它会创建 `~/.flowtroupe`（或 `$FLOWTROUPE_HOME`）、SQLite 账本、签名密钥和控制台管理员，启动控制台，并打印 MCP 配置（默认只打印，不写入第三方客户端）。无需 Postgres，也无需手工改配置。
+
+先校验安装脚本再执行：
+
+```bash
+curl -fsSL https://xxx0438.github.io/flowtroupe/install.sh -o install.sh
+curl -fsSL https://xxx0438.github.io/flowtroupe/install.sh.sha256 -o install.sh.sha256
+sha256sum -c install.sh.sha256   # macOS: shasum -a 256 -c install.sh.sha256
+sh install.sh
+```
+
+其他同样能启动服务的方式：
+
+```bash
+uvx flowtroupe quickstart
+pipx run flowtroupe quickstart
+pip install flowtroupe && flowtroupe quickstart
+```
+
+Windows PowerShell：
+
+```powershell
+irm https://xxx0438.github.io/flowtroupe/install.ps1 | iex
+```
+
+Docker：
+
+```bash
+docker run --rm -p 8080:8080 ghcr.io/xxx0438/flowtroupe quickstart
+```
+
+`flowtroupe quickstart` 支持 `--no-browser`、`--port`、`--demo/--no-demo`。再次运行会复用已有状态。用 Ctrl+C 停止。五分钟教程见 [`docs/quickstart.md`](docs/quickstart.md)。在开发用 Linux 虚拟机上，软件包已安装后，首次运行 `flowtroupe quickstart` 到控制台健康检查通过用时 **0.51 秒**。安装耗时另计，取决于机器和网络。
+
 ### FlowTroupe 是什么？
 
 当多个 AI 智能体协同交接任务并调用真实外部工具（发邮件、付款、Webhook、改数据）时，**仅靠事后日志追踪远远不够**：普通日志只能在事故发生后回看，既无法在执行前拦截越权动作，也无法密码学证明究竟是哪位负责人批准了该操作。
@@ -406,7 +484,7 @@ flowtroupe examples list
 flowtroupe examples run 01 --db ./support_refund.db
 ```
 
-### 三步快速开始
+### 团队项目：三步设置
 
 ```bash
 pip install flowtroupe

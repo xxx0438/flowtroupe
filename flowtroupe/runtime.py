@@ -380,11 +380,14 @@ class Supervisor:
         ledger = self._open_ledger()
         server = None
         try:
+            bind_host = str(cfg.console.host).strip().lower()
+            allow_remote = bind_host not in {"127.0.0.1", "localhost", "::1"}
             server = build_ui_server(
                 ledger,
                 host=cfg.console.host,
                 port=cfg.console.port,
                 multi_user=True,
+                allow_remote=allow_remote,
             )
             with self._lock:
                 self._servers["console"] = server

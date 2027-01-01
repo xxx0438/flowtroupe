@@ -2,7 +2,9 @@
 # Copyright (C) 2027 Yizhi Liu.
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Start the FlowTroupe agent-facing MCP stdio server (flowtroupe-mcp).
+# Default: start the FlowTroupe agent-facing MCP stdio server (flowtroupe-mcp).
+# If the first argument is a FlowTroupe CLI command such as `quickstart`, run
+# the CLI instead so `docker run ... quickstart` can start the console.
 #
 # flowtroupe-mcp only starts when it is bound to a registered principal's
 # Ed25519 key. If FLOWTROUPE_PRINCIPAL_ID and FLOWTROUPE_KEY_FILE are set, they
@@ -14,11 +16,31 @@ set -eu
 DATA="${FLOWTROUPE_DATA_DIR:-/data}"
 mkdir -p "${DATA}"
 export FLOWTROUPE_DB="${FLOWTROUPE_DB:-${DATA}/flowtroupe.db}"
+export FLOWTROUPE_HOME="${FLOWTROUPE_HOME:-${DATA}}"
+export FLOWTROUPE_IN_DOCKER="${FLOWTROUPE_IN_DOCKER:-1}"
+
+if [ "${1:-}" = "flowtroupe" ]; then
+  shift
+fi
+
+case "${1:-}" in
+  quickstart|up|init|demo|doctor|status|mcp-config|ui|users|verify|examples|policy|claude-hook|--help|-h|--version)
+    if [ "${1:-}" = "quickstart" ]; then
+      shift
+      exec flowtroupe quickstart --no-browser "$@"
+    fi
+    exec flowtroupe "$@"
+    ;;
+esac
 
 if [ -z "${FLOWTROUPE_PRINCIPAL_ID:-}" ] || [ -z "${FLOWTROUPE_KEY_FILE:-}" ]; then
   AGENT_KEY="${DATA}/inspect-agent.pem"
   if [ ! -f "${AGENT_KEY}" ]; then
-    FLOWTROUPE_DATA_DIR="${DATA}" python - <<'PY'
+    PYTHON_BIN=python3
+    if command -v python >/dev/null 2>&1; then
+      PYTHON_BIN=python
+    fi
+    FLOWTROUPE_DATA_DIR="${DATA}" "${PYTHON_BIN}" - <<'PY'
 import json
 import os
 import subprocess

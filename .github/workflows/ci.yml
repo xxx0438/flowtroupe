@@ -57,6 +57,107 @@ jobs:
           flowtroupe demo
           flowtroupe examples list
           flowtroupe claude-hook --print-settings
+          flowtroupe quickstart --help
+
+  quickstart-install:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build
+          python -m pip install dist/*.whl
+      - name: Resolve wheel path
+        id: wheel
+        shell: bash
+        run: |
+          wheel="$(python -c 'from pathlib import Path; print(next(Path("dist").glob("flowtroupe-*.whl")).resolve())')"
+          echo "path=${wheel}" >> "$GITHUB_OUTPUT"
+      - name: Time pip install path to healthy console
+        shell: bash
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          home="$(mktemp -d)"
+          port=18765
+          start="$(python -c 'import time; print(time.perf_counter())')"
+          FLOWTROUPE_HOME="$home" flowtroupe quickstart --home "$home" --port "$port" --no-browser --serve-seconds 12 &
+          pid=$!
+          python scripts/ci_quickstart_smoke.py --url "http://127.0.0.1:${port}" --home "$home" --timeout 30
+          wait "$pid"
+          python -c "import time; print('time_to_console_after_install_s=%.3f' % (time.perf_counter()-float('$start')))"
+      - name: uvx against the local wheel
+        shell: bash
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          home="$(mktemp -d)"
+          port=18766
+          uvx --from "${{ steps.wheel.outputs.path }}" flowtroupe quickstart --home "$home" --port "$port" --no-browser --serve-seconds 12 &
+          pid=$!
+          python scripts/ci_quickstart_smoke.py --url "http://127.0.0.1:${port}" --home "$home" --timeout 40
+          wait "$pid"
+      - name: pipx run against the local wheel
+        shell: bash
+        run: |
+          python -m pip install --user pipx
+          export PATH="$HOME/.local/bin:$PATH"
+          python -m pipx ensurepath || true
+          home="$(mktemp -d)"
+          port=18767
+          pipx run --spec "${{ steps.wheel.outputs.path }}" flowtroupe quickstart --home "$home" --port "$port" --no-browser --serve-seconds 12 &
+          pid=$!
+          python scripts/ci_quickstart_smoke.py --url "http://127.0.0.1:${port}" --home "$home" --timeout 60
+          wait "$pid"
+      - name: install.sh against the local wheel
+        shell: bash
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          home="$(mktemp -d)"
+          port=18768
+          start="$(python -c 'import time; print(time.perf_counter())')"
+          FLOWTROUPE_PACKAGE="${{ steps.wheel.outputs.path }}" FLOWTROUPE_HOME="$home" sh site/install.sh --home "$home" --port "$port" --no-browser --serve-seconds 12 &
+          pid=$!
+          python scripts/ci_quickstart_smoke.py --url "http://127.0.0.1:${port}" --home "$home" --timeout 90
+          wait "$pid"
+          python -c "import time; print('install_sh_time_to_console_s=%.3f' % (time.perf_counter()-float('$start')))"
+
+  quickstart-windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build wheel
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build
+      - name: install.ps1 against the local wheel
+        shell: pwsh
+        run: |
+          $wheel = (Get-ChildItem dist\flowtroupe-*.whl | Select-Object -First 1).FullName
+          $homeDir = Join-Path $env:RUNNER_TEMP "flowtroupe-home"
+          New-Item -ItemType Directory -Force -Path $homeDir | Out-Null
+          $env:FLOWTROUPE_PACKAGE = $wheel
+          $env:FLOWTROUPE_HOME = $homeDir
+          $port = 18769
+          $proc = Start-Process -FilePath "pwsh" -ArgumentList @("-NoProfile", "-File", "site/install.ps1", "--home", $homeDir, "--port", "$port", "--no-browser", "--serve-seconds", "20") -PassThru -NoNewWindow
+          python scripts/ci_quickstart_smoke.py --url "http://127.0.0.1:$port" --home $homeDir --timeout 120
+          Wait-Process -Id $proc.Id -Timeout 40
+          if ($proc.ExitCode -ne 0) { throw "install.ps1 exited $($proc.ExitCode)" }
 
   test-adapters:
     runs-on: ubuntu-latest
