@@ -19,6 +19,7 @@ from click.testing import CliRunner
 from flowtroupe.cli import main as cli
 from flowtroupe.errors import ApprovalRequiredError, AuthorizationError
 from flowtroupe.ledger import RunLedger
+from flowtroupe.policy import Policy
 from flowtroupe.mcp_server import AGENT_TOOLS
 from flowtroupe.models import ActionType, ApprovalDecision, InputSourceType
 from flowtroupe.siem import replay_counterfactual
@@ -110,7 +111,8 @@ def test_high1_cross_agent_and_post_clear_draft_laundering_blocked(tmp_path: Pat
 
 
 def test_high2_event_derived_principal_taint_reconciliation_and_explicit_signer_policy(tmp_path: Path) -> None:
-    ledger = RunLedger(tmp_path / "h2.db")
+    # Exercise event-derived taint when fail_closed_on_tamper is disabled (default fail-closed is tested in test_v050)
+    ledger = RunLedger(tmp_path / "h2.db", policy=Policy(fail_closed_on_tamper=False))
     k = register_keys(ledger)
     try:
         g = ledger.create_goal(name="g", actor=k["human_alex"])

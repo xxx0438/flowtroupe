@@ -166,7 +166,12 @@ class RunLedger:
         db_path: str | Path = ":memory:",
         policy: Optional[Policy] = None,
     ) -> None:
-        self.storage = SQLiteStorage(db_path)
+        if isinstance(db_path, str) and db_path.startswith(("postgresql://", "postgres://")):
+            from flowtroupe.postgres_storage import PostgresStorage
+
+            self.storage: Any = PostgresStorage(db_path)
+        else:
+            self.storage = SQLiteStorage(db_path)
         self.policy = policy or Policy()
 
     def close(self) -> None:
@@ -1629,6 +1634,29 @@ class RunLedger:
         - Humans and CI/automation are never blocked, but always recorded with their signature.
         """
         principal, signer = self._authenticate_actor(actor, verb="execute an action")
+        chain_ok, _event_count, chain_err = self.verify_chain()
+        if not chain_ok:
+            self.storage.append_event(
+                event_id=_new_id("evt"),
+                entity_type="action",
+                entity_id=action_id,
+                event_type="ledger.tamper_detected",
+                task_id=None,
+                goal_id=None,
+                payload={
+                    "action_id": action_id,
+                    "actor_id": principal.principal_id,
+                    "actor_kind": principal.kind.value,
+                    "verification_error": chain_err,
+                    "fail_closed": self.policy.fail_closed_on_tamper,
+                },
+                signing_key=signer,
+            )
+            self.storage.conn.commit()
+            if self.policy.fail_closed_on_tamper:
+                raise LedgerIntegrityError(
+                    f"Execution halted (fail-closed): ledger tamper detected — {chain_err}"
+                )
         action = self.get_action(action_id)
         if action is None:
             raise NotFoundError(f"Action not found: {action_id}")
