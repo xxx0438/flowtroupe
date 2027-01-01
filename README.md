@@ -88,7 +88,7 @@ flowtroupe up --project-dir ./team
 flowtroupe doctor --project-dir ./team
 ```
 
-Templates: `marketing-team`, `support`, `research`, `blank`. Existing files are left untouched unless you pass `--force` (previous files are backed up). `flowtroupe up` starts the console, notifier, handoff watcher, and report server together; `--only` / `--skip` select components. `flowtroupe status` and `flowtroupe doctor` check config, key permissions, required env var names (values are never printed), ledger reachability, chain verification, and ports.
+Templates: `marketing-team`, `support`, `research`, `blank`. Existing files are left untouched unless you pass `--force` (previous files are backed up to unique names; symlink destinations are refused). `flowtroupe up` starts the console, notifier, handoff watcher, and report server together; `--only` / `--skip` select components. `flowtroupe status` and `flowtroupe doctor` check config, key permissions, required env var names (values are never printed), ledger reachability, chain verification, and ports.
 
 The older manual path still works: `flowtroupe users create --admin ...` then `flowtroupe ui`. PostgreSQL: `flowtroupe --db "postgresql://user:pass@127.0.0.1:5432/flowtroupe" ui`.
 
@@ -320,7 +320,7 @@ flowtroupe up --project-dir ./team
 flowtroupe doctor --project-dir ./team
 ```
 
-模板：`marketing-team`、`support`、`research`、`blank`。已有文件默认不覆盖，除非加上 `--force`（会先备份）。`flowtroupe up` 在同一进程中启动控制台、通知器、交接监视与汇报服务；可用 `--only` / `--skip`。`flowtroupe status` 与 `flowtroupe doctor` 检查配置、密钥权限、环境变量名（不打印值）、账本连通、哈希链和端口。
+模板：`marketing-team`、`support`、`research`、`blank`。已有文件默认不覆盖，除非加上 `--force`（会先备份到唯一文件名，并拒绝符号链接目标）。`flowtroupe up` 在同一进程中启动控制台、通知器、交接监视与汇报服务；可用 `--only` / `--skip`。`flowtroupe status` 与 `flowtroupe doctor` 检查配置、密钥权限、环境变量名（不打印值）、账本连通、哈希链和端口。
 
 仍可手动执行 `flowtroupe users create --admin ...` 再运行 `flowtroupe ui`。PostgreSQL：`flowtroupe --db "postgresql://user:pass@127.0.0.1:5432/flowtroupe" ui`。
 
