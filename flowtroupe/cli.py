@@ -781,7 +781,8 @@ def clear_principal_taint_cmd(
 @click.option("--key-file", "ui_key_file", envvar="FLOWTROUPE_UI_KEY_FILE", default=None, help="Ed25519 PEM private key of the --as human principal.")
 @click.option("--read-only", "read_only", is_flag=True, default=False, help="Viewer mode: disable all operations.")
 @click.option("--lang", type=click.Choice(["en", "zh", "auto"]), default="auto", show_default=True, help="UI language (auto uses the browser Accept-Language).")
-@click.option("--allow-remote", is_flag=True, default=False, help="Allow binding to a non-loopback host (requires --token).")
+@click.option("--allow-remote", is_flag=True, default=False, help="Allow binding to a non-loopback host (requires multi-user mode or --token).")
+@click.option("--multi-user", is_flag=True, default=False, help="Enable multi-user username/password login console (auto-enabled when users exist in the ledger DB).")
 @click.pass_context
 def ui_cmd(
     ctx: click.Context,
@@ -794,8 +795,9 @@ def ui_cmd(
     read_only: bool,
     lang: str,
     allow_remote: bool,
+    multi_user: bool,
 ) -> None:
-    """Serve the local web app: human-readable story, flowchart, technical log, and human operations."""
+    """Serve the local web app: multi-user console, story, flowchart, technical log, and signed human operations."""
     from flowtroupe.ui import build_ui_server
     from flowtroupe.ui_ops import OperationError
 
@@ -803,6 +805,10 @@ def ui_cmd(
     if as_principal or ui_key_file:
         if not (as_principal and ui_key_file):
             raise click.UsageError("--as and --key-file must be given together.")
+        click.echo(
+            "Deprecation notice: single-key --as/--key-file mode is deprecated; migrate to multi-user accounts with 'flowtroupe users create --admin <name>'.",
+            err=True,
+        )
         signer = SigningKey.from_file(as_principal, ui_key_file)
 
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
@@ -817,12 +823,15 @@ def ui_cmd(
                 read_only=read_only,
                 lang=None if lang == "auto" else lang,
                 allow_remote=allow_remote,
+                multi_user=multi_user,
             )
         except (ValueError, OperationError) as exc:
             raise click.ClickException(str(exc))
         bound_host, bound_port = server.server_address[:2]
-        if server.ops is not None:
-            click.echo(f"FlowTroupe UI listening on http://{bound_host}:{bound_port} (operations enabled, signed as {server.ops.principal_name})")
+        if server.multi_user:
+            click.echo(f"FlowTroupe multi-user console listening on http://{bound_host}:{bound_port} (sign in with username + password)")
+        elif server.ops is not None:
+            click.echo(f"FlowTroupe UI listening on http://{bound_host}:{bound_port} (operations enabled, deprecated single-key mode, signed as {server.ops.principal_name})")
             if server.generated_token:
                 click.echo(f"Generated access token (enter it on the sign-in page): {server.token}")
             else:
@@ -830,9 +839,9 @@ def ui_cmd(
         else:
             click.echo(f"FlowTroupe UI listening on http://{bound_host}:{bound_port} (viewer mode)")
             if not read_only:
-                click.echo("Operations are off. To let a human operate from the page, restart with --as <human_id> --key-file <pem>.")
+                click.echo("Operations are off. Create an admin account with 'flowtroupe users create --admin <name>' to enable multi-user login.")
             if token:
-                click.echo("Token authentication enabled (Authorization: Bearer <token>, X-FlowTroupe-Token, or ?token=).")
+                click.echo("Token authentication enabled (Authorization: Bearer <token> or X-FlowTroupe-Token).")
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -890,3 +899,297 @@ def examples_run_cmd(example: str, db_override: Optional[str]) -> None:
         summary = fn(db_path)
         click.echo(f"[{code}] {slug}: {summary}")
         click.echo(f"Inspect in UI: flowtroupe --db {db_path} ui")
+
+
+def _read_cli_password(password_env: Optional[str], password_stdin: bool, prompt: str = "Password") -> str:
+    if password_env:
+        val = os.environ.get(password_env)
+        if not val:
+            raise click.ClickException(f"Environment variable {password_env!r} is not set or empty.")
+        return val
+    if password_stdin:
+        return sys.stdin.readline().rstrip("\r\n")
+    return click.prompt(prompt, hide_input=True, confirmation_prompt=True)
+
+
+def _resolve_admin_key_for_cli(
+    ledger: RunLedger,
+    admin_user: Optional[str],
+    admin_password_env: Optional[str],
+    admin_key_file: Optional[str],
+    admin_principal_id: Optional[str],
+) -> Tuple[Optional[SigningKey], Optional[str]]:
+    from flowtroupe.users import UserManager
+
+    if admin_key_file and admin_principal_id:
+        return SigningKey.from_file(admin_principal_id, admin_key_file), admin_principal_id
+    if admin_user:
+        pw = os.environ.get(admin_password_env) if admin_password_env else click.prompt(f"Password for admin '{admin_user}'", hide_input=True)
+        if not pw:
+            raise click.ClickException("Admin password is required.")
+        um = UserManager(ledger)
+        u, key = um.authenticate_password(admin_user, pw)
+        if u["role"] != "admin":
+            raise click.ClickException(f"User {admin_user!r} does not have admin role.")
+        return key, admin_user
+    return None, None
+
+
+@main.group("users")
+def users_group() -> None:
+    """Manage multi-user console accounts, roles, passwords, and scoped API tokens."""
+
+
+@users_group.command("create")
+@click.argument("username")
+@click.option("--admin", "is_admin", is_flag=True, default=False, help="Create user with admin role.")
+@click.option("--role", type=click.Choice(["admin", "approver", "operator", "viewer"], case_sensitive=False), default=None, help="User role (default: viewer unless --admin).")
+@click.option("--display-name", default=None, help="Human-readable display name (defaults to username).")
+@click.option("--password-env", default=None, help="Read password from this environment variable.")
+@click.option("--password-stdin", is_flag=True, default=False, help="Read password from stdin (first line).")
+@click.option("--admin-user", default=None, help="Existing admin username to sign user creation (required when a human principal already exists).")
+@click.option("--admin-password-env", default=None, help="Env var holding --admin-user password.")
+@click.option("--admin-key-file", default=None, help="Existing human Ed25519 PEM key to sign user creation.")
+@click.option("--admin-principal-id", default=None, help="Principal ID for --admin-key-file.")
+@click.pass_context
+def users_create_cmd(
+    ctx: click.Context,
+    username: str,
+    is_admin: bool,
+    role: Optional[str],
+    display_name: Optional[str],
+    password_env: Optional[str],
+    password_stdin: bool,
+    admin_user: Optional[str],
+    admin_password_env: Optional[str],
+    admin_key_file: Optional[str],
+    admin_principal_id: Optional[str],
+) -> None:
+    """Create a new human console user with a per-user encrypted Ed25519 signing key."""
+    from flowtroupe.users import UserManager
+
+    eff_role = "admin" if is_admin else (role or "viewer")
+    password = _read_cli_password(password_env, password_stdin)
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+            admin_key, actor_name = _resolve_admin_key_for_cli(
+                ledger, admin_user, admin_password_env, admin_key_file, admin_principal_id
+            )
+            um = UserManager(ledger)
+            created = um.create_user(
+                username=username,
+                display_name=display_name or username,
+                role=eff_role,
+                password=password,
+                acting_admin_key=admin_key,
+                actor_username=actor_name,
+            )
+    except (LedgerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(created, indent=2))
+
+
+@users_group.command("list")
+@click.pass_context
+def users_list_cmd(ctx: click.Context) -> None:
+    """List console users."""
+    from flowtroupe.users import UserManager
+
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        users = UserManager(ledger).list_users()
+    click.echo(json.dumps(users, indent=2))
+
+
+@users_group.command("disable")
+@click.argument("username")
+@click.option("--admin-user", default=None)
+@click.option("--admin-password-env", default=None)
+@click.option("--admin-key-file", default=None)
+@click.option("--admin-principal-id", default=None)
+@click.pass_context
+def users_disable_cmd(
+    ctx: click.Context,
+    username: str,
+    admin_user: Optional[str],
+    admin_password_env: Optional[str],
+    admin_key_file: Optional[str],
+    admin_principal_id: Optional[str],
+) -> None:
+    """Disable a console user and revoke all their active sessions and API tokens."""
+    from flowtroupe.users import UserManager
+
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+            admin_key, actor_name = _resolve_admin_key_for_cli(
+                ledger, admin_user, admin_password_env, admin_key_file, admin_principal_id
+            )
+            u = UserManager(ledger).disable_user(username, acting_admin_key=admin_key, actor_username=actor_name)
+    except (LedgerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(u, indent=2))
+
+
+@users_group.command("enable")
+@click.argument("username")
+@click.option("--admin-user", default=None)
+@click.option("--admin-password-env", default=None)
+@click.option("--admin-key-file", default=None)
+@click.option("--admin-principal-id", default=None)
+@click.pass_context
+def users_enable_cmd(
+    ctx: click.Context,
+    username: str,
+    admin_user: Optional[str],
+    admin_password_env: Optional[str],
+    admin_key_file: Optional[str],
+    admin_principal_id: Optional[str],
+) -> None:
+    """Re-enable a disabled console user."""
+    from flowtroupe.users import UserManager
+
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+            admin_key, actor_name = _resolve_admin_key_for_cli(
+                ledger, admin_user, admin_password_env, admin_key_file, admin_principal_id
+            )
+            u = UserManager(ledger).enable_user(username, acting_admin_key=admin_key, actor_username=actor_name)
+    except (LedgerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(u, indent=2))
+
+
+@users_group.command("set-role")
+@click.argument("username")
+@click.argument("role", type=click.Choice(["admin", "approver", "operator", "viewer"], case_sensitive=False))
+@click.option("--admin-user", default=None)
+@click.option("--admin-password-env", default=None)
+@click.option("--admin-key-file", default=None)
+@click.option("--admin-principal-id", default=None)
+@click.pass_context
+def users_set_role_cmd(
+    ctx: click.Context,
+    username: str,
+    role: str,
+    admin_user: Optional[str],
+    admin_password_env: Optional[str],
+    admin_key_file: Optional[str],
+    admin_principal_id: Optional[str],
+) -> None:
+    """Change a user's RBAC role."""
+    from flowtroupe.users import UserManager
+
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+            admin_key, actor_name = _resolve_admin_key_for_cli(
+                ledger, admin_user, admin_password_env, admin_key_file, admin_principal_id
+            )
+            u = UserManager(ledger).set_role(username, role, acting_admin_key=admin_key, actor_username=actor_name)
+    except (LedgerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(u, indent=2))
+
+
+@users_group.command("reset-password")
+@click.argument("username")
+@click.option("--password-env", default=None)
+@click.option("--password-stdin", is_flag=True, default=False)
+@click.option("--admin-user", default=None)
+@click.option("--admin-password-env", default=None)
+@click.option("--admin-key-file", default=None)
+@click.option("--admin-principal-id", default=None)
+@click.pass_context
+def users_reset_password_cmd(
+    ctx: click.Context,
+    username: str,
+    password_env: Optional[str],
+    password_stdin: bool,
+    admin_user: Optional[str],
+    admin_password_env: Optional[str],
+    admin_key_file: Optional[str],
+    admin_principal_id: Optional[str],
+) -> None:
+    """Reset a user's password (rotates their signing key cleanly and revokes active sessions)."""
+    from flowtroupe.users import UserManager
+
+    new_pw = _read_cli_password(password_env, password_stdin, prompt="New password")
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+            admin_key, actor_name = _resolve_admin_key_for_cli(
+                ledger, admin_user, admin_password_env, admin_key_file, admin_principal_id
+            )
+            u = UserManager(ledger).reset_password(
+                username, new_pw, acting_admin_key=admin_key, actor_username=actor_name
+            )
+    except (LedgerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(u, indent=2))
+
+
+@users_group.group("token")
+def users_token_group() -> None:
+    """Manage scoped per-user API tokens for automation/CI."""
+
+
+@users_token_group.command("create")
+@click.argument("username")
+@click.option("--label", default="automation", show_default=True)
+@click.option("--role", type=click.Choice(["admin", "approver", "operator", "viewer"], case_sensitive=False), default=None, help="Optional narrower role (cannot exceed user's role).")
+@click.option("--expires-in", "expires_in_seconds", type=int, default=None, help="Optional lifetime in seconds.")
+@click.option("--password-env", default=None, help="Env var holding the user's password to unlock their signing key.")
+@click.option("--password-stdin", is_flag=True, default=False)
+@click.pass_context
+def users_token_create_cmd(
+    ctx: click.Context,
+    username: str,
+    label: str,
+    role: Optional[str],
+    expires_in_seconds: Optional[int],
+    password_env: Optional[str],
+    password_stdin: bool,
+) -> None:
+    """Create a scoped per-user API token (prints the raw token once)."""
+    from flowtroupe.users import UserManager
+
+    pw = _read_cli_password(password_env, password_stdin, prompt=f"Password for '{username}'")
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+            um = UserManager(ledger)
+            _u, key = um.authenticate_password(username, pw)
+            raw_tok, rec = um.create_api_token(
+                username=username,
+                signing_key=key,
+                label=label,
+                role=role,
+                expires_in_seconds=expires_in_seconds,
+                actor_username=username,
+            )
+    except (LedgerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps({"token": raw_tok, "record": rec}, indent=2))
+
+
+@users_token_group.command("list")
+@click.argument("username", required=False, default=None)
+@click.pass_context
+def users_token_list_cmd(ctx: click.Context, username: Optional[str]) -> None:
+    """List per-user API tokens (never prints raw token values)."""
+    from flowtroupe.users import UserManager
+
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        tokens = UserManager(ledger).list_api_tokens(username)
+    click.echo(json.dumps(tokens, indent=2))
+
+
+@users_token_group.command("revoke")
+@click.argument("token_id")
+@click.pass_context
+def users_token_revoke_cmd(ctx: click.Context, token_id: str) -> None:
+    """Revoke a per-user API token."""
+    from flowtroupe.users import UserManager
+
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+            UserManager(ledger).revoke_api_token(token_id)
+    except (LedgerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps({"revoked": True, "token_id": token_id}, indent=2))

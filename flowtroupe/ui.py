@@ -577,23 +577,44 @@ import secrets as _secrets
 from http.cookies import SimpleCookie as _SimpleCookie
 
 _SESSION_COOKIE = "ft_session"
-_MAX_BODY = 256 * 1024
-_APP_VIEWS = {"/": "story", "/index.html": "story", "/flow": "flow", "/approvals": "approvals", "/manage": "manage", "/log": "log"}
+_APP_VIEWS = {
+    "/": "story",
+    "/index.html": "story",
+    "/story": "story",
+    "/flow": "flow",
+    "/approvals": "approvals",
+    "/manage": "manage",
+    "/users": "users",
+    "/log": "log",
+}
+_MAX_BODY = 64 * 1024
+
+
+def _is_https(handler: "_UIRequestHandler") -> bool:
+    proto = (handler.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+    if proto == "https":
+        return True
+    return bool(getattr(handler.server, "https", False))
+
+
+def _session_cookie_header(handler: "_UIRequestHandler", value: str, *, clear: bool = False) -> str:
+    parts = [f"{_SESSION_COOKIE}={value}", "Path=/", "HttpOnly", "SameSite=Strict"]
+    if _is_https(handler):
+        parts.append("Secure")
+    if clear:
+        parts.append("Max-Age=0")
+    return "; ".join(parts)
 
 
 def _origin_ok(handler: "_UIRequestHandler") -> bool:
-    """Reject cross-site writes: Origin (or Referer) must match the request Host."""
+    """Require Origin or Referer to match the Host header on state-changing browser calls."""
     host = (handler.headers.get("Host") or "").strip().lower()
-    origin = handler.headers.get("Origin")
-    if origin is None:
-        ref = handler.headers.get("Referer")
-        if ref is None:
-            # Browsers always send Origin on POST; a write with neither Origin nor Referer is refused.
+    origin = (handler.headers.get("Origin") or "").strip()
+    if not origin:
+        ref = (handler.headers.get("Referer") or "").strip()
+        if not ref:
             return False
         origin = ref
-    origin = origin.strip()
-    if origin.lower() == "null":
-        return False
     try:
         parsed = urlparse(origin)
     except ValueError:
@@ -625,13 +646,14 @@ def _token_matches(expected: Optional[str], candidate: str) -> bool:
         return False
 
 
-def _header_token(handler: "_UIRequestHandler", qs: Dict[str, List[str]]) -> str:
+def _header_token(handler: "_UIRequestHandler", qs: Optional[Dict[str, List[str]]] = None) -> str:
+    """Extract bearer or X-FlowTroupe-Token from HTTP headers only (URL ?token= removed in v0.6.0)."""
     auth = handler.headers.get("Authorization", "")
     if auth.lower().startswith("bearer "):
         return auth[7:].strip()
     if handler.headers.get("X-FlowTroupe-Token"):
         return handler.headers.get("X-FlowTroupe-Token", "").strip()
-    return _first_param(qs, "token") or ""
+    return ""
 
 
 def _pick_lang(handler: "_UIRequestHandler", qs: Dict[str, List[str]]) -> Tuple[str, bool]:
@@ -675,11 +697,20 @@ def _server_init(
     ops: Any = None,
     lang: Optional[str] = None,
     generated_token: bool = False,
+    multi_user: bool = False,
+    https: bool = False,
 ) -> None:
+    from flowtroupe.users import UserManager
+
     self.ops = ops
     self.lang = lang if lang in ("zh", "en") else None
     self.sessions: Dict[str, str] = {}
+    self.unlocked_keys: Dict[str, Any] = {}
+    self.unlocked_key_users: Dict[str, str] = {}
     self.generated_token = generated_token
+    self.multi_user = bool(multi_user)
+    self.https = bool(https)
+    self.user_manager = UserManager(ledger)
     self.auth_failures: Dict[str, List[float]] = {}
     self.auth_lock = threading.Lock()
     _orig_init(self, server_address, ledger, token=token, include_raw=include_raw)
@@ -700,7 +731,7 @@ def _client_ip(handler: "_UIRequestHandler") -> str:
 
 
 def _auth_blocked(handler: "_UIRequestHandler") -> bool:
-    """True when this client sent too many wrong tokens in the last minute."""
+    """True when this client sent too many wrong credentials in the last minute."""
     import time
 
     server = handler.server
@@ -720,6 +751,10 @@ def _auth_failed(handler: "_UIRequestHandler") -> None:
         server.auth_failures.setdefault(_client_ip(handler), []).append(time.monotonic())
 
 
+def _is_multi_user(server: UIServer) -> bool:
+    return bool(server.multi_user or server.user_manager.has_users())
+
+
 def _read_json_body(handler: "_UIRequestHandler") -> Dict[str, Any]:
     try:
         length = int(handler.headers.get("Content-Length") or "0")
@@ -736,69 +771,202 @@ def _read_json_body(handler: "_UIRequestHandler") -> Dict[str, Any]:
     return data
 
 
-def _note_bad_token(handler: "_UIRequestHandler") -> None:
-    """Count one failed token guess per request (called once, before routing)."""
+def _resolve_auth(handler: "_UIRequestHandler", qs: Dict[str, List[str]]) -> Dict[str, Any]:
+    """Resolve authentication for either multi-user mode or legacy single-key/viewer mode."""
+    from flowtroupe.users import ROLE_ALLOWED_OPS
+
     server = handler.server
-    if not server.token:
-        return
-    try:
-        qs = parse_qs(urlparse(handler.path).query)
-    except ValueError:
-        return
+    mu = _is_multi_user(server)
+    raw_sid = _cookie_session(handler)
     presented = _header_token(handler, qs)
-    if presented and not _token_matches(server.token, presented):
-        _auth_failed(handler)
 
+    if mu:
+        if raw_sid:
+            sess = server.user_manager.validate_session(raw_sid)
+            if sess is not None:
+                s_hash = sess["session_hash"]
+                user = sess["user"]
+                key = server.unlocked_keys.get(s_hash)
+                role = str(user["role"])
+                return {
+                    "authenticated": True,
+                    "multi_user": True,
+                    "method": "cookie",
+                    "session_hash": s_hash,
+                    "csrf": sess["csrf_token"],
+                    "user": user,
+                    "role": role,
+                    "signing_key": key,
+                    "key_unlocked": key is not None,
+                    "allowed_ops": sorted(ROLE_ALLOWED_OPS.get(role, frozenset())),
+                }
+        if presented:
+            tok_auth = server.user_manager.authenticate_api_token(presented)
+            if tok_auth is not None:
+                user, eff_role, key = tok_auth
+                return {
+                    "authenticated": True,
+                    "multi_user": True,
+                    "method": "api_token",
+                    "session_hash": None,
+                    "csrf": None,
+                    "user": user,
+                    "role": eff_role,
+                    "signing_key": key,
+                    "key_unlocked": True,
+                    "allowed_ops": sorted(ROLE_ALLOWED_OPS.get(eff_role, frozenset())),
+                }
+            _auth_failed(handler)
+        return {
+            "authenticated": False,
+            "multi_user": True,
+            "method": "none",
+            "session_hash": None,
+            "csrf": None,
+            "user": None,
+            "role": None,
+            "signing_key": None,
+            "key_unlocked": False,
+            "allowed_ops": [],
+        }
 
-def _auth_state(handler: "_UIRequestHandler", qs: Dict[str, List[str]]) -> Tuple[bool, Optional[str], str]:
-    """Return (authenticated, session_id_if_cookie_auth, method)."""
-    server = handler.server
-    sid = _cookie_session(handler)
-    if sid and sid in server.sessions:
-        return True, sid, "cookie"
+    # Legacy single-key / viewer mode
+    if raw_sid and raw_sid in server.sessions:
+        role = "admin" if server.ops else "viewer"
+        return {
+            "authenticated": True,
+            "multi_user": False,
+            "method": "cookie",
+            "session_hash": raw_sid,
+            "csrf": server.sessions[raw_sid],
+            "user": None,
+            "role": role,
+            "signing_key": None,
+            "key_unlocked": bool(server.ops),
+            "allowed_ops": sorted(ROLE_ALLOWED_OPS.get(role, frozenset())) if server.ops else [],
+        }
     if server.token:
-        presented = _header_token(handler, qs)
         if presented and _token_matches(server.token, presented):
-            return True, None, "token"
-        return False, None, "none"
-    if sid:
-        return False, None, "none"
-    return True, None, "open"
+            role = "admin" if server.ops else "viewer"
+            return {
+                "authenticated": True,
+                "multi_user": False,
+                "method": "token",
+                "session_hash": None,
+                "csrf": None,
+                "user": None,
+                "role": role,
+                "signing_key": None,
+                "key_unlocked": bool(server.ops),
+                "allowed_ops": sorted(ROLE_ALLOWED_OPS.get(role, frozenset())) if server.ops else [],
+            }
+        if presented:
+            _auth_failed(handler)
+        return {
+            "authenticated": False,
+            "multi_user": False,
+            "method": "none",
+            "session_hash": None,
+            "csrf": None,
+            "user": None,
+            "role": None,
+            "signing_key": None,
+            "key_unlocked": False,
+            "allowed_ops": [],
+        }
+    if raw_sid:
+        return {
+            "authenticated": False,
+            "multi_user": False,
+            "method": "none",
+            "session_hash": None,
+            "csrf": None,
+            "user": None,
+            "role": None,
+            "signing_key": None,
+            "key_unlocked": False,
+            "allowed_ops": [],
+        }
+    return {
+        "authenticated": True,
+        "multi_user": False,
+        "method": "open",
+        "session_hash": None,
+        "csrf": None,
+        "user": None,
+        "role": "viewer",
+        "signing_key": None,
+        "key_unlocked": False,
+        "allowed_ops": [],
+    }
+
+
+def _check_csrf_if_cookie(handler: "_UIRequestHandler", auth: Dict[str, Any]) -> bool:
+    if auth["method"] != "cookie":
+        return True
+    sent = handler.headers.get("X-CSRF-Token") or ""
+    expected = auth.get("csrf") or ""
+    if not sent or not expected:
+        return False
+    return hmac.compare_digest(sent.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _evict_user_unlocked_keys(server: UIServer, username: str) -> None:
+    to_drop = [sh for sh, u in server.unlocked_key_users.items() if u == username]
+    for sh in to_drop:
+        server.unlocked_keys.pop(sh, None)
+        server.unlocked_key_users.pop(sh, None)
 
 
 def _handle_post(self: "_UIRequestHandler") -> None:
+    from flowtroupe.errors import AuthenticationError, AuthorizationError
+    from flowtroupe.ui_ops import HumanOps, OperationError
+    from flowtroupe.users import ROLE_ALLOWED_OPS, role_can_op
+
     server = self.server
     if not self._host_allowed():
-        self._send_json(HTTPStatus.MISDIRECTED_REQUEST, {"error": "Rejected: Host header is not a loopback name (DNS-rebinding protection)."})
+        self._send_json(
+            HTTPStatus.MISDIRECTED_REQUEST,
+            {"error": "Rejected: Host header is not a loopback name (DNS-rebinding protection)."},
+        )
         return
-    _note_bad_token(self)
     parsed = urlparse(self.path)
     qs = parse_qs(parsed.query)
-    if server.token and _auth_blocked(self) and urlparse(self.path).path != "/api/session" and not _auth_state(self, parse_qs(urlparse(self.path).query))[0]:
-        self._send_json(HTTPStatus.TOO_MANY_REQUESTS, {"error": "Too many failed sign-in attempts. Try again in a minute."}, extra={"Retry-After": "60"})
+    mu = _is_multi_user(server)
+    auth = _resolve_auth(self, qs)
+
+    if (
+        (mu or server.token)
+        and _auth_blocked(self)
+        and parsed.path != "/api/session"
+        and not auth["authenticated"]
+    ):
+        self._send_json(
+            HTTPStatus.TOO_MANY_REQUESTS,
+            {"error": "Too many failed sign-in attempts. Try again in a minute."},
+            extra={"Retry-After": "60"},
+        )
         return
-    if server.ops is None and parsed.path != "/api/session":
+
+    if not mu and server.ops is None and parsed.path not in ("/api/session", "/api/session/logout"):
         self._send_json(
             HTTPStatus.METHOD_NOT_ALLOWED,
-            {"error": "Operations are disabled: the UI is in viewer mode. Start it with --as <human_id> --key-file <pem>."},
+            {"error": "Operations are disabled: the UI is in viewer mode. Create an admin user with 'flowtroupe users create --admin <name>' or pass --as/--key-file."},
             extra={"Allow": "GET, HEAD"},
         )
         return
+
     if not _origin_ok(self):
-        # Non-browser clients (curl, scripts) send no Origin. They may write only with the
-        # token itself; a cookie session without Origin or Referer is refused.
         no_origin = self.headers.get("Origin") is None and self.headers.get("Referer") is None
-        # Signing in posts the token itself, so a missing Origin is fine there too.
         login = parsed.path == "/api/session"
-        # A cookie session without Origin is accepted only when it carries the CSRF header:
-        # a cross-site form cannot set custom headers, and no CORS headers are sent.
         csrf_hdr = bool(self.headers.get("X-CSRF-Token"))
-        if not (no_origin and (login or csrf_hdr or _auth_state(self, qs)[2] == "token")):
-            if no_origin and not _auth_state(self, qs)[0]:
-                self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: valid token or session required."})
+        if not (no_origin and (login or csrf_hdr or auth["method"] in ("token", "api_token"))):
+            if no_origin and not auth["authenticated"]:
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: valid credentials or session required."})
                 return
             self._send_json(HTTPStatus.FORBIDDEN, {"error": "Rejected: cross-site request (Origin does not match Host)."})
             return
+
     ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
     if ctype != "application/json":
         self._send_json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "Content-Type must be application/json."})
@@ -812,12 +980,60 @@ def _handle_post(self: "_UIRequestHandler") -> None:
         self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid JSON body."})
         return
 
+    # --- Login ---
     if parsed.path == "/api/session":
+        if mu:
+            if _auth_blocked(self):
+                self._send_json(
+                    HTTPStatus.TOO_MANY_REQUESTS,
+                    {"error": "Too many failed sign-in attempts. Try again in a minute."},
+                    extra={"Retry-After": "60"},
+                )
+                return
+            username = str(body.get("username") or "").strip()
+            password = str(body.get("password") or "")
+            try:
+                user, key = server.user_manager.authenticate_password(
+                    username, password, client_ip=_client_ip(self)
+                )
+            except AuthenticationError as exc:
+                _auth_failed(self)
+                status = HTTPStatus.TOO_MANY_REQUESTS if "locked" in str(exc).lower() else HTTPStatus.UNAUTHORIZED
+                self._send_json(status, {"error": str(exc)})
+                return
+            raw_sid, s_hash, csrf, exp = server.user_manager.create_session(user["username"])
+            with server._ledger_lock:
+                server.unlocked_keys[s_hash] = key
+                server.unlocked_key_users[s_hash] = user["username"]
+            role = str(user["role"])
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "multi_user": True,
+                    "csrf": csrf,
+                    "user": user,
+                    "role": role,
+                    "mode": "viewer" if role == "viewer" else "write",
+                    "human_id": user["principal_id"],
+                    "human_name": user["display_name"],
+                    "key_unlocked": True,
+                    "expires_at": exp,
+                    "allowed_ops": sorted(ROLE_ALLOWED_OPS.get(role, frozenset())),
+                },
+                extra={"Set-Cookie": _session_cookie_header(self, raw_sid)},
+            )
+            return
+
         if _auth_blocked(self) and not (server.token and _token_matches(server.token, str(body.get("token") or ""))):
-            self._send_json(HTTPStatus.TOO_MANY_REQUESTS, {"error": "Too many failed sign-in attempts. Try again in a minute."}, extra={"Retry-After": "60"})
+            self._send_json(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {"error": "Too many failed sign-in attempts. Try again in a minute."},
+                extra={"Retry-After": "60"},
+            )
             return
         if not server.token:
-            self._send_json(HTTPStatus.OK, {"ok": True, "mode": "write" if server.ops else "viewer"})
+            self._send_json(HTTPStatus.OK, {"ok": True, "multi_user": False, "mode": "write" if server.ops else "viewer"})
             return
         if not _token_matches(server.token, str(body.get("token") or "")):
             _auth_failed(self)
@@ -831,39 +1047,209 @@ def _handle_post(self: "_UIRequestHandler") -> None:
             server.sessions[sid] = csrf
         self._send_json(
             HTTPStatus.OK,
-            {"ok": True, "csrf": csrf, "mode": "write" if server.ops else "viewer"},
-            extra={"Set-Cookie": _SESSION_COOKIE + "=" + sid + "; Path=/; HttpOnly; SameSite=Strict"},
+            {"ok": True, "multi_user": False, "csrf": csrf, "mode": "write" if server.ops else "viewer"},
+            extra={"Set-Cookie": _session_cookie_header(self, sid)},
         )
         return
 
+    # --- Logout ---
+    if parsed.path == "/api/session/logout":
+        if auth["authenticated"] and not _check_csrf_if_cookie(self, auth):
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": "Rejected: missing or invalid CSRF token."})
+            return
+        raw_sid = _cookie_session(self)
+        if mu and raw_sid:
+            server.user_manager.revoke_session(raw_sid)
+            if auth.get("session_hash"):
+                server.unlocked_keys.pop(auth["session_hash"], None)
+                server.unlocked_key_users.pop(auth["session_hash"], None)
+        elif raw_sid:
+            server.sessions.pop(raw_sid, None)
+        self._send_json(
+            HTTPStatus.OK,
+            {"ok": True},
+            extra={"Set-Cookie": _session_cookie_header(self, "", clear=True)},
+        )
+        return
+
+    # --- Unlock signing key after server restart ---
+    if parsed.path == "/api/session/unlock":
+        if not mu or not auth["authenticated"] or auth["method"] != "cookie":
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: active session required."})
+            return
+        if not _check_csrf_if_cookie(self, auth):
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": "Rejected: missing or invalid CSRF token."})
+            return
+        pw = str(body.get("password") or "")
+        try:
+            _u, key = server.user_manager.authenticate_password(
+                auth["user"]["username"], pw, client_ip=_client_ip(self)
+            )
+        except AuthenticationError as exc:
+            _auth_failed(self)
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": str(exc)})
+            return
+        with server._ledger_lock:
+            server.unlocked_keys[auth["session_hash"]] = key
+            server.unlocked_key_users[auth["session_hash"]] = auth["user"]["username"]
+        self._send_json(HTTPStatus.OK, {"ok": True, "key_unlocked": True})
+        return
+
+    # --- Everything below requires authentication + CSRF (for cookie sessions) ---
+    if not auth["authenticated"] or auth["method"] == "open":
+        self._send_json(
+            HTTPStatus.UNAUTHORIZED,
+            {"error": "Unauthorized: valid credentials or session required."},
+            extra={"WWW-Authenticate": "Bearer"},
+        )
+        return
+    if not _check_csrf_if_cookie(self, auth):
+        self._send_json(HTTPStatus.FORBIDDEN, {"error": "Rejected: missing or invalid CSRF token."})
+        return
+
+    # --- User & token management routes ---
+    if parsed.path.startswith("/api/users/"):
+        if not mu:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "User management requires multi-user mode."})
+            return
+        action = parsed.path[len("/api/users/"):]
+        actor_user = auth["user"]
+        actor_role = auth["role"]
+        actor_key = auth["signing_key"]
+
+        if action == "tokens/create":
+            if actor_key is None:
+                self._send_json(HTTPStatus.LOCKED, {"error": "Signing key locked after server restart; please unlock.", "needs_unlock": True})
+                return
+            try:
+                raw_tok, rec = server.user_manager.create_api_token(
+                    username=actor_user["username"],
+                    signing_key=actor_key,
+                    label=str(body.get("label") or "automation"),
+                    role=body.get("role"),
+                    expires_in_seconds=body.get("expires_in_seconds"),
+                    acting_admin_key=actor_key,
+                    actor_username=actor_user["username"],
+                )
+            except (ValueError, AuthorizationError) as exc:
+                st = HTTPStatus.FORBIDDEN if isinstance(exc, AuthorizationError) else HTTPStatus.BAD_REQUEST
+                self._send_json(st, {"ok": False, "error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, "token": raw_tok, "record": rec})
+            return
+
+        if action == "tokens/revoke":
+            tid = str(body.get("token_id") or "")
+            if actor_role != "admin":
+                owned = {t["token_id"] for t in server.user_manager.list_api_tokens(actor_user["username"])}
+                if tid not in owned:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden: may only revoke your own tokens."})
+                    return
+            try:
+                server.user_manager.revoke_api_token(tid, acting_admin_key=actor_key, actor_username=actor_user["username"])
+            except ValueError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, "token_id": tid})
+            return
+
+        # All other /api/users/* routes are admin-only
+        if actor_role != "admin":
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden: admin role required."})
+            return
+        if actor_key is None:
+            self._send_json(HTTPStatus.LOCKED, {"ok": False, "error": "Signing key locked after server restart; please unlock.", "needs_unlock": True})
+            return
+
+        try:
+            if action == "create":
+                created = server.user_manager.create_user(
+                    username=str(body.get("username") or ""),
+                    display_name=str(body.get("display_name") or ""),
+                    role=str(body.get("role") or "viewer"),
+                    password=str(body.get("password") or ""),
+                    acting_admin_key=actor_key,
+                    actor_username=actor_user["username"],
+                )
+                self._send_json(HTTPStatus.OK, {"ok": True, "user": created})
+                return
+            if action == "disable":
+                target = str(body.get("username") or "")
+                if target == actor_user["username"]:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Cannot disable your own active admin account."})
+                    return
+                updated = server.user_manager.disable_user(target, acting_admin_key=actor_key, actor_username=actor_user["username"])
+                _evict_user_unlocked_keys(server, target)
+                self._send_json(HTTPStatus.OK, {"ok": True, "user": updated})
+                return
+            if action == "enable":
+                target = str(body.get("username") or "")
+                updated = server.user_manager.enable_user(target, acting_admin_key=actor_key, actor_username=actor_user["username"])
+                self._send_json(HTTPStatus.OK, {"ok": True, "user": updated})
+                return
+            if action == "set-role":
+                target = str(body.get("username") or "")
+                new_role = str(body.get("role") or "")
+                if target == actor_user["username"] and new_role.lower() != "admin":
+                    active_admins = [u for u in server.user_manager.list_users() if u["role"] == "admin" and not u["disabled"]]
+                    if len(active_admins) <= 1:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Cannot demote the last active admin."})
+                        return
+                updated = server.user_manager.set_role(target, new_role, acting_admin_key=actor_key, actor_username=actor_user["username"])
+                self._send_json(HTTPStatus.OK, {"ok": True, "user": updated})
+                return
+            if action == "reset-password":
+                target = str(body.get("username") or "")
+                new_pw = str(body.get("new_password") or "")
+                updated = server.user_manager.reset_password(
+                    target,
+                    new_pw,
+                    acting_admin_key=actor_key,
+                    actor_username=actor_user["username"],
+                )
+                _evict_user_unlocked_keys(server, target)
+                self._send_json(HTTPStatus.OK, {"ok": True, "user": updated})
+                return
+        except (ValueError, AuthenticationError, AuthorizationError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+        return
+
+    # --- Operations routes ---
     if not parsed.path.startswith("/api/ops/"):
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
         return
-    if server.ops is None:
-        self._send_json(
-            HTTPStatus.METHOD_NOT_ALLOWED,
-            {"error": "Operations are disabled: the UI is in viewer mode. Start it with --as <human_id> --key-file <pem>."},
-            extra={"Allow": "GET, HEAD"},
-        )
-        return
-    authed, sid, method = _auth_state(self, qs)
-    if not authed:
-        self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: valid token or session required."}, extra={"WWW-Authenticate": "Bearer"})
-        return
-    if method == "cookie":
-        sent = self.headers.get("X-CSRF-Token") or ""
-        expected = server.sessions.get(sid or "", "")
-        if not sent or not expected or not hmac.compare_digest(sent.encode("utf-8"), expected.encode("utf-8")):
-            self._send_json(HTTPStatus.FORBIDDEN, {"error": "Rejected: missing or invalid CSRF token."})
-            return
-    elif method == "open":
-        self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: writes require a session."})
-        return
+
     op = parsed.path[len("/api/ops/"):]
-    from flowtroupe.ui_ops import OperationError
+    if mu:
+        role = str(auth["role"] or "viewer")
+        if not role_can_op(role, op):
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": f"Forbidden: role '{role}' is not permitted to perform '{op}'."},
+            )
+            return
+        if auth["signing_key"] is None:
+            self._send_json(
+                HTTPStatus.LOCKED,
+                {"ok": False, "error": "Signing key locked after server restart; please re-enter password to unlock.", "needs_unlock": True},
+            )
+            return
+        ops = HumanOps(server.ledger, auth["signing_key"])
+    else:
+        if server.ops is None:
+            self._send_json(
+                HTTPStatus.METHOD_NOT_ALLOWED,
+                {"error": "Operations are disabled: the UI is in viewer mode."},
+                extra={"Allow": "GET, HEAD"},
+            )
+            return
+        ops = server.ops
 
     try:
-        result = server.ops.run(op, body)
+        result = ops.run(op, body)
     except OperationError as exc:
         self._send_json(exc.status, {"ok": False, "error": str(exc)})
         return
@@ -883,58 +1269,83 @@ def _send_bytes(self: "_UIRequestHandler", status: int, ctype: str, raw: bytes, 
         self.wfile.write(raw)
 
 
-def _handle_read_app(self: "_UIRequestHandler", *, head_only: bool) -> None:
+def _handle_read_app(self: "_UIRequestHandler", head_only: bool = False) -> None:
     server = self.server
+    ledger = server.ledger
     if not self._host_allowed():
         self._send_json(HTTPStatus.MISDIRECTED_REQUEST, {"error": "Rejected: Host header is not a loopback name (DNS-rebinding protection)."}, head_only=head_only)
         return
     parsed = urlparse(self.path)
     qs = parse_qs(parsed.query)
     path = parsed.path
-    ledger = server.ledger
+    mu = _is_multi_user(server)
+
+    auth = _resolve_auth(self, qs)
 
     if path == "/api/health":
-        if server.token and not _auth_state(self, qs)[0]:
+        if server.token and not auth["authenticated"]:
             self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: valid token required."}, head_only=head_only, extra={"WWW-Authenticate": "Bearer"})
             return
-        self._send_json(HTTPStatus.OK, {"status": "ok"}, head_only=head_only)
+        self._send_json(HTTPStatus.OK, {"status": "ok", "multi_user": mu}, head_only=head_only)
         return
 
     if path == "/api/session" and self.command == "GET":
-        authed, sid, method = _auth_state(self, qs)
-        if not authed:
-            # A header/query token on first load creates a session cookie so the page can operate.
-            if server.token and _token_matches(server.token, _header_token(self, qs)):
-                sid = _secrets.token_urlsafe(32)
-                csrf = _secrets.token_urlsafe(32)
-                server.sessions[sid] = csrf
-                lang, _locked = _pick_lang(self, qs)
-                self._send_json(
-                    HTTPStatus.OK,
-                    {"mode": "write" if server.ops else "viewer", "csrf": csrf, "lang": lang, "human_id": getattr(server.ops, "principal_id", None), "human_name": getattr(server.ops, "principal_name", None)},
-                    head_only=head_only,
-                    extra={"Set-Cookie": _SESSION_COOKIE + "=" + sid + "; Path=/; HttpOnly; SameSite=Strict"},
-                )
-                return
-            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: valid token required."}, head_only=head_only)
-            return
         lang, _locked = _pick_lang(self, qs)
+        if not auth["authenticated"]:
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"error": "Unauthorized: sign in required.", "multi_user": mu},
+                head_only=head_only,
+            )
+            return
+        if mu:
+            user = auth["user"]
+            role = str(auth["role"])
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "multi_user": True,
+                    "mode": "viewer" if role == "viewer" else "write",
+                    "csrf": auth["csrf"],
+                    "lang": lang,
+                    "user": user,
+                    "role": role,
+                    "human_id": user["principal_id"],
+                    "human_name": user["display_name"],
+                    "key_unlocked": auth["key_unlocked"],
+                    "allowed_ops": auth["allowed_ops"],
+                },
+                head_only=head_only,
+            )
+            return
+        # Legacy single-key mode: if header token presented without cookie, issue session cookie
+        extra_hdrs = None
+        csrf_val = auth["csrf"]
+        if auth["method"] == "token" and server.token:
+            sid = _secrets.token_urlsafe(32)
+            csrf_val = _secrets.token_urlsafe(32)
+            server.sessions[sid] = csrf_val
+            extra_hdrs = {"Set-Cookie": _session_cookie_header(self, sid)}
         self._send_json(
             HTTPStatus.OK,
             {
+                "multi_user": False,
                 "mode": "write" if server.ops else "viewer",
-                "csrf": server.sessions.get(sid or "") if sid else None,
+                "csrf": csrf_val,
                 "lang": lang,
+                "role": auth["role"],
                 "human_id": getattr(server.ops, "principal_id", None),
                 "human_name": getattr(server.ops, "principal_name", None),
+                "key_unlocked": bool(server.ops),
+                "allowed_ops": auth["allowed_ops"],
             },
             head_only=head_only,
+            extra=extra_hdrs,
         )
         return
 
-    # The app shell (HTML/JS/CSS only, no ledger data) is served without auth so a
-    # person can sign in with the login form instead of putting the token in the URL.
-    if path in _APP_VIEWS and not _auth_state(self, qs)[0]:
+    # Serve app shell without auth so the login form renders (contains zero ledger data)
+    if path in _APP_VIEWS:
         lang, locked = _pick_lang(self, qs)
         from flowtroupe.ui_web import render_app_html
 
@@ -943,51 +1354,44 @@ def _handle_read_app(self: "_UIRequestHandler", *, head_only: bool) -> None:
         if not head_only:
             self.wfile.write(raw)
         return
-    if not self._check_auth(qs) and not _auth_state(self, qs)[0]:
-        self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: valid token required."}, head_only=head_only, extra={"WWW-Authenticate": "Bearer"})
-        return
-    if not _auth_state(self, qs)[0]:
-        self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: valid token required."}, head_only=head_only, extra={"WWW-Authenticate": "Bearer"})
+
+    if not auth["authenticated"]:
+        self._send_json(
+            HTTPStatus.UNAUTHORIZED,
+            {"error": "Unauthorized: valid credentials or session required.", "multi_user": mu},
+            head_only=head_only,
+            extra={"WWW-Authenticate": "Bearer"},
+        )
         return
 
-    if path in _APP_VIEWS:
-        lang, locked = _pick_lang(self, qs)
-        from flowtroupe.ui_web import render_app_html
-
-        qtoken = _first_param(qs, "token")
-        if server.token and qtoken and _token_matches(server.token, qtoken):
-            # Exchange the URL token for a session cookie, then redirect so the token
-            # does not stay in the address bar, browser history, or logs of later requests.
-            sid = _secrets.token_urlsafe(32)
-            csrf = _secrets.token_urlsafe(32)
-            with server._ledger_lock:
-                if len(server.sessions) > 200:
-                    server.sessions.clear()
-                server.sessions[sid] = csrf
-            rest = [(k, v) for k, vals in parse_qs(parsed.query, keep_blank_values=True).items() if k != "token" for v in vals]
-            location = path + (("?" + urlencode(rest)) if rest else "")
-            self.send_response(HTTPStatus.SEE_OTHER)
-            self.send_header("Location", location)
-            self.send_header("Content-Length", "0")
-            for k, v in _SECURITY_HEADERS:
-                self.send_header(k, v)
-            self.send_header("Set-Cookie", _SESSION_COOKIE + "=" + sid + "; Path=/; HttpOnly; SameSite=Strict")
-            self.end_headers()
-            return
-        if qtoken and server.token:
-            if _auth_blocked(self):
-                self._send_json(HTTPStatus.TOO_MANY_REQUESTS, {"error": "Too many failed sign-in attempts. Try again in a minute."}, extra={"Retry-After": "60"})
-                return
-            _auth_failed(self)
-
-        html = render_app_html(lang, _APP_VIEWS[path], locked)
-        raw = html.encode("utf-8")
-        self._send_headers(HTTPStatus.OK, "text/html; charset=utf-8", len(raw))
-        if not head_only:
-            self.wfile.write(raw)
-        return
     if path == "/log/classic":
         self._send_html(HTTPStatus.OK, render_ui_html(), head_only=head_only)
+        return
+
+    # Admin user list & tokens read routes
+    if path == "/api/users":
+        if not mu:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Multi-user mode is not enabled."}, head_only=head_only)
+            return
+        if auth["role"] != "admin":
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden: admin role required."}, head_only=head_only)
+            return
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "users": server.user_manager.list_users(),
+                "audit_log": server.user_manager.list_audit_log(limit=50),
+            },
+            head_only=head_only,
+        )
+        return
+
+    if path == "/api/users/tokens":
+        if not mu:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Multi-user mode is not enabled."}, head_only=head_only)
+            return
+        uname = _first_param(qs, "username") if auth["role"] == "admin" else auth["user"]["username"]
+        self._send_json(HTTPStatus.OK, {"tokens": server.user_manager.list_api_tokens(uname)}, head_only=head_only)
         return
 
     goal_id = _first_param(qs, "goal_id")
@@ -1099,23 +1503,45 @@ def _build_ui_server(
     read_only: bool = False,
     lang: Optional[str] = None,
     allow_remote: bool = False,
+    multi_user: bool = False,
+    https: bool = False,
 ) -> UIServer:
-    """Create the web app server. Write mode needs a human signer and always needs a token."""
+    """Create the web app server.
+
+    In multi-user mode (enabled automatically whenever users exist in the ledger DB,
+    or via multi_user=True), every human signs in with their own username + password
+    and writes are signed with their own encrypted Ed25519 key.
+    Legacy single-key mode (--as/--key-file) remains supported as a deprecated path.
+    """
+    from flowtroupe.users import UserManager
+
+    has_users = UserManager(ledger).has_users()
+    eff_multi_user = bool(multi_user) or (has_users and signer is None)
     loopback = str(host).strip().lower() in _LOOPBACK_BIND_HOSTS
     if not loopback and not allow_remote:
         raise ValueError("Refusing to bind the UI to non-loopback host " + repr(host) + " without --allow-remote.")
-    if not loopback and not token:
-        raise ValueError("Binding the UI to a non-loopback host requires --token.")
+    if not loopback and not token and not eff_multi_user:
+        raise ValueError("Binding the UI to a non-loopback host requires multi-user mode or --token.")
     ops = None
     generated = False
-    if signer is not None and not read_only:
+    if not eff_multi_user and signer is not None and not read_only:
         from flowtroupe.ui_ops import HumanOps
 
         ops = HumanOps(ledger, signer)
         if not token:
             token = _secrets.token_urlsafe(24)
             generated = True
-    return UIServer((host, port), ledger, token=token, include_raw=include_raw, ops=ops, lang=lang, generated_token=generated)
+    return UIServer(
+        (host, port),
+        ledger,
+        token=token,
+        include_raw=include_raw,
+        ops=ops,
+        lang=lang,
+        generated_token=generated,
+        multi_user=eff_multi_user,
+        https=https,
+    )
 
 
 build_ui_server = _build_ui_server

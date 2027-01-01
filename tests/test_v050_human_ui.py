@@ -187,9 +187,9 @@ def test_ops_api_security_and_approval_flow() -> None:
         assert _call(base + "/api/health", headers={"Authorization": "Bearer tok-123"})[0] == 200
         # pages and views
         for path in ("/", "/flow", "/approvals", "/manage", "/log"):
-            # A valid ?token= is exchanged for a session cookie and redirected to the same path without the token.
+            # URL ?token= login removed in v0.6.0: never sets a cookie; shell loads and header token authenticates.
             st, hdrs, _ = _call_noredirect(base + path + "?token=tok-123")
-            assert st == 303 and hdrs.get("Location") == path and "ft_session=" in hdrs.get("Set-Cookie", "")
+            assert st == 200 and "ft_session=" not in hdrs.get("Set-Cookie", "")
             assert _call(base + path, headers={"Authorization": "Bearer tok-123"})[0] == 200
         assert _call(base + "/log/classic", headers={"Authorization": "Bearer tok-123"})[0] == 200
         # The shell is served without auth so the login form can be used; data APIs stay gated.
@@ -424,13 +424,11 @@ def test_ui_session_via_query_token_and_lang_header() -> None:
     srv = _Server(ledger, signer=ids["human"], token="tok", lang="zh")
     try:
         st, hdrs, raw = _call_noredirect(srv.base + "/?token=tok&lang=zh")
-        assert st == 303 and "Set-Cookie" in hdrs
-        assert hdrs.get("Location") == "/?lang=zh"
-        cookie = hdrs["Set-Cookie"].split(";")[0]
-        st, _, raw = _call(srv.base + hdrs["Location"], headers={"Cookie": cookie})
-        assert st == 200 and b'<html lang="zh">' in raw
+        assert st == 200 and "Set-Cookie" not in hdrs and b'<html lang="zh">' in raw
         st, hdrs, raw = _call(srv.base + "/api/session?token=tok")
-        assert st == 200
+        assert st == 401
+        st, hdrs, raw = _call(srv.base + "/api/session", headers={"Authorization": "Bearer tok"})
+        assert st == 200 and "Set-Cookie" in hdrs
         st, _, raw = _call(srv.base + "/api/session", headers={"Accept-Language": "zh-CN"})
         assert st == 401
         st, _, _ = _call(srv.base + "/api/session", "POST", headers={"Origin": "http://evil.example"}, body={"token": "tok"})

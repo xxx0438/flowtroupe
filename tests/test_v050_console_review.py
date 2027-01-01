@@ -23,22 +23,20 @@ def _login(base: str, token: str):
     return hdrs["Set-Cookie"].split(";")[0], json.loads(raw)["csrf"]
 
 
-def test_url_token_is_exchanged_and_stripped() -> None:
+def test_url_token_is_rejected_in_v060() -> None:
     ledger = RunLedger(":memory:")
     _seed(ledger)
     srv = _Server(ledger, signer=None, token="tok")
     try:
+        # URL ?token= login was removed in v0.6.0: never sets a session cookie or grants API access
         st, hdrs, _ = _call_noredirect(srv.base + "/flow?token=tok&goal_id=g1")
-        assert st == 303
-        assert hdrs["Location"] == "/flow?goal_id=g1"
-        assert "token" not in hdrs["Location"]
-        assert "HttpOnly" in hdrs["Set-Cookie"] and "SameSite=Strict" in hdrs["Set-Cookie"]
+        assert st == 200 and "Set-Cookie" not in hdrs
         assert hdrs.get("Referrer-Policy") == "no-referrer"
-        cookie = hdrs["Set-Cookie"].split(";")[0]
+        assert _call(srv.base + "/api/story?token=tok")[0] == 401
+        # Header token and POST /api/session still work cleanly
+        assert _call(srv.base + "/api/story", headers={"Authorization": "Bearer tok"})[0] == 200
+        cookie, _csrf = _login(srv.base, "tok")
         assert _call(srv.base + "/api/story", headers={"Cookie": cookie})[0] == 200
-        # wrong URL token does not start a session
-        st, hdrs, _ = _call_noredirect(srv.base + "/?token=nope")
-        assert st != 303 and "Set-Cookie" not in hdrs
     finally:
         srv.close()
         ledger.close()

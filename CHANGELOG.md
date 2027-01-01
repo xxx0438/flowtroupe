@@ -9,6 +9,7 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 ## [Unreleased]
 
 ### Added
+- Multi-user console: user accounts stored in the ledger DB (SQLite & PostgreSQL) with `hashlib.scrypt` password hashes, per-user Ed25519 signing keys encrypted at rest with AES-256-GCM (unlocked in memory only), server-side RBAC roles (`admin`, `approver`, `operator`, `viewer`), persistent DB sessions surviving restarts, HttpOnly/SameSite=Strict/Secure cookies, login lockout, signed audit events, scoped per-user API tokens (`ftk_...`), CLI `flowtroupe users ...` management, and an Admin Users page. Removed URL `?token=` query-string login.
 - Flowchart polish: high-contrast setup box, non-truncating multi-line label wrapping with full `<title>` tooltips, auto-grouping into phases for large runs (300-1000+ events), localized en/zh legend, and deterministic per-agent lane colors across goal filters.
 - Shared `HumanOps` service layer: `AdminMCPServer` now delegates all 11 admin tools to `flowtroupe.ui_ops.HumanOps` so the web console and Admin MCP enforce identical authorization and fail-closed tamper verification rules.
 - CrewAI cross-thread context propagation: added `propagate_context`, `ContextPropagatingExecutor`, and `FlowTroupeCrewAIAdapter.wrap_callable`, with fail-closed blocking (`fail_closed_without_context=True`) when a worker thread invokes a tool without an active FlowTroupe context.
