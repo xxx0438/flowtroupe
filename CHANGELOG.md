@@ -16,6 +16,12 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 - MCP client config: `flowtroupe mcp-config --client claude-desktop|cursor|vscode|windsurf|generic` prints merged config for the agent server (`flowtroupe-mcp`) and admin server (`flowtroupe-admin-mcp`). Dry-run is the default; `--install` backs up an existing config file before writing.
 - Online demo: static `site/` (English and 中文, read-only, clearly labeled example data) with landing copy that positions FlowTroupe as permissions, human approval, and signed audit versus tracing-only tools such as LangSmith and AgentOps. A GitHub Pages workflow deploys `site/` on pushes to `main`.
 
+### Security
+- Metrics and cost writes halt when the ledger hash chain fails verification. Agents, CI, and system principals can attribute `metrics.recorded` and cost rows only to themselves; a human may still attribute a sample to another registered principal.
+- Run export and console story/approval targets use default-deny host-only redaction, so URL userinfo, path, and query secrets are not written into HTML/PDF reports. Exported HTML includes a restrictive Content-Security-Policy, and flowchart SVG with active content is omitted.
+- `flowtroupe mcp-config --install` refuses symlink destinations, writes atomically, and keeps unique backups. Dry-run output redacts secret-looking values already present in a client config. Config files store key-file paths, never PEM private keys.
+- The optional PDF extra requires `reportlab>=5.1.3`. The GitHub Pages workflow pins actions to commit SHAs and keeps `contents: read`. The static demo site sends a Content-Security-Policy meta tag and loads no third-party trackers.
+
 ## [0.6.0] - 2027-01-01
 
 ### Added

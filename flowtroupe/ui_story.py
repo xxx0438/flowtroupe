@@ -77,17 +77,12 @@ def _text(value: Any) -> str:
 
 
 def mask_target(target: str) -> str:
-    """Mask an email local part or URL path, matching the technical log."""
+    """Default-deny target mask: email domain or URL host only; secret-like values redacted."""
     if not target:
         return ""
-    if "@" in target and "://" not in target:
-        local, _, domain = target.partition("@")
-        return (local[:1] + "***@" + domain) if local else "***@" + domain
-    if "://" in target:
-        scheme, _, rest = target.partition("://")
-        host = rest.split("/", 1)[0]
-        return scheme + "://" + host + ("/…" if "/" in rest else "")
-    return target
+    from flowtroupe.redaction import redact_target_host_only
+
+    return redact_target_host_only(target)
 
 
 def _norm_lang(lang: str) -> str:

@@ -280,7 +280,10 @@ def test_console_export_allows_viewer_and_refuses_anonymous(tmp_path: Path) -> N
         req = urllib.request.Request(base + "/api/run-export?format=html")
         with pytest.raises(urllib.error.HTTPError) as exc:
             urllib.request.urlopen(req, timeout=10)
-        assert exc.value.code == 401
+        try:
+            assert exc.value.code == 401
+        finally:
+            exc.value.close()
 
         login = urllib.request.Request(
             base + "/api/session",
@@ -413,6 +416,17 @@ def test_demo_site_files_are_labeled_example_data_and_bilingual() -> None:
     workflow = (ROOT / ".github" / "workflows" / "pages.yml").read_text(encoding="utf-8")
     assert "actions/deploy-pages" in workflow
     assert "site" in workflow
+    assert "contents: read" in workflow
+    assert "pages: write" in workflow
+    assert "id-token: write" in workflow
+    for line in workflow.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("- uses:") or stripped.startswith("uses:"):
+            ref = stripped.split("uses:", 1)[1].strip().split()[0]
+            assert "@" in ref and len(ref.split("@", 1)[1].split()[0]) == 40
+    assert 'Content-Security-Policy' in index
+    console_html = (ROOT / "site" / "console.html").read_text(encoding="utf-8")
+    assert "Content-Security-Policy" in console_html
 
 
 def test_format_metrics_line_unknown() -> None:
@@ -430,6 +444,8 @@ def test_metrics_helpers_never_invent_and_cover_config_edges(tmp_path: Path, mon
     assert _as_float("1.5") == 1.5
     assert _as_float("bad") is None
     assert _as_float(-0.1) is None
+    assert _as_float(float("inf")) is None
+    assert _as_float(float("nan")) is None
     assert parse_iso(None) is None
     assert parse_iso("") is None
     assert parse_iso("not-a-date") is None
@@ -700,7 +716,10 @@ def test_export_pdf_file_html_svg_and_console_pdf(tmp_path: Path) -> None:
         )
         with pytest.raises(urllib.error.HTTPError) as exc:
             urllib.request.urlopen(bad, timeout=10)
-        assert exc.value.code == 400
+        try:
+            assert exc.value.code == 400
+        finally:
+            exc.value.close()
         pdf_req = urllib.request.Request(
             base + "/api/run-export?goal_id=" + info["goal_id"] + "&format=pdf",
             headers={"Cookie": cookie},
@@ -711,7 +730,10 @@ def test_export_pdf_file_html_svg_and_console_pdf(tmp_path: Path) -> None:
         else:
             with pytest.raises(urllib.error.HTTPError) as pdf_exc:
                 urllib.request.urlopen(pdf_req, timeout=10)
-            assert pdf_exc.value.code == 501
+            try:
+                assert pdf_exc.value.code == 501
+            finally:
+                pdf_exc.value.close()
         flow_req = urllib.request.Request(
             base + "/api/flow?goal_id=" + info["goal_id"] + "&format=json",
             headers={"Cookie": cookie},
