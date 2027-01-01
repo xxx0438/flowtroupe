@@ -7,10 +7,10 @@ Surface separation:
 - LedgerMCPServer (flowtroupe-mcp): 23 agent-facing tools bound to an authenticated
   principal's Ed25519 SigningKey. Contains NO human-only admin/approval/grant tools,
   and never accepts caller-asserted identity fields or arbitrary OTLP push URLs.
-- AdminMCPServer (flowtroupe-admin-mcp): 18 human/admin-only tools bound to a
+- AdminMCPServer (flowtroupe-admin-mcp): 20 human/admin-only tools bound to a
   registered human principal's Ed25519 SigningKey for principal registration,
   permission grants/revocations, permission templates, policy dry-run, approvals,
-  signed checkpoints, coverage inventory/report, and verification.
+  signed checkpoints, coverage inventory/report, provenance trace/export, and verification.
 """
 
 from __future__ import annotations
@@ -1023,6 +1023,58 @@ ADMIN_TOOLS: List[Dict[str, Any]] = [
             "openWorldHint": False,
         },
     },
+    {
+        "name": "admin_provenance_trace",
+        "title": "Trace Causal Provenance",
+        "description": (
+            "Forensic query from an action, input, agent, task, or time range. Returns untrusted "
+            "inputs, intermediate agents, and human approvers. Influence is labeled observed_data_flow, "
+            "inherited, or unverified. Context presence is never treated as LLM reasoning influence."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action_id": {"type": "string"},
+                "input_id": {"type": "string"},
+                "agent_id": {"type": "string"},
+                "task_id": {"type": "string"},
+                "since": {"type": "string"},
+                "until": {"type": "string"},
+            },
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "admin_export_provenance",
+        "title": "Export Provenance Graph",
+        "description": (
+            "Export the persistent causal provenance graph as JSON, GraphML, or DOT for incident "
+            "investigation. Fails closed if ledger verification fails. Does not include raw confidential payloads."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "format": {"type": "string", "enum": ["json", "graphml", "dot"], "default": "json"},
+                "action_id": {"type": "string"},
+                "input_id": {"type": "string"},
+                "agent_id": {"type": "string"},
+                "task_id": {"type": "string"},
+                "since": {"type": "string"},
+                "until": {"type": "string"},
+            },
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
 ]
 
 
@@ -1478,7 +1530,7 @@ class LedgerMCPServer(_BaseMCPServer):
 
 
 class AdminMCPServer(_BaseMCPServer):
-    """Human/Admin-only JSON-RPC 2.0 MCP server (18 tools).
+    """Human/Admin-only JSON-RPC 2.0 MCP server (20 tools).
 
     Refuses to initialize unless actor_key belongs to a registered HUMAN principal.
     Delegates all mutations and admin reads through the shared HumanOps service
@@ -1678,6 +1730,30 @@ class AdminMCPServer(_BaseMCPServer):
                     },
                 )
             }
+
+        if tool_name == "admin_provenance_trace":
+            return self.ledger.trace_provenance(
+                action_id=args.get("action_id"),
+                input_id=args.get("input_id"),
+                agent_id=args.get("agent_id"),
+                task_id=args.get("task_id"),
+                since=args.get("since"),
+                until=args.get("until"),
+            )
+
+        if tool_name == "admin_export_provenance":
+            from flowtroupe.provenance import render_provenance_export
+
+            graph = self.ledger.export_provenance_graph(
+                action_id=args.get("action_id"),
+                input_id=args.get("input_id"),
+                agent_id=args.get("agent_id"),
+                task_id=args.get("task_id"),
+                since=args.get("since"),
+                until=args.get("until"),
+            )
+            fmt = str(args.get("format") or "json")
+            return {"format": fmt, "graph": graph, "export": render_provenance_export(graph, fmt)}
 
         if tool_name == "admin_assert_coverage":
             body = {

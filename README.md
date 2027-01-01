@@ -74,12 +74,13 @@ When multiple AI agents hand off tasks and call real tools (email, payments, web
 - **Per-user Ed25519 signatures & multi-user RBAC console**: Every human logs in with their own account (`admin`, `approver`, `operator`, `viewer`); private keys are encrypted at rest with `scrypt -> AES-256-GCM` and unlocked only in memory. Agents can never log in or self-approve.
 - **Tamper-evident hash chain & checkpoints**: Append-only SQLite or PostgreSQL event log with SHA-256 hash chaining, Ed25519 signatures, taint propagation, shared-memory rollback, and OCSF SIEM / OpenTelemetry export.
 - **Readable console for large runs**: The flowchart keeps type at a readable size and scrolls sideways instead of shrinking; large runs collapse into compact phase cards with per-person done / blocked / tainted counts, a phase list and mini-map, and click-to-expand steps. The Users page writes sign-in and account changes as plain sentences in local time, and keeps the raw audit rows on the Technical log. English and 中文.
-- **Framework & protocol native**: Drop-in adapters for **LangGraph / LangChain tools**, **CrewAI tools**, **OpenAI Agents SDK** function tools, **Claude Code** PreToolUse/PostToolUse hooks, and **AutoGen**, plus **MCP** (23 agent tools + 18 admin tools) and **A2A 1.0**. Wrap existing tools in a few lines; permission checks, approval gates, and signed audit records apply before the tool runs. Adapters record duration and any token usage the framework exposes; missing values stay unknown.
+- **Framework & protocol native**: Drop-in adapters for **LangGraph / LangChain tools**, **CrewAI tools**, **OpenAI Agents SDK** function tools, **Claude Code** PreToolUse/PostToolUse hooks, and **AutoGen**, plus **MCP** (23 agent tools + 20 admin tools) and **A2A 1.0**. Wrap existing tools in a few lines; permission checks, approval gates, and signed audit records apply before the tool runs. Adapters record duration and any token usage the framework exposes; missing values stay unknown. Wrapped tool outputs record hash-only provenance by default and taint later actions unless the tool is declared trusted or read-only.
 - **Permission templates and policy dry-run**: built-in role templates (`researcher`, `content-drafter`, `outbound-sender`, `code-agent`, `finance-procurement`, `admin`) are starting grants on the existing permission model. `flowtroupe policy dry-run` replays recorded operations against a candidate policy with no ledger writes. `mode: shadow` evaluates and logs would-be decisions without blocking.
 - **Per-agent metrics, run export, and MCP client setup**: `flowtroupe metrics` and the flowchart/story views show duration, tokens, and cost per participant. `flowtroupe export <run> --format html|pdf` writes a self-contained audit report. `flowtroupe audit export --out DIR` writes a `flowtroupe-audit-v1` package that `flowtroupe-verify` can check without the database. `flowtroupe mcp-config --client claude-desktop|cursor|vscode|windsurf|generic` prints (or, with `--install`, merges) MCP client config.
 - **Approval notifications and dogfood adapters**: pending approvals notify humans over stdout, SMTP, or a signed webhook; timeouts escalate and default to auto-deny. File handoffs, gated `send_email` / `post_x` / `reply_x`, and `flowtroupe record` support chat-based teams that are not on LangGraph/CrewAI.
 - **Mobile approval page**: email and webhook links open a phone-sized page for one action. The page shows the agent, tool, redacted payload summary, and payload hash, with large Approve / Deny buttons. The link alone never approves.
 - **Enforcement coverage**: humans register runtimes, adapters, tools, connectors, and known-ungoverned paths. `flowtroupe coverage report --format json|text|html` and the console Coverage page classify inventory as fully governed, partially governed, ungoverned, or unknown. Empty inventory is unknown. Every report states visibility limits and never claims universal enforcement. See [`docs/security/enforcement-coverage.md`](docs/security/enforcement-coverage.md).
+- **Causal provenance**: `flowtroupe provenance trace --action <id>` / `--input <id>` reports which untrusted input reached an action, through which agents, and which human approved it. Edges are labeled observed data-flow, inherited taint, or unverified context presence. Context presence is not treated as LLM reasoning influence. Export JSON, GraphML, or DOT for investigation. See [`docs/security/causal-provenance.md`](docs/security/causal-provenance.md).
 
 ### Console Preview
 
@@ -248,7 +249,7 @@ flowchart LR
     subgraph Console["Multi-User Console (RBAC + Per-User Encrypted Ed25519 Keys)"]
         U1["Approver (Maya)"] -->|Signed Approval| HOLD
         U2["Admin (Alex)"] -->|Manage Users & Permissions| OPS[Shared HumanOps Layer]
-        MCPA["Admin MCP (18 tools)"] --> OPS
+        MCPA["Admin MCP (20 tools)"] --> OPS
     end
 
     HOLD -->|Approved| EXEC
@@ -383,10 +384,10 @@ mode: shadow
 
 Shadow mode evaluates each agent action, logs `policy.shadow_decision` with the would-be result, and does not block. Humans and CI/automation stay ungated.
 
-### MCP Servers (23 Agent Tools + 18 Admin Tools)
+### MCP Servers (23 Agent Tools + 20 Admin Tools)
 
 - **Agent MCP Server (`flowtroupe-mcp`, 23 tools)**: task handoffs, action drafts, permission checks, execution receipts, untrusted input recording, shared-memory reads/writes, Jev decision import, timeline & verification reads.
-- **Admin MCP Server (`flowtroupe-admin-mcp`, 18 tools)**: principal registration/kind changes, permission grant/revoke, permission templates (`admin_list_permission_templates`, `admin_apply_permission_template`), policy dry-run (`admin_policy_dry_run`), human approvals, checkpoints, taint clearing (`admin_clear_principal_taint`), memory rollback (`admin_rollback_memory`), ledger verification (`admin_verify_ledger`), coverage inventory and reports (`admin_list_coverage`, `admin_coverage_report`, `admin_register_coverage_item`, `admin_assert_coverage`) — backed by the same `HumanOps` service layer as the web console.
+- **Admin MCP Server (`flowtroupe-admin-mcp`, 20 tools)**: principal registration/kind changes, permission grant/revoke, permission templates (`admin_list_permission_templates`, `admin_apply_permission_template`), policy dry-run (`admin_policy_dry_run`), human approvals, checkpoints, taint clearing (`admin_clear_principal_taint`), memory rollback (`admin_rollback_memory`), ledger verification (`admin_verify_ledger`), coverage inventory and reports (`admin_list_coverage`, `admin_coverage_report`, `admin_register_coverage_item`, `admin_assert_coverage`), provenance trace and export (`admin_provenance_trace`, `admin_export_provenance`) — backed by the same `HumanOps` service layer as the web console.
 
 ---
 
@@ -411,6 +412,7 @@ Shadow mode evaluates each agent action, logs `policy.shadow_decision` with the 
 - [docs/strategy/roadmap.md](docs/strategy/roadmap.md) — prioritized P0–P3 plan
 - [docs/permission-templates-and-dry-run.md](docs/permission-templates-and-dry-run.md) — permission templates and policy dry-run
 - [docs/security/enforcement-coverage.md](docs/security/enforcement-coverage.md) — coverage inventory, reports, and visibility limits
+- [docs/security/causal-provenance.md](docs/security/causal-provenance.md) — default adapter provenance, forensic query, and influence labels
 - [docs/security/egress-gateway-feasibility.md](docs/security/egress-gateway-feasibility.md) — optional outbound gateway feasibility (not implemented)
 - [docs/spec/audit-package-v1.md](docs/spec/audit-package-v1.md) — offline audit package format and standalone verification
 - [docs/spec/checkpoint-anchor-v1.md](docs/spec/checkpoint-anchor-v1.md) — external checkpoint anchors and rollback detection
@@ -491,12 +493,13 @@ docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/xxx0438/flowtroupe quickstart
 - **多人登录与 RBAC 权限管理台**：支持 `admin`（管理员）、`approver`（审批人）、`operator`（操作员）、`viewer`（只读观察者）四种角色；每位成员拥有独立的 Ed25519 签名密钥，静态加密存储在账本数据库中（`scrypt -> AES-256-GCM`），仅在登录会话期间解锁于内存。退出登录、禁用账号或重置密码会立即清除内存中的密钥。智能体永远无法登录或自批。登录失败一律返回相同错误信息。会话 Cookie 仅在 `--https` 或受信任反向代理（`--trust-proxy`）下附加 `Secure`。用户管理写操作、控制台/`HumanOps`、Admin MCP，以及 CLI `approve` / `reject` 在检测到篡改时一律拒绝（fail-closed）。
 - **防篡改哈希链与可视化流程图**：支持 SQLite 和 PostgreSQL，提供中英文双语「动态故事」「流程图（大运行按阶段聚合、默认可读缩放并在图内横向滚动、阶段卡片按内容收缩、按参与者汇总已完成/已拦截/受污染、点击展开步骤、阶段列表与迷你导航）」「审批队列」「用户管理（审计记录显示为本地时间的完整句子，失败登录高亮；原始记录保留在技术日志）」和「技术日志」。
 - **外部校验点锚定**：可将签名校验点发布到数据库回滚域之外的目录。`flowtroupe verify` 把回滚、截断和篡改区分为不同结果。设置 `anchoring.required: true` 后，若账本落后于该锚点，受保护执行会拒绝继续。应用时间戳不是独立可信时间。
-- **生态兼容**：内置 LangGraph / LangChain 工具、CrewAI 工具、OpenAI Agents SDK 函数工具、Claude Code PreToolUse/PostToolUse 钩子，以及 AutoGen 适配器，还有 MCP（23 个智能体工具 + 18 个管理员工具）与 A2A 1.0。现有应用只需包一层工具即可接入权限检查、人工审批和签名审计；闸门出错时默认拦截。适配器会记录耗时，并在框架提供时记录 token；缺失值显示为未知，不会编造。
+- **生态兼容**：内置 LangGraph / LangChain 工具、CrewAI 工具、OpenAI Agents SDK 函数工具、Claude Code PreToolUse/PostToolUse 钩子，以及 AutoGen 适配器，还有 MCP（23 个智能体工具 + 20 个管理员工具）与 A2A 1.0。现有应用只需包一层工具即可接入权限检查、人工审批和签名审计；闸门出错时默认拦截。适配器会记录耗时，并在框架提供时记录 token；缺失值显示为未知，不会编造。包装后的工具输出默认记录仅含哈希的溯源，并污染后续动作，除非该工具被声明为可信或只读。
 - **权限模板与策略试运行**：内置角色模板（`researcher`、`content-drafter`、`outbound-sender`、`code-agent`、`finance-procurement`、`admin`）是现有权限模型上的起点授权。`flowtroupe policy dry-run` 用候选策略回放已记录操作，不写账本。`mode: shadow` 只评估并记录本应作出的决定，不拦截。
 - **指标、审计导出与 MCP 客户端配置**：`flowtroupe metrics` 与流程图/动态页展示各参与者的耗时、token 与成本。`flowtroupe export <run> --format html|pdf` 导出含时间线、流程图、审批签名人、验链结果和指标的审计报告。`flowtroupe audit export --out DIR` 导出 `flowtroupe-audit-v1` 离线审计包，可用 `flowtroupe-verify` 在不打开数据库的情况下核验。`flowtroupe mcp-config` 可生成 Claude Desktop、Cursor、VS Code、Windsurf 配置（默认只打印，`--install` 会先备份再写入）。
 - **审批通知与非框架团队适配**：待审批动作可通过标准输出、SMTP 或带 HMAC 签名的 Webhook 通知审批人；超时后升级，默认自动拒绝。文件交接、`send_email` / `post_x` / `reply_x` 闸门助手，以及 `flowtroupe record` 支持不依赖 LangGraph/CrewAI 的对话式团队。
 - **手机审批页**：邮件和 Webhook 链接打开针对单个动作的手机页面，展示智能体、工具、脱敏后的载荷摘要和载荷哈希，并提供大号「批准 / 拒绝」按钮。仅打开链接不会批准。
 - **执行覆盖范围**：人员登记运行时、适配器、工具、连接器和已知未治理路径。`flowtroupe coverage report --format json|text|html` 与控制台「覆盖范围」页将清单分为全面治理、部分治理、未治理或未知。空清单视为未知。每份报告都写明可见性限制，从不声称全面强制执行。见 [`docs/security/enforcement-coverage.md`](docs/security/enforcement-coverage.md)。
+- **因果溯源**：`flowtroupe provenance trace --action <id>` / `--input <id>` 报告哪条不可信输入到达了该动作、经过哪些智能体、以及哪位人员批准。边标记为可观察数据流、继承污染或未验证的上下文出现。上下文出现不会被当作模型推理影响的证明。可导出 JSON、GraphML 或 DOT 供事故调查。见 [`docs/security/causal-provenance.md`](docs/security/causal-provenance.md)。
 
 ### 在线演示（无需安装）
 
@@ -665,10 +668,10 @@ tools = wrap_openai_function_tools(agent.tools, ledger, actor=agent_key, goal_id
 
 Claude Code 把 [`examples/claude_code/settings.json`](examples/claude_code/settings.json) 复制到 `.claude/settings.json`，并设置 `FLOWTROUPE_DB`、`FLOWTROUPE_PRINCIPAL_ID`、`FLOWTROUPE_KEY_FILE`、`FLOWTROUPE_GOAL_ID`。钩子命令是 `flowtroupe claude-hook`。待审批与拒绝都会返回 deny；闸门异常同样拦截。虚构示例见 `examples/04_langgraph_tool_gate.py` 至 `examples/07_claude_code_hooks.py`。
 
-### MCP 服务（23 个智能体工具 + 18 个管理员工具）
+### MCP 服务（23 个智能体工具 + 20 个管理员工具）
 
 - **智能体 MCP 服务（`flowtroupe-mcp`，23 个工具）**：任务交接、动作草稿、权限检查、执行回执、不可信输入记录、共享记忆读写、Jev 决策导入、时间线与校验读取。
-- **管理员 MCP 服务（`flowtroupe-admin-mcp`，18 个工具）**：主体注册/类型变更、权限授予/撤销、权限模板（`admin_list_permission_templates`、`admin_apply_permission_template`）、策略试运行（`admin_policy_dry_run`）、人工审批、校验点、清除污染（`admin_clear_principal_taint`）、记忆回滚（`admin_rollback_memory`）、账本校验（`admin_verify_ledger`）、覆盖清单与报告（`admin_list_coverage`、`admin_coverage_report`、`admin_register_coverage_item`、`admin_assert_coverage`）——与网页控制台共用同一套 `HumanOps` 服务层。
+- **管理员 MCP 服务（`flowtroupe-admin-mcp`，20 个工具）**：主体注册/类型变更、权限授予/撤销、权限模板（`admin_list_permission_templates`、`admin_apply_permission_template`）、策略试运行（`admin_policy_dry_run`）、人工审批、校验点、清除污染（`admin_clear_principal_taint`）、记忆回滚（`admin_rollback_memory`）、账本校验（`admin_verify_ledger`）、覆盖清单与报告（`admin_list_coverage`、`admin_coverage_report`、`admin_register_coverage_item`、`admin_assert_coverage`）、溯源查询与导出（`admin_provenance_trace`、`admin_export_provenance`）——与网页控制台共用同一套 `HumanOps` 服务层。
 
 ### 文档
 
@@ -679,6 +682,7 @@ Claude Code 把 [`examples/claude_code/settings.json`](examples/claude_code/sett
 - [docs/strategy/roadmap.md](docs/strategy/roadmap.md) — P0–P3 优先级计划
 - [docs/permission-templates-and-dry-run.md](docs/permission-templates-and-dry-run.md) — 权限模板与策略试运行
 - [docs/security/enforcement-coverage.md](docs/security/enforcement-coverage.md) — 覆盖清单、报告与可见性限制
+- [docs/security/causal-provenance.md](docs/security/causal-provenance.md) — 默认适配器溯源、取证查询与影响标签
 - [docs/security/egress-gateway-feasibility.md](docs/security/egress-gateway-feasibility.md) — 可选出站网关可行性说明（尚未实现）
 - [docs/spec/audit-package-v1.md](docs/spec/audit-package-v1.md) — 离线审计包格式与独立校验
 - [docs/spec/checkpoint-anchor-v1.md](docs/spec/checkpoint-anchor-v1.md) — 外部校验点锚定与回滚检测

@@ -12,7 +12,7 @@ import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from flowtroupe.auth import (
     Checkpoint,
@@ -92,6 +92,19 @@ from flowtroupe.otel import (
 )
 from flowtroupe.permissions import Permission, extract_amount_usd
 from flowtroupe.policy import Policy
+from flowtroupe.provenance import (
+    HONESTY_NOTICE,
+    PROVENANCE_FORMAT,
+    PROVENANCE_SCHEMA_VERSION,
+    InfluenceType,
+    collect_observable_hashes,
+    empty_trace_payload,
+    filter_graph_by_time,
+    influence_confidence,
+    node_id_for,
+    parse_time_bound,
+    unique_preserve,
+)
 from flowtroupe.storage import CONSOLE_AUDIT_EVENT_TYPES, SQLiteStorage, sha256_text
 
 
@@ -157,6 +170,9 @@ def _serialized_write(fn: Any) -> Any:
             try:
                 return fn(self, *args, **kwargs)
             except BaseException:
+                self._provenance_node_ids = None
+                self._provenance_batch_nodes = []
+                self._provenance_batch_edges = []
                 if storage.conn.in_transaction:
                     storage.conn.rollback()
                 raise
@@ -184,6 +200,9 @@ class RunLedger:
         self.require_anchored_checkpoint = bool(
             getattr(self.policy, "require_anchored_checkpoint", False)
         )
+        self._provenance_batch_nodes: List[Dict[str, Any]] = []
+        self._provenance_batch_edges: List[Dict[str, Any]] = []
+        self._provenance_node_ids: Optional[set[str]] = None
 
     def attach_notification_service(self, service: Any) -> None:
         self._notification_service = service
@@ -886,6 +905,14 @@ class RunLedger:
             require_task_for_agent=False,
             check_assignment=False,
         )
+        provenance = self._record_handoff_provenance(
+            task=task,
+            handoff=handoff,
+            parent_task_id=parent_task_id,
+            tainted=tw.tainted,
+            taint_source_ids=tw.taint_source_ids,
+            signer=signer,
+        )
         self.storage.append_event(
             event_id=_new_id("evt"),
             entity_type="task",
@@ -905,6 +932,7 @@ class RunLedger:
                 "tainted": tw.tainted,
                 "taint_source_ids": tw.taint_source_ids,
                 "taint_summary": tw.taint_summary,
+                "provenance": provenance,
             },
             signing_key=signer,
         )
@@ -1072,11 +1100,20 @@ class RunLedger:
         input_ids: Optional[List[str]] = None,
     ) -> Action:
         principal, signer = self._authenticate_actor(actor, verb="register an action")
+        observed_ids: List[str] = []
+        existing_task = self.get_task(task_id) if task_id else None
+        if existing_task is not None:
+            observed_ids = self.observed_input_ids_for_value(
+                existing_task.task_id,
+                content,
+                goal_id=existing_task.goal_id,
+            )
+        merged_input_ids = unique_preserve(list(input_ids or []) + observed_ids)
         tw = TaintEngine.for_write(
             principal,
             task_id=task_id,
             goal_id=None,
-            input_ids=input_ids or (),
+            input_ids=merged_input_ids,
             memory_refs=(),
             kind="registering an action draft",
             get_task=self.get_task,
@@ -1138,6 +1175,11 @@ class RunLedger:
                 action.updated_at.isoformat(),
             ),
         )
+        provenance = self._record_action_provenance(
+            action=action,
+            observed_input_ids=observed_ids,
+            signer=signer,
+        )
         self.storage.append_event(
             event_id=_new_id("evt"),
             entity_type="action",
@@ -1156,6 +1198,7 @@ class RunLedger:
                 "status": action.status.value,
                 "tainted": action.tainted,
                 "taint_source_ids": action.taint_source_ids,
+                "provenance": provenance,
             },
             signing_key=signer,
         )
@@ -1493,6 +1536,9 @@ class RunLedger:
             "UPDATE actions SET status = ?, updated_at = ? WHERE action_id = ?",
             (new_status.value, now.isoformat(), action.action_id),
         )
+        provenance = self._record_approval_provenance(
+            approval=approval, action=action, signer=signer
+        )
         self.storage.append_event(
             event_id=_new_id("evt"),
             entity_type="action",
@@ -1510,6 +1556,7 @@ class RunLedger:
                 "reason": reason,
                 "expires_at": approval.expires_at.isoformat() if approval.expires_at else None,
                 "tainted": tainted_at_approval,
+                "provenance": provenance,
             },
             signing_key=signer,
         )
@@ -3542,6 +3589,7 @@ class RunLedger:
         actor: SigningKey,
         source_label: str = "",
         metadata: Optional[Dict[str, Any]] = None,
+        _allow_adapter_trusted: bool = False,
     ) -> InputProvenance:
         """Record input provenance (trusted vs untrusted) for prompt-injection taint tracking."""
         principal, signer = self._authenticate_actor(actor, verb="record input provenance")
@@ -3555,9 +3603,10 @@ class RunLedger:
         assert task is not None
         stype = InputSourceType(source_type)
         if stype == InputSourceType.TRUSTED and principal.kind == PrincipalKind.AGENT:
-            raise AuthorizationError(
-                "Agent principals cannot mark inputs as 'trusted'; only human, automation/CI, or system principals may record trusted inputs"
-            )
+            if not _allow_adapter_trusted:
+                raise AuthorizationError(
+                    "Agent principals cannot mark inputs as 'trusted'; only human, automation/CI, or system principals may record trusted inputs"
+                )
         content_hash = compute_content_hash(content)
         if stype == InputSourceType.TRUSTED:
             prior_untrusted = self.storage.conn.execute(
@@ -3600,6 +3649,7 @@ class RunLedger:
                 rec.recorded_at.isoformat(),
             ),
         )
+        provenance = self._record_input_provenance_graph(rec=rec, signer=signer)
         self.storage.append_event(
             event_id=_new_id("evt"),
             entity_type="input",
@@ -3614,6 +3664,7 @@ class RunLedger:
                 "tainted": rec.tainted,
                 "recorded_by": rec.recorded_by,
                 "metadata_json_sha256": sha256_text(meta_json_str),
+                "provenance": provenance,
             },
             signing_key=signer,
         )
@@ -5053,3 +5104,667 @@ class RunLedger:
             created_at=_parse_dt(r["created_at"]) or utc_now(),
             updated_at=_parse_dt(r["updated_at"]) or utc_now(),
         )
+
+    # ------------------------------------------------------------------
+    # Causal provenance graph (P0-H / P0-I)
+    # ------------------------------------------------------------------
+
+    def _task_ancestor_ids(self, task_id: Optional[str]) -> List[str]:
+        chain: List[str] = []
+        seen: set[str] = set()
+        cur = task_id
+        while cur and cur not in seen:
+            seen.add(cur)
+            chain.append(cur)
+            task = self.get_task(cur)
+            cur = task.parent_task_id if task is not None else None
+        return chain
+
+    def observed_input_ids_for_value(
+        self,
+        task_id: str,
+        value: Any,
+        *,
+        goal_id: Optional[str] = None,
+    ) -> List[str]:
+        """Return input ids whose content hash appears in ``value`` (observable data-flow)."""
+        hashes = collect_observable_hashes(value)
+        if not hashes:
+            return []
+        task = self.get_task(task_id)
+        resolved_goal = goal_id or (task.goal_id if task is not None else None)
+        candidates: List[InputProvenance] = []
+        seen: set[str] = set()
+        for tid in self._task_ancestor_ids(task_id):
+            for rec in self.list_inputs(task_id=tid):
+                if rec.input_id not in seen:
+                    seen.add(rec.input_id)
+                    candidates.append(rec)
+        if resolved_goal:
+            for rec in self.list_inputs(goal_id=resolved_goal):
+                if rec.input_id not in seen:
+                    seen.add(rec.input_id)
+                    candidates.append(rec)
+        return [rec.input_id for rec in candidates if rec.content_hash in hashes]
+
+    def _ensure_provenance_node(
+        self,
+        *,
+        kind: str,
+        ref_id: str,
+        signer: SigningKey,
+        content_hash: str = "",
+        trust_level: str = "",
+        principal_id: str = "",
+        task_id: Optional[str] = None,
+        goal_id: Optional[str] = None,
+        recorded_at: Optional[str] = None,
+    ) -> str:
+        nid = node_id_for(kind, ref_id)
+        if self._provenance_node_ids is None:
+            self._provenance_node_ids = set()
+        if nid in self._provenance_node_ids:
+            return nid
+        existing = self.storage.conn.execute(
+            "SELECT 1 FROM provenance_nodes WHERE node_id = ?",
+            (nid,),
+        ).fetchone()
+        if existing is not None:
+            self._provenance_node_ids.add(nid)
+            return nid
+        stamp = recorded_at or utc_now().isoformat()
+        self.storage.conn.execute(
+            """
+            INSERT INTO provenance_nodes (
+                node_id, kind, ref_id, content_hash, trust_level,
+                principal_id, task_id, goal_id, recorded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                nid,
+                kind,
+                ref_id,
+                content_hash or "",
+                trust_level or "",
+                principal_id or "",
+                task_id,
+                goal_id,
+                stamp,
+            ),
+        )
+        self._provenance_batch_nodes.append(
+            {
+                "node_id": nid,
+                "kind": kind,
+                "ref_id": ref_id,
+                "content_hash": content_hash or "",
+                "trust_level": trust_level or "",
+                "principal_id": principal_id or "",
+                "task_id": task_id,
+                "goal_id": goal_id,
+            }
+        )
+        self._provenance_node_ids.add(nid)
+        return nid
+
+    def _record_provenance_edge(
+        self,
+        *,
+        src_node_id: str,
+        dst_node_id: str,
+        influence_type: str,
+        evidence: str,
+        signer: SigningKey,
+        task_id: Optional[str] = None,
+        goal_id: Optional[str] = None,
+        confidence: Optional[float] = None,
+    ) -> str:
+        edge_id = _new_id("ped")
+        stamp = utc_now().isoformat()
+        conf = float(confidence if confidence is not None else influence_confidence(influence_type))
+        self.storage.conn.execute(
+            """
+            INSERT INTO provenance_edges (
+                edge_id, src_node_id, dst_node_id, influence_type, evidence,
+                confidence, claims_llm_influence, recorded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+            """,
+            (
+                edge_id,
+                src_node_id,
+                dst_node_id,
+                influence_type,
+                evidence,
+                conf,
+                stamp,
+            ),
+        )
+        self._provenance_batch_edges.append(
+            {
+                "edge_id": edge_id,
+                "src_node_id": src_node_id,
+                "dst_node_id": dst_node_id,
+                "influence_type": influence_type,
+                "evidence": evidence,
+                "confidence": conf,
+                "claims_llm_influence": False,
+            }
+        )
+        return edge_id
+
+    def _take_provenance_batch(self) -> Dict[str, Any]:
+        payload = {
+            "nodes": list(self._provenance_batch_nodes),
+            "edges": list(self._provenance_batch_edges),
+        }
+        self._provenance_batch_nodes = []
+        self._provenance_batch_edges = []
+        return payload
+
+    def _record_input_provenance_graph(
+        self, *, rec: InputProvenance, signer: SigningKey
+    ) -> Dict[str, Any]:
+        trust = rec.source_type.value
+        inp_node = self._ensure_provenance_node(
+            kind="input",
+            ref_id=rec.input_id,
+            signer=signer,
+            content_hash=rec.content_hash,
+            trust_level=trust,
+            principal_id=rec.recorded_by,
+            task_id=rec.task_id,
+            goal_id=rec.goal_id,
+            recorded_at=rec.recorded_at.isoformat(),
+        )
+        task_node = self._ensure_provenance_node(
+            kind="task",
+            ref_id=rec.task_id,
+            signer=signer,
+            principal_id=rec.recorded_by,
+            task_id=rec.task_id,
+            goal_id=rec.goal_id,
+        )
+        self._ensure_provenance_node(
+            kind="principal",
+            ref_id=rec.recorded_by,
+            signer=signer,
+            principal_id=rec.recorded_by,
+            task_id=rec.task_id,
+            goal_id=rec.goal_id,
+        )
+        influence = (
+            InfluenceType.INHERITED.value if rec.tainted else InfluenceType.UNVERIFIED.value
+        )
+        evidence = "task_scope_taint" if rec.tainted else "context_presence"
+        self._record_provenance_edge(
+            src_node_id=inp_node,
+            dst_node_id=task_node,
+            influence_type=influence,
+            evidence=evidence,
+            signer=signer,
+            task_id=rec.task_id,
+            goal_id=rec.goal_id,
+        )
+        return self._take_provenance_batch()
+
+    def _record_handoff_provenance(
+        self,
+        *,
+        task: Task,
+        handoff: Handoff,
+        parent_task_id: Optional[str],
+        tainted: bool,
+        taint_source_ids: Sequence[str],
+        signer: SigningKey,
+    ) -> Dict[str, Any]:
+        task_node = self._ensure_provenance_node(
+            kind="task",
+            ref_id=task.task_id,
+            signer=signer,
+            principal_id=task.to_principal_id,
+            task_id=task.task_id,
+            goal_id=task.goal_id,
+            recorded_at=task.created_at.isoformat(),
+        )
+        hof_node = self._ensure_provenance_node(
+            kind="handoff",
+            ref_id=handoff.handoff_id,
+            signer=signer,
+            principal_id=handoff.from_principal_id,
+            task_id=task.task_id,
+            goal_id=task.goal_id,
+            recorded_at=handoff.created_at.isoformat(),
+        )
+        self._ensure_provenance_node(
+            kind="principal",
+            ref_id=task.from_principal_id,
+            signer=signer,
+            principal_id=task.from_principal_id,
+            goal_id=task.goal_id,
+        )
+        self._ensure_provenance_node(
+            kind="principal",
+            ref_id=task.to_principal_id,
+            signer=signer,
+            principal_id=task.to_principal_id,
+            goal_id=task.goal_id,
+        )
+        self._record_provenance_edge(
+            src_node_id=hof_node,
+            dst_node_id=task_node,
+            influence_type=InfluenceType.INHERITED.value,
+            evidence="handoff_taint" if tainted else "handoff_assignment",
+            signer=signer,
+            task_id=task.task_id,
+            goal_id=task.goal_id,
+        )
+        if parent_task_id:
+            parent_node = self._ensure_provenance_node(
+                kind="task",
+                ref_id=parent_task_id,
+                signer=signer,
+                task_id=parent_task_id,
+                goal_id=task.goal_id,
+            )
+            self._record_provenance_edge(
+                src_node_id=parent_node,
+                dst_node_id=task_node,
+                influence_type=InfluenceType.INHERITED.value,
+                evidence="handoff_taint" if tainted else "handoff_parent",
+                signer=signer,
+                task_id=task.task_id,
+                goal_id=task.goal_id,
+            )
+            for rec in self.list_inputs(task_id=parent_task_id):
+                inp_node = self._ensure_provenance_node(
+                    kind="input",
+                    ref_id=rec.input_id,
+                    signer=signer,
+                    content_hash=rec.content_hash,
+                    trust_level=rec.source_type.value,
+                    principal_id=rec.recorded_by,
+                    task_id=rec.task_id,
+                    goal_id=rec.goal_id,
+                    recorded_at=rec.recorded_at.isoformat(),
+                )
+                self._record_provenance_edge(
+                    src_node_id=inp_node,
+                    dst_node_id=task_node,
+                    influence_type=(
+                        InfluenceType.INHERITED.value
+                        if rec.tainted
+                        else InfluenceType.UNVERIFIED.value
+                    ),
+                    evidence="handoff_taint" if rec.tainted else "context_presence",
+                    signer=signer,
+                    task_id=task.task_id,
+                    goal_id=task.goal_id,
+                )
+        for sid in taint_source_ids:
+            if sid.startswith(("principal:", "handoff:", "draft:")):
+                continue
+            src_kind = "memory" if str(sid).startswith("mem") else "input"
+            src_node = node_id_for(src_kind, sid)
+            exists = self.storage.conn.execute(
+                "SELECT 1 FROM provenance_nodes WHERE node_id = ?", (src_node,)
+            ).fetchone()
+            if exists is None:
+                src_node = self._ensure_provenance_node(
+                    kind="input",
+                    ref_id=sid,
+                    signer=signer,
+                    task_id=task.task_id,
+                    goal_id=task.goal_id,
+                    trust_level="untrusted",
+                )
+            self._record_provenance_edge(
+                src_node_id=src_node,
+                dst_node_id=task_node,
+                influence_type=InfluenceType.INHERITED.value,
+                evidence="handoff_taint",
+                signer=signer,
+                task_id=task.task_id,
+                goal_id=task.goal_id,
+            )
+        return self._take_provenance_batch()
+
+    def _record_action_provenance(
+        self,
+        *,
+        action: Action,
+        observed_input_ids: Sequence[str],
+        signer: SigningKey,
+    ) -> Dict[str, Any]:
+        action_node = self._ensure_provenance_node(
+            kind="action",
+            ref_id=action.action_id,
+            signer=signer,
+            content_hash=action.content_hash,
+            principal_id=action.created_by,
+            task_id=action.task_id,
+            goal_id=action.goal_id,
+            recorded_at=action.created_at.isoformat(),
+        )
+        task_node = self._ensure_provenance_node(
+            kind="task",
+            ref_id=action.task_id,
+            signer=signer,
+            principal_id=action.created_by,
+            task_id=action.task_id,
+            goal_id=action.goal_id,
+        )
+        self._record_provenance_edge(
+            src_node_id=task_node,
+            dst_node_id=action_node,
+            influence_type=InfluenceType.INHERITED.value,
+            evidence="task_scope_taint" if action.tainted else "task_scope",
+            signer=signer,
+            task_id=action.task_id,
+            goal_id=action.goal_id,
+        )
+        observed = set(observed_input_ids)
+        taint_ids = set(action.taint_source_ids)
+        ancestor_ids = set(self._task_ancestor_ids(action.task_id))
+        scope_inputs: List[InputProvenance] = []
+        seen: set[str] = set()
+        for tid in ancestor_ids:
+            for rec in self.list_inputs(task_id=tid):
+                if rec.input_id not in seen:
+                    seen.add(rec.input_id)
+                    scope_inputs.append(rec)
+        for rec in self.list_inputs(goal_id=action.goal_id):
+            if rec.input_id not in seen:
+                seen.add(rec.input_id)
+                scope_inputs.append(rec)
+        for rec in scope_inputs:
+            if rec.input_id in observed:
+                influence = InfluenceType.OBSERVED_DATA_FLOW.value
+                evidence = "content_hash_match"
+            elif rec.input_id in taint_ids or rec.tainted:
+                influence = InfluenceType.INHERITED.value
+                evidence = "task_scope_taint"
+            elif rec.task_id in ancestor_ids:
+                influence = InfluenceType.UNVERIFIED.value
+                evidence = "context_presence"
+            else:
+                continue
+            inp_node = self._ensure_provenance_node(
+                kind="input",
+                ref_id=rec.input_id,
+                signer=signer,
+                content_hash=rec.content_hash,
+                trust_level=rec.source_type.value,
+                principal_id=rec.recorded_by,
+                task_id=rec.task_id,
+                goal_id=rec.goal_id,
+                recorded_at=rec.recorded_at.isoformat(),
+            )
+            self._record_provenance_edge(
+                src_node_id=inp_node,
+                dst_node_id=action_node,
+                influence_type=influence,
+                evidence=evidence,
+                signer=signer,
+                task_id=action.task_id,
+                goal_id=action.goal_id,
+            )
+        return self._take_provenance_batch()
+
+    def _record_approval_provenance(
+        self, *, approval: Approval, action: Action, signer: SigningKey
+    ) -> Dict[str, Any]:
+        action_node = self._ensure_provenance_node(
+            kind="action",
+            ref_id=action.action_id,
+            signer=signer,
+            content_hash=action.content_hash,
+            principal_id=action.created_by,
+            task_id=action.task_id,
+            goal_id=action.goal_id,
+        )
+        apr_node = self._ensure_provenance_node(
+            kind="approval",
+            ref_id=approval.approval_id,
+            signer=signer,
+            content_hash=approval.content_hash,
+            trust_level=approval.decision.value,
+            principal_id=approval.approver_id,
+            task_id=action.task_id,
+            goal_id=action.goal_id,
+            recorded_at=approval.decided_at.isoformat(),
+        )
+        self._ensure_provenance_node(
+            kind="principal",
+            ref_id=approval.approver_id,
+            signer=signer,
+            principal_id=approval.approver_id,
+            trust_level="human",
+            goal_id=action.goal_id,
+        )
+        self._record_provenance_edge(
+            src_node_id=action_node,
+            dst_node_id=apr_node,
+            influence_type="approval",
+            evidence="human_approval",
+            signer=signer,
+            task_id=action.task_id,
+            goal_id=action.goal_id,
+            confidence=1.0,
+        )
+        return self._take_provenance_batch()
+
+    def _assert_provenance_readable(self) -> None:
+        if getattr(self.policy, "fail_closed_on_tamper", True):
+            ok, _count, reason = self.verify_chain()
+            if not ok:
+                raise LedgerIntegrityError(
+                    "Provenance query blocked: ledger verification failed "
+                    f"(fail closed): {reason}"
+                )
+
+    def _load_persisted_provenance_graph(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        nodes = [
+            {
+                "node_id": r["node_id"],
+                "kind": r["kind"],
+                "ref_id": r["ref_id"],
+                "content_hash": r["content_hash"] or "",
+                "trust_level": r["trust_level"] or "",
+                "principal_id": r["principal_id"] or "",
+                "task_id": r["task_id"],
+                "goal_id": r["goal_id"],
+                "recorded_at": r["recorded_at"],
+            }
+            for r in self.storage.conn.execute(
+                "SELECT * FROM provenance_nodes ORDER BY recorded_at ASC, node_id ASC"
+            ).fetchall()
+        ]
+        edges = [
+            {
+                "edge_id": r["edge_id"],
+                "src_node_id": r["src_node_id"],
+                "dst_node_id": r["dst_node_id"],
+                "influence_type": r["influence_type"],
+                "evidence": r["evidence"],
+                "confidence": float(r["confidence"]),
+                "claims_llm_influence": bool(r["claims_llm_influence"]),
+                "recorded_at": r["recorded_at"],
+            }
+            for r in self.storage.conn.execute(
+                "SELECT * FROM provenance_edges ORDER BY recorded_at ASC, edge_id ASC"
+            ).fetchall()
+        ]
+        return nodes, edges
+
+    def export_provenance_graph(
+        self,
+        *,
+        action_id: Optional[str] = None,
+        input_id: Optional[str] = None,
+        agent_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+        since: Optional[str] = None,
+        until: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Return the persistent causal provenance graph, optionally filtered."""
+        return self.trace_provenance(
+            action_id=action_id,
+            input_id=input_id,
+            agent_id=agent_id,
+            task_id=task_id,
+            since=since,
+            until=until,
+        )
+
+    def trace_provenance(
+        self,
+        *,
+        action_id: Optional[str] = None,
+        input_id: Optional[str] = None,
+        agent_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+        since: Optional[str] = None,
+        until: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Forensic query: which untrusted input reached an action, through which agents, and who approved it.
+
+        Missing action or input ids fail closed. Context presence is labeled
+        ``unverified`` and is never reported as LLM reasoning influence.
+        """
+        self._assert_provenance_readable()
+        query = {
+            "action_id": action_id,
+            "input_id": input_id,
+            "agent_id": agent_id,
+            "task_id": task_id,
+            "since": since,
+            "until": until,
+        }
+        if action_id:
+            if self.get_action(action_id) is None:
+                raise NotFoundError(f"Action not found: {action_id}")
+        if input_id:
+            row = self.storage.conn.execute(
+                "SELECT input_id FROM input_provenance WHERE input_id = ?", (input_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Input not found: {input_id}")
+        if task_id and self.get_task(task_id) is None:
+            raise NotFoundError(f"Task not found: {task_id}")
+        if agent_id and self.get_principal(agent_id) is None:
+            raise NotFoundError(f"Principal not found: {agent_id}")
+
+        nodes, edges = self._load_persisted_provenance_graph()
+        since_dt = parse_time_bound(since)
+        until_dt = parse_time_bound(until)
+        nodes, edges = filter_graph_by_time(nodes, edges, since=since_dt, until=until_dt)
+
+        if action_id or input_id or agent_id or task_id:
+            selected_ids: set[str] = set()
+            seed: List[str] = []
+            if action_id:
+                seed.append(node_id_for("action", action_id))
+            if input_id:
+                seed.append(node_id_for("input", input_id))
+            if task_id:
+                seed.append(node_id_for("task", task_id))
+            if agent_id:
+                seed.append(node_id_for("principal", agent_id))
+                for node in nodes:
+                    if node.get("principal_id") == agent_id:
+                        seed.append(node["node_id"])
+            adjacency: Dict[str, set[str]] = {}
+            for edge in edges:
+                adjacency.setdefault(edge["src_node_id"], set()).add(edge["dst_node_id"])
+                adjacency.setdefault(edge["dst_node_id"], set()).add(edge["src_node_id"])
+            stack = list(seed)
+            while stack:
+                cur = stack.pop()
+                if cur in selected_ids:
+                    continue
+                selected_ids.add(cur)
+                stack.extend(adjacency.get(cur, ()))
+            nodes = [n for n in nodes if n["node_id"] in selected_ids]
+            node_ids = {n["node_id"] for n in nodes}
+            edges = [
+                e
+                for e in edges
+                if e["src_node_id"] in node_ids and e["dst_node_id"] in node_ids
+            ]
+
+        payload = empty_trace_payload(query=query)
+        payload["nodes"] = nodes
+        payload["edges"] = edges
+        payload["claims_llm_influence"] = False
+        payload["honesty"] = HONESTY_NOTICE
+        payload["format"] = PROVENANCE_FORMAT
+        payload["schema_version"] = PROVENANCE_SCHEMA_VERSION
+
+        untrusted = [
+            n
+            for n in nodes
+            if n.get("kind") == "input" and n.get("trust_level") == "untrusted"
+        ]
+        agents = unique_preserve(
+            n.get("principal_id") or ""
+            for n in nodes
+            if n.get("kind") in {"principal", "action", "task", "handoff", "input"}
+            and n.get("principal_id")
+        )
+        approvals = []
+        for node in nodes:
+            if node.get("kind") != "approval":
+                continue
+            approvals.append(
+                {
+                    "approval_id": node.get("ref_id"),
+                    "approver_id": node.get("principal_id"),
+                    "decision": node.get("trust_level"),
+                    "content_hash": node.get("content_hash"),
+                }
+            )
+        influence_types = unique_preserve(
+            e.get("influence_type") or ""
+            for e in edges
+            if e.get("influence_type")
+            in {
+                InfluenceType.OBSERVED_DATA_FLOW.value,
+                InfluenceType.INHERITED.value,
+                InfluenceType.UNVERIFIED.value,
+            }
+        )
+        reaching = []
+        if action_id:
+            action_node = node_id_for("action", action_id)
+            inbound = {
+                e["src_node_id"]: e
+                for e in edges
+                if e["dst_node_id"] == action_node
+            }
+            for node in untrusted:
+                edge = inbound.get(node["node_id"])
+                if edge is None:
+                    continue
+                reaching.append(
+                    {
+                        "input_id": node["ref_id"],
+                        "content_hash": node.get("content_hash"),
+                        "producing_principal": node.get("principal_id"),
+                        "influence_type": edge.get("influence_type"),
+                        "evidence": edge.get("evidence"),
+                        "confidence": edge.get("confidence"),
+                        "claims_llm_influence": False,
+                    }
+                )
+        payload["untrusted_inputs"] = untrusted
+        payload["agents"] = agents
+        payload["approvals"] = approvals
+        payload["answer"] = {
+            "untrusted_inputs_reaching_action": reaching,
+            "intermediate_agents": agents,
+            "human_approvers": unique_preserve(
+                a.get("approver_id") or "" for a in approvals if a.get("decision") == "approved"
+            ),
+            "influence_types_present": influence_types,
+        }
+        return payload

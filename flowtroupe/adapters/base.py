@@ -126,9 +126,11 @@ class AdapterBridge:
         task_id: Optional[str] = None,
         side_effect_tools: Optional[Mapping[str, ActionType | str] | Sequence[str]] = None,
         target_extractor: Optional[Callable[[str, Any], str]] = None,
-        taint_tool_outputs: bool = False,
+        taint_tool_outputs: bool = True,
         untrusted_tools: Optional[Sequence[str]] = None,
+        trusted_tools: Optional[Sequence[str]] = None,
         read_only_tools: Optional[Sequence[str]] = None,
+        record_tool_provenance: bool = True,
         metrics_config: Optional[MetricsConfig] = None,
     ) -> None:
         self.ledger = ledger
@@ -147,9 +149,15 @@ class AdapterBridge:
             str(t).strip().lower() for t in (read_only_tools or ())
         }
         self.target_extractor = target_extractor or _extract_target
+        # Default is opt-out: wrapped tool outputs record data-flow provenance
+        # and taint subsequent actions unless the tool is declared trusted or read-only.
         self.taint_tool_outputs = taint_tool_outputs
+        self.record_tool_provenance = record_tool_provenance
         self.untrusted_tools: Set[str] = {
             str(t).strip().lower() for t in (untrusted_tools or ())
+        }
+        self.trusted_tools: Set[str] = {
+            str(t).strip().lower() for t in (trusted_tools or ())
         }
         self._current_task_id: Optional[str] = task_id
         self.recorded_actions: list[Action] = []
@@ -324,6 +332,9 @@ class AdapterBridge:
             raise ApprovalRequiredError(
                 f"FlowTroupe gate failed closed while hashing tool {name!r}: {exc}"
             ) from exc
+        observed_input_ids = self.ledger.observed_input_ids_for_value(
+            tid, content, goal_id=self.goal_id
+        )
 
         matches = self._matching_gated_actions(
             task_id=tid, tool_name=name, content_hash=content_hash
@@ -357,6 +368,7 @@ class AdapterBridge:
                     content=content,
                     actor=self.actor,
                     submit_for_approval=True,
+                    input_ids=observed_input_ids or None,
                 )
             except Exception as exc:
                 self.last_gate_outcome = "error"
@@ -396,16 +408,43 @@ class AdapterBridge:
         task_id: Optional[str] = None,
         is_error: bool = False,
     ) -> None:
-        """Record tool output as untrusted input (when configured) and/or downstream outcome."""
+        """Record tool-output data-flow provenance (hash only) and a redacted outcome.
+
+        Provenance is recorded by default. Outputs are untrusted unless the tool is
+        declared trusted or read-only, or the operator opts out with
+        ``taint_tool_outputs=False``. This is observable data-flow, not proof of
+        LLM reasoning influence. Raw tool output is hashed and is not stored on
+        the provenance record.
+        """
         tid = task_id or self.ensure_task(title=f"tool:{tool_name}")
         low = tool_name.strip().lower()
-        if self.taint_tool_outputs or low in self.untrusted_tools:
+        if self.record_tool_provenance:
+            trust = self._tool_output_trust_level(low)
+            source_type = (
+                InputSourceType.UNTRUSTED
+                if trust == "untrusted"
+                else InputSourceType.TRUSTED
+            )
+            hashed_content = (
+                result
+                if isinstance(result, (str, dict, list, int, float, bool))
+                else str(result)
+            )
             self.ledger.record_input(
                 task_id=tid,
-                source_type=InputSourceType.UNTRUSTED,
+                source_type=source_type,
                 source_label=f"tool:{tool_name}",
-                content=result if isinstance(result, (str, dict, list, int, float, bool)) else str(result),
+                content=hashed_content,
                 actor=self.actor,
+                metadata={
+                    "trust_level": trust,
+                    "producing_principal": self.actor.principal_id,
+                    "tool": tool_name,
+                    "adapter": self.adapter_name,
+                    "error": bool(is_error),
+                    "data_flow": "tool_output",
+                },
+                _allow_adapter_trusted=(source_type == InputSourceType.TRUSTED),
             )
         redacted = redact_value(json_safe(result))
         preview = redacted if isinstance(redacted, (str, int, float, bool)) or redacted is None else json.dumps(
@@ -420,6 +459,17 @@ class AdapterBridge:
             labels={"tool": tool_name, "error": is_error, "result": preview},
             actor=self.actor,
         )
+
+    def _tool_output_trust_level(self, tool_name_lower: str) -> str:
+        if tool_name_lower in self.untrusted_tools:
+            return "untrusted"
+        if not self.taint_tool_outputs:
+            return "trusted"
+        if tool_name_lower in self.trusted_tools:
+            return "trusted"
+        if tool_name_lower in self.read_only_tools:
+            return "trusted"
+        return "untrusted"
 
     def mark_step_start(self, step_name: str) -> None:
         self._step_started_at[str(step_name)] = time.monotonic()

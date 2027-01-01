@@ -399,7 +399,7 @@ def test_low1_docstring_and_readme_tool_counts_match_real_counts() -> None:
     agent_n = len(AGENT_TOOLS)
     admin_n = len(ADMIN_TOOLS)
     assert agent_n == 23
-    assert admin_n == 18
+    assert admin_n == 20
 
     cli_txt = (root / "flowtroupe" / "cli.py").read_text(encoding="utf-8")
     mcp_txt = (root / "flowtroupe" / "mcp_server.py").read_text(encoding="utf-8")

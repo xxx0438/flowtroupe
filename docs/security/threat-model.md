@@ -138,17 +138,17 @@ Severity uses impact on those three questions:
 
 **Attack surface:** Untrusted email, web, tool output, file handoff content, shared memory.
 
-**Preconditions:** Untrusted content is recorded as input, or an adapter is configured to taint tool outputs. If untrusted content is never recorded, taint does not fire.
+**Preconditions:** Untrusted content is recorded as input, or a wrapped adapter records tool-output provenance (the default). If untrusted content is never recorded, taint does not fire.
 
 **Scenario:** Injected instructions cause an agent to draft an outbound send.
 
-**Existing mitigation:** Untrusted inputs taint the task and principal; tainted actions escalate; `require_untainted` permissions fail; late taint invalidates a prior approval. Tests: `tests/test_v030_security_and_provenance.py::test_taint_tracking_and_require_untainted_permission_gate`, `tests/test_v041_structural_hardening.py::test_v041_high1_late_untrusted_input_and_tainted_memory_read_blocked_at_execute`, `tests/test_v042_principal_taint_and_default_deny.py::test_low2_approval_invalidated_when_taint_changes_after_approval`.
+**Existing mitigation:** Untrusted inputs taint the task and principal; tainted actions escalate; `require_untainted` permissions fail; late taint invalidates a prior approval. Wrapped adapter outputs record hash-only provenance by default. Forensic queries label `observed_data_flow`, `inherited`, and `unverified` separately and never claim LLM reasoning influence. Tests: `tests/test_v030_security_and_provenance.py::test_taint_tracking_and_require_untainted_permission_gate`, `tests/test_v041_structural_hardening.py::test_v041_high1_late_untrusted_input_and_tainted_memory_read_blocked_at_execute`, `tests/test_v042_principal_taint_and_default_deny.py::test_low2_approval_invalidated_when_taint_changes_after_approval`, `tests/test_p0_causal_provenance.py`.
 
-**Remaining risk:** High if operators treat taint as complete prompt-injection defense. Recording is not automatic for every model context token. Taint does not prove semantic influence. An agent can omit `record_input`. Default adapters do not taint tool outputs.
+**Remaining risk:** High if operators treat taint as complete prompt-injection defense. Recording is not automatic for every model context token. Taint does not prove semantic influence. An agent can omit `record_input` on unwrapped paths. Operators can opt out with `taint_tool_outputs=False` or declare a tool trusted.
 
-**Test coverage:** Strong for recorded provenance. No test that unrecorded context is detected.
+**Test coverage:** Strong for recorded provenance, default adapter recording, multi-hop handoff, and fail-closed forensic query. No test that unrecorded context is detected.
 
-**Planned mitigation:** Causal lineage with explicit observable versus inferred influence; adapter defaults that record tool-output provenance; never claim that context presence equals reasoning influence.
+**Planned mitigation:** Keep influence labels honest; do not treat context presence as reasoning influence.
 
 ### 8. Handoff spoofing
 
@@ -324,7 +324,7 @@ Severity uses impact on those three questions:
 3. **High** — Compromised agent runtime can remove in-process wrappers.
 4. **High** — Stolen agent keys impersonate the principal; keys are not HSM-backed.
 5. **High** — Evidence verification still trusts the FlowTroupe library and the live database.
-6. **High** — Taint is incomplete unless provenance is recorded; it is not semantic influence proof.
+6. **High** — Taint is incomplete unless provenance is recorded; it is not semantic influence proof. Adapter defaults now record wrapped tool outputs, but unwrapped context remains invisible.
 7. **High** — Agents typically hold tool credentials; FlowTroupe does not broker them.
 8. **Medium** — `fail_closed_on_tamper` can still be disabled; that remains an explicit operator choice.
 9. **Medium** — Adapter claim-before-I/O can record `executed` without a completed side effect.

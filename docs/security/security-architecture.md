@@ -56,6 +56,7 @@ External systems FlowTroupe should integrate with, not replace:
 | SQLite / Postgres | `flowtroupe/storage.py`, `postgres_storage.py` | Append-only events, `verify_chain` |
 | Permissions and policy | `flowtroupe/permissions.py`, `policy.py`, `permission_templates.py`, `policy_dry_run.py` | Grants, block/shadow/dry-run |
 | Taint | `flowtroupe/taint.py`, `task_taint_cache.py` | Sticky provenance |
+| Causal provenance | `flowtroupe/provenance.py`, `ledger.py` | Hash-only graph, forensic query, influence labels |
 | Console identity | `flowtroupe/users.py`, `ui_web.py`, `ui_ops.py`, `ui_mobile.py` | RBAC, sessions, approvals |
 | Adapters | `flowtroupe/adapters/` | Framework wraps and Claude Code hooks |
 | Protocols | `flowtroupe/mcp_server.py`, `a2a.py`, `agent_report.py` | MCP, A2A, `/v1/record` |
@@ -76,6 +77,7 @@ Controls are preventive (stop or constrain), detective (notice), or evidentiary 
 | Content-hash bind | `compute_action_hash`, approval and execute | Covers stored action, not unwrapped I/O |
 | Permission target matching fail-closed | `permissions.target_matches` | Best-effort target extraction in adapters |
 | Taint escalation | `TaintEngine`, `require_untainted` | Requires recorded provenance |
+| Default adapter tool-output provenance | `AdapterBridge.record_tool_result` | Unwrapped tools stay outside the adapter |
 | Adapter wrap fail-closed | `invoke_gated` | Bypass if wrap is absent |
 | Claude Code deny exit 2 + `onFailure: block` | `claude_code.py`, settings snippet | Bypass if hooks are not installed |
 | Console RBAC, CSRF, Host allowlist, lockout | `users.py`, `ui_web.py` | Session theft after unlock |
@@ -109,6 +111,7 @@ Controls are preventive (stop or constrain), detective (notice), or evidentiary 
 | HTML/PDF reports | `export_run.py` | Human view, not an independent verifier |
 | Offline audit package v1 | `audit_package.py`, `flowtroupe-verify` | Independent of the live DB; still trusts the verifier implementation the auditor runs |
 | OCSF / OTLP export | `siem.py`, `otel.py` | Copies of ledger facts |
+| Provenance graph export | `flowtroupe provenance export` | Investigation aid; not proof of LLM influence |
 
 ## Enforcement model (honest)
 
@@ -202,7 +205,7 @@ Application timestamps are not independent timestamps. Signed time proves the si
 
 ## Current fail-closed behavior
 
-- Execute, HumanOps writes, CLI `approve` / `reject`, and `record_approval` halt when `verify_chain` fails (default).
+- Execute, HumanOps writes, CLI `approve` / `reject`, `record_approval`, and provenance queries halt when `verify_chain` fails (default).
 - Adapter gate errors become `ApprovalRequiredError`.
 - Unknown event types fail verification.
 - Unknown actor kinds are treated as agents.

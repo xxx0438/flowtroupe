@@ -41,9 +41,20 @@ def test_adapter_bridge_gates_side_effects_and_leaves_humans_ungated() -> None:
             read_only_tools=["search_docs"],
         )
 
-        # Non-side-effect tool is allowed without drafting an action
+        # Read-only tools record trusted provenance and do not taint by default.
         assert bridge.gate_tool_call("search_docs", {"query": "refund policy"}) is None
-        bridge.record_tool_result("search_docs", "untrusted doc text")
+        bridge.record_tool_result("search_docs", "trusted lookup text")
+        assert ledger.get_principal("agent_mail").tainted is False
+
+        lookup = AdapterBridge(
+            ledger,
+            actor=keys["agent_mail"],
+            goal_id=goal_id,
+            task_id=task_id,
+            untrusted_tools=["fetch_page"],
+            read_only_tools=["fetch_page"],
+        )
+        lookup.record_tool_result("fetch_page", "untrusted doc text")
         assert ledger.get_principal("agent_mail").tainted is True
 
         # Side-effect tool without permission is blocked BEFORE execution

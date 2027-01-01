@@ -8,6 +8,15 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
 
 ## [Unreleased]
 
+### Added
+- Causal provenance graph and forensic query: adapter tool outputs record hash-only provenance by default. `flowtroupe provenance trace` / `export` (JSON, GraphML, DOT), the console Provenance page, and Admin MCP `admin_provenance_trace` / `admin_export_provenance` answer which untrusted input reached an action, through which agents, and which human approved it. Influence is labeled `observed_data_flow`, `inherited`, or `unverified`. Admin MCP surface is now 20 tools; agent MCP surface stays at 23 tools. See [`docs/security/causal-provenance.md`](docs/security/causal-provenance.md).
+
+### Changed
+- Adapter tool outputs taint subsequent actions by default unless the tool is declared trusted or read-only, or the operator sets `taint_tool_outputs=False`. More actions may escalate to human approval.
+
+### Security
+- Provenance records are signed ledger events covered by `verify_chain`. Provenance queries fail closed on tamper. Context presence is never reported as LLM reasoning influence.
+
 ## [0.12.0] - 2027-01-02
 
 ### Added

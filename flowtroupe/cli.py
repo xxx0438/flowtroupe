@@ -751,7 +751,7 @@ def mcp(
 @click.option("--key-file", envvar="FLOWTROUPE_KEY_FILE", required=True)
 @click.pass_context
 def admin_mcp(ctx: click.Context, principal_id: str, key_file: str) -> None:
-    """Start the FlowTroupe human/admin-only MCP stdio server (18 tools)."""
+    """Start the FlowTroupe human/admin-only MCP stdio server (20 tools)."""
     key = _load_signing_key(principal_id, key_file)
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         server = AdminMCPServer(ledger, key)
@@ -2264,3 +2264,107 @@ def audit_verify(package_dir: str, anchor: Optional[str], as_json: bool) -> None
     if as_json:
         argv.append("--json")
     raise SystemExit(verify_main(argv))
+
+
+def _open_cli_ledger(ctx: click.Context) -> RunLedger:
+    return _open_ledger(
+        ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")
+    )
+
+
+def _fail_closed_provenance(ledger: RunLedger) -> None:
+    if getattr(ledger.policy, "fail_closed_on_tamper", True):
+        ok, _count, reason = ledger.verify_chain()
+        if not ok:
+            raise click.ClickException(
+                "ledger verification failed; provenance query is blocked until the ledger is restored (fail closed): "
+                + str(reason)
+            )
+
+
+@main.group("provenance")
+def provenance_group() -> None:
+    """Forensic causal provenance queries and graph export."""
+
+
+@provenance_group.command("trace")
+@click.option("--action", "action_id", default=None, help="Trace provenance for an action id.")
+@click.option("--input", "input_id", default=None, help="Trace provenance for an input id.")
+@click.option("--agent", "agent_id", default=None, help="Filter by producing or acting principal.")
+@click.option("--task", "task_id", default=None, help="Filter by task id.")
+@click.option("--since", default=None, help="Inclusive ISO-8601 start time.")
+@click.option("--until", default=None, help="Inclusive ISO-8601 end time.")
+@click.pass_context
+def provenance_trace(
+    ctx: click.Context,
+    action_id: Optional[str],
+    input_id: Optional[str],
+    agent_id: Optional[str],
+    task_id: Optional[str],
+    since: Optional[str],
+    until: Optional[str],
+) -> None:
+    """Answer which untrusted input reached an action, through which agents, and who approved it."""
+    if not any([action_id, input_id, agent_id, task_id, since, until]):
+        raise click.ClickException(
+            "Provide --action, --input, --agent, --task, --since, and/or --until"
+        )
+    with _open_cli_ledger(ctx) as ledger:
+        _fail_closed_provenance(ledger)
+        try:
+            result = ledger.trace_provenance(
+                action_id=action_id,
+                input_id=input_id,
+                agent_id=agent_id,
+                task_id=task_id,
+                since=since,
+                until=until,
+            )
+        except Exception as exc:
+            raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+@provenance_group.command("export")
+@click.option("--format", "fmt", type=click.Choice(["json", "graphml", "dot"]), default="json", show_default=True)
+@click.option("--out", "out_path", default=None, help="Optional output file.")
+@click.option("--action", "action_id", default=None)
+@click.option("--input", "input_id", default=None)
+@click.option("--agent", "agent_id", default=None)
+@click.option("--task", "task_id", default=None)
+@click.option("--since", default=None)
+@click.option("--until", default=None)
+@click.pass_context
+def provenance_export(
+    ctx: click.Context,
+    fmt: str,
+    out_path: Optional[str],
+    action_id: Optional[str],
+    input_id: Optional[str],
+    agent_id: Optional[str],
+    task_id: Optional[str],
+    since: Optional[str],
+    until: Optional[str],
+) -> None:
+    """Export the provenance graph as JSON, GraphML, or DOT for incident investigation."""
+    from flowtroupe.provenance import render_provenance_export
+
+    with _open_cli_ledger(ctx) as ledger:
+        _fail_closed_provenance(ledger)
+        try:
+            graph = ledger.export_provenance_graph(
+                action_id=action_id,
+                input_id=input_id,
+                agent_id=agent_id,
+                task_id=task_id,
+                since=since,
+                until=until,
+            )
+            text = render_provenance_export(graph, fmt)
+        except Exception as exc:
+            raise click.ClickException(str(exc)) from exc
+    if out_path:
+        Path(out_path).write_text(text, encoding="utf-8")
+        click.echo(f"Wrote {fmt} provenance graph to {out_path}")
+    else:
+        click.echo(text, nl=False)

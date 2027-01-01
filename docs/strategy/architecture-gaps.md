@@ -142,20 +142,20 @@ Do not claim immutable storage when the underlying administrator can still silen
 
 ## 6. Deep causal lineage
 
-**Current:** partial. Sticky taint and a task-tree `get_causal_chain` exist. A persistent causal graph with an explicit influence model does not.
+**Current:** implemented and tested for recorded data-flow. Sticky taint remains the escalation mechanism. A persistent causal graph with an explicit influence model is stored as signed ledger events. This is not production-validated, and it is not a proof of LLM reasoning influence.
 
 | Requirement | Status |
 | --- | --- |
-| Persistent causal graph | partial (tasks, handoffs, inputs, memory, actions, approvals are stored; not a queryable influence graph) |
+| Persistent causal graph | implemented+tested (`provenance_nodes` / `provenance_edges`, reconciled by `verify_chain`) |
 | Propagate taint across handoffs | implemented+tested |
-| Causal references from inputs to outputs | partial (taint source ids, bounded to 16 stored ids plus a summary hash) |
-| Provenance without unnecessary raw sensitive data | partial (inputs store content hashes; `actions.content_json` still stores payloads) |
-| Multiple taint sources | implemented (bounded list + summary) |
-| Direct vs inherited vs unverified influence | missing |
-| Preserve provenance across framework adapters | partial (adapters can record inputs; default does not taint tool outputs) |
+| Causal references from inputs to outputs | implemented+tested (hash match on observable arguments; taint source ids remain bounded to 16 plus a summary hash) |
+| Provenance without unnecessary raw sensitive data | implemented+tested for the provenance graph (content hashes only; `actions.content_json` still stores payloads) |
+| Multiple taint sources | implemented+tested |
+| Direct vs inherited vs unverified influence | implemented+tested (`observed_data_flow`, `inherited`, `unverified`) |
+| Preserve provenance across framework adapters | implemented+tested (tool outputs record provenance by default; opt-out via `taint_tool_outputs=False`) |
 | Escalate risky tainted operations | implemented+tested |
-| Export provenance graph for investigation | partial (`get_causal_chain`, SIEM timeline) |
-| Forensic queries by input, agent, task, action, time range | partial (list APIs; no dedicated forensic query) |
+| Export provenance graph for investigation | implemented+tested (JSON, GraphML, DOT) |
+| Forensic queries by input, agent, task, action, time range | implemented+tested (`flowtroupe provenance trace`) |
 
 **Required honesty:** appearance of an input in model context is not proof that the input influenced reasoning. The target model must separate:
 
@@ -169,7 +169,7 @@ The question the system should eventually answer:
 
 > Which untrusted input influenced this agent action, through which intermediate agents, and which human approved the resulting action?
 
-Today it can answer a weaker question: which recorded untrusted sources tainted this task or principal, and which human approved the action.
+The implemented query answers a recorded-graph version of that question: which untrusted input reached this action, through which agents, and which human approved it. It does not claim that the input influenced LLM reasoning merely because it was present in context.
 
 ## 7. Enterprise identity
 

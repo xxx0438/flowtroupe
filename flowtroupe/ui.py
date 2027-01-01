@@ -588,6 +588,7 @@ _APP_VIEWS = {
     "/approvals": "approvals",
     "/manage": "manage",
     "/coverage": "coverage",
+    "/provenance": "provenance",
     "/users": "users",
     "/log": "log",
 }
@@ -1740,6 +1741,44 @@ def _handle_read_app(self: "_UIRequestHandler", head_only: bool = False) -> None
                 _send_bytes(self, HTTPStatus.OK, "text/plain; charset=utf-8", raw, head_only=head_only)
             else:
                 self._send_json(HTTPStatus.OK, report, head_only=head_only)
+            return
+        if path == "/api/provenance":
+            if getattr(ledger.policy, "fail_closed_on_tamper", True):
+                ok, _count, _reason = ledger.verify_chain()
+                if not ok:
+                    self._send_json(
+                        HTTPStatus.CONFLICT,
+                        {
+                            "error": "LedgerIntegrityError: ledger verification failed; provenance query is blocked until the ledger is restored (fail closed).",
+                        },
+                        head_only=head_only,
+                    )
+                    return
+            try:
+                graph = ledger.trace_provenance(
+                    action_id=_first_param(qs, "action_id") or _first_param(qs, "action"),
+                    input_id=_first_param(qs, "input_id") or _first_param(qs, "input"),
+                    agent_id=_first_param(qs, "agent_id") or _first_param(qs, "agent"),
+                    task_id=_first_param(qs, "task_id") or _first_param(qs, "task"),
+                    since=_first_param(qs, "since"),
+                    until=_first_param(qs, "until"),
+                )
+            except Exception as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": str(exc)},
+                    head_only=head_only,
+                )
+                return
+            fmt = (_first_param(qs, "format") or "json").lower()
+            if fmt in {"graphml", "dot"}:
+                from flowtroupe.provenance import render_provenance_export
+
+                raw = render_provenance_export(graph, fmt).encode("utf-8")
+                ctype = "application/graphml+xml; charset=utf-8" if fmt == "graphml" else "text/vnd.graphviz; charset=utf-8"
+                _send_bytes(self, HTTPStatus.OK, ctype, raw, head_only=head_only)
+            else:
+                self._send_json(HTTPStatus.OK, graph, head_only=head_only)
             return
         if path == "/api/policy-dry-run":
             from flowtroupe.policy_dry_run import dry_run_policy, render_dry_run_html
