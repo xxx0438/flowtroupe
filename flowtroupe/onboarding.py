@@ -14,7 +14,6 @@ from __future__ import annotations
 import os
 import re
 import secrets
-import shutil
 import stat
 import sys
 from dataclasses import dataclass, field
@@ -39,6 +38,7 @@ _TEMPLATE_FILES = {
     "blank": "blank.yaml",
 }
 _PRINCIPAL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,62}$")
+_RESERVED_PRINCIPAL_IDS = frozenset({"system_notifier"})
 _ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 _CAPABILITY_ACTIONS = {
     "draft": "other:draft",
@@ -141,6 +141,8 @@ def validate_principal_id(value: str, *, kind: str) -> str:
         )
     if pid in {".", ".."} or "/" in pid or "\\" in pid:
         raise InitError(f"{kind} id {value!r} is not a safe identifier")
+    if pid in _RESERVED_PRINCIPAL_IDS:
+        raise InitError(f"{kind} id {value!r} is reserved")
     return pid
 
 
@@ -161,6 +163,22 @@ def resolve_project_dir(raw: str | Path) -> Path:
     return resolved
 
 
+def _refuse_symlink_chain(root: Path, candidate: Path) -> None:
+    """Refuse candidate or any ancestor under root that is a symlink."""
+    root_r = root.resolve()
+    probe = candidate
+    while True:
+        if probe.is_symlink():
+            raise InitError(f"Refusing symlink path: {probe}")
+        if probe == root_r or probe.parent == probe:
+            break
+        try:
+            probe.relative_to(root_r)
+        except ValueError:
+            break
+        probe = probe.parent
+
+
 def safe_under(root: Path, relative: str | Path) -> Path:
     """Join a relative path under root and refuse escape or symlink destinations."""
     root_r = root.resolve()
@@ -169,8 +187,7 @@ def safe_under(root: Path, relative: str | Path) -> Path:
         candidate = rel
     else:
         candidate = root_r / rel
-    if candidate.exists() and candidate.is_symlink():
-        raise InitError(f"Refusing symlink path: {candidate}")
+    _refuse_symlink_chain(root_r, candidate)
     resolved = candidate.resolve()
     try:
         resolved.relative_to(root_r)
@@ -190,11 +207,66 @@ def generate_console_password(username: str) -> str:
     raise InitError("Could not generate a password that satisfies console policy")
 
 
-def _chmod_dir(path: Path, mode: int) -> None:
-    path.mkdir(parents=True, exist_ok=True)
+def _ensure_private_dir(path: Path, mode: int = 0o700) -> None:
+    """Create a directory at the final mode so keys never sit in a umask window."""
     if path.is_symlink():
         raise InitError(f"Refusing symlink directory: {path}")
-    os.chmod(path, mode)
+    if path.exists():
+        if not path.is_dir():
+            raise InitError(f"Expected directory: {path}")
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.mkdir(path, mode)
+        except FileExistsError:
+            if path.is_symlink() or not path.is_dir():
+                raise InitError(f"Refusing symlink directory: {path}")
+    os.chmod(path, mode, follow_symlinks=False)
+
+
+def _unique_backup_path(path: Path) -> Path:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    backup = path.with_name(path.name + f".bak.{stamp}")
+    suffix = 0
+    while backup.exists() or backup.is_symlink():
+        suffix += 1
+        backup = path.with_name(path.name + f".bak.{stamp}-{suffix}")
+    return backup
+
+
+def _backup_existing(path: Path, backups: List[str], *, mode: Optional[int] = None) -> Path:
+    """Copy an existing file to a unique backup without following symlinks."""
+    if path.is_symlink():
+        raise InitError(f"Refusing to back up symlink: {path}")
+    if not path.is_file():
+        raise InitError(f"Cannot back up missing file: {path}")
+    backup = _unique_backup_path(path)
+    src_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    dst_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        src_fd = os.open(str(path), src_flags)
+    except OSError as exc:
+        raise InitError(f"Refusing to back up {path}: {exc}") from exc
+    try:
+        src_mode = stat.S_IMODE(os.fstat(src_fd).st_mode)
+        dst_mode = src_mode if mode is None else mode
+        try:
+            dst_fd = os.open(str(backup), dst_flags, dst_mode)
+        except OSError as exc:
+            raise InitError(f"Refusing backup path {backup}: {exc}") from exc
+        try:
+            os.fchmod(dst_fd, dst_mode)
+            while True:
+                chunk = os.read(src_fd, 65536)
+                if not chunk:
+                    break
+                os.write(dst_fd, chunk)
+        finally:
+            os.close(dst_fd)
+    finally:
+        os.close(src_fd)
+    backups.append(str(backup))
+    return backup
 
 
 def _write_file(path: Path, content: str, *, mode: int = 0o644, force: bool, backups: List[str]) -> None:
@@ -203,10 +275,7 @@ def _write_file(path: Path, content: str, *, mode: int = 0o644, force: bool, bac
             raise InitError(f"Refusing to overwrite symlink: {path}")
         if not force:
             raise InitError(f"Refusing to overwrite existing file {path} (pass --force to replace with backups)")
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        backup = path.with_name(path.name + f".bak.{stamp}")
-        shutil.copy2(path, backup)
-        backups.append(str(backup))
+        _backup_existing(path, backups, mode=mode)
     path.parent.mkdir(parents=True, exist_ok=True)
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(str(path), flags, mode)
@@ -232,6 +301,26 @@ def _existing_project_files(project_dir: Path) -> List[Path]:
     return found
 
 
+def _capability_list(raw: Any) -> List[str]:
+    if raw is None or raw == "":
+        return []
+    if not isinstance(raw, list):
+        raise InitError("agent capabilities must be a list")
+    return [str(c).strip().lower() for c in raw if str(c).strip()]
+
+
+def _mapping_list(data: Mapping[str, Any], key: str) -> List[Mapping[str, Any]]:
+    raw = data.get(key) or []
+    if not isinstance(raw, list):
+        raise InitError(f"{key} must be a list of mappings")
+    items: List[Mapping[str, Any]] = []
+    for idx, item in enumerate(raw):
+        if not isinstance(item, Mapping):
+            raise InitError(f"{key}[{idx}] must be a mapping")
+        items.append(item)
+    return items
+
+
 def answers_from_mapping(data: Mapping[str, Any], *, project_dir: Optional[Path] = None) -> InitAnswers:
     humans = [
         HumanSpec(
@@ -240,15 +329,15 @@ def answers_from_mapping(data: Mapping[str, Any], *, project_dir: Optional[Path]
             email=str(item.get("email") or "").strip(),
             role=str(item.get("role") or "approver").strip().lower(),
         )
-        for item in (data.get("humans") or [])
+        for item in _mapping_list(data, "humans")
     ]
     agents = [
         AgentSpec(
             id=validate_principal_id(str(item.get("id") or ""), kind="agent"),
             display_name=str(item.get("display_name") or item.get("id") or "").strip(),
-            capabilities=[str(c).strip().lower() for c in (item.get("capabilities") or []) if str(c).strip()],
+            capabilities=_capability_list(item.get("capabilities")),
         )
-        for item in (data.get("agents") or [])
+        for item in _mapping_list(data, "agents")
     ]
     if not humans:
         raise InitError("At least one human is required")
@@ -581,9 +670,14 @@ def _copy_template_handoffs(answers: InitAnswers, handoff_dir: Path) -> None:
         rel = src.relative_to(src_root)
         dest = safe_under(handoff_dir, rel)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists():
+        if dest.exists() or dest.is_symlink():
             continue
-        dest.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(str(dest), flags, 0o644)
+        try:
+            os.write(fd, src.read_text(encoding="utf-8").encode("utf-8"))
+        finally:
+            os.close(fd)
 
 
 def run_init(
@@ -606,7 +700,7 @@ def run_init(
     backups: List[str] = []
     created: List[str] = []
     keys_dir = safe_under(project_dir, "./keys")
-    _chmod_dir(keys_dir, 0o700)
+    _ensure_private_dir(keys_dir, 0o700)
     handoff_dir = safe_under(project_dir, answers.handoff_dir)
     if Path(answers.db_path).is_absolute():
         raise InitError("db_path must be relative to the project directory")
@@ -625,11 +719,10 @@ def run_init(
     _write_file(project_dir / ".env.example", env_text, force=force, backups=backups)
     created.extend(["policy.yaml", "permissions.yaml", "flowtroupe.yaml", ".env.example"])
 
-    if force and db_path.exists():
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        backup = db_path.with_name(db_path.name + f".bak.{stamp}")
-        shutil.copy2(db_path, backup)
-        backups.append(str(backup))
+    if force and (db_path.exists() or db_path.is_symlink()):
+        if db_path.is_symlink():
+            raise InitError(f"Refusing to overwrite symlink ledger: {db_path}")
+        _backup_existing(db_path, backups, mode=0o600)
         db_path.unlink()
 
     admin = _admin_human(answers)
@@ -665,14 +758,13 @@ def run_init(
         path = keys_dir / f"{pid}.pem"
         if path.exists() and not force:
             raise InitError(f"Refusing to overwrite existing key {path}")
+        if path.is_symlink():
+            raise InitError(f"Refusing to overwrite symlink key {path}")
         if path.exists() and force:
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            backup = path.with_name(path.name + f".bak.{stamp}")
-            shutil.copy2(path, backup)
-            backups.append(str(backup))
+            _backup_existing(path, backups, mode=0o600)
         key.save(path)
-        os.chmod(path, 0o600)
-    os.chmod(keys_dir, 0o700)
+        os.chmod(path, 0o600, follow_symlinks=False)
+    os.chmod(keys_dir, 0o700, follow_symlinks=False)
     _copy_template_handoffs(answers, handoff_dir)
 
     env_names = [line.split("=", 1)[0] for line in env_text.splitlines() if line and not line.startswith("#") and "=" in line]

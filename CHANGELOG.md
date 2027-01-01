@@ -20,6 +20,7 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 
 ### Security
 - Init refuses symlink project dirs, key paths, and answers files, and rejects principal ids that could escape the keys directory. Config and `.env.example` store secret environment variable names only. Doctor reports missing env vars by name and never prints values.
+- Challenge-review fixes: `--force` backups use exclusive no-follow copies, unique names, and never write through a planted backup symlink (including private-key backups). The keys directory is created at mode `0700` instead of chmod after a umask-default mkdir. Init refuses symlink path components under the project dir. Answers YAML must be lists of mappings. `system_notifier` is a reserved principal id. `flowtroupe up` / `doctor` refuse a symlink project dir or keys dir. `up` preflights console/report ports and does not restart bind failures. Supervisor and doctor error text is redacted. Cached SQLite and PostgreSQL `verify_chain` still fail closed on tampered events and tables.
 
 ## [0.8.0] - 2027-01-01
 

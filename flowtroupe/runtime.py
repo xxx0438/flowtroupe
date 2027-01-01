@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Text
 from flowtroupe.config import FlowTroupeConfig, load_config
 from flowtroupe.ledger import RunLedger
 from flowtroupe.policy import Policy
+from flowtroupe.redaction import redact_string
 
 COMPONENTS = ("console", "notifier", "handoffs", "report")
 _BACKOFF_START = 0.5
@@ -67,8 +68,13 @@ def resolve_project(
     policy: Optional[str] = None,
     config: Optional[str] = None,
 ) -> ProjectPaths:
-    root = Path(project_dir or ".").expanduser().resolve()
+    raw_root = Path(project_dir or ".").expanduser()
+    if raw_root.exists() and raw_root.is_symlink():
+        raise ProjectRuntimeError(f"Refusing symlink project dir: {raw_root}")
+    root = raw_root.resolve()
     cfg_path = Path(config).expanduser() if config else (root / "flowtroupe.yaml")
+    if cfg_path.is_symlink():
+        raise ProjectRuntimeError(f"Refusing symlink operator config: {cfg_path}")
     if not cfg_path.is_file():
         raise ProjectRuntimeError(f"Missing operator config: {cfg_path}")
     loaded = FlowTroupeConfig.from_file(cfg_path)
@@ -86,6 +92,8 @@ def resolve_project(
     keys_dir = Path(loaded.keys_dir)
     if not keys_dir.is_absolute():
         keys_dir = root / keys_dir
+    if keys_dir.is_symlink():
+        raise ProjectRuntimeError(f"Refusing symlink keys dir: {keys_dir}")
     return ProjectPaths(
         project_dir=root,
         db=str(db_value),
@@ -127,7 +135,29 @@ def _port_free(host: str, port: int) -> bool:
 
 
 def _mode(path: Path) -> int:
-    return stat.S_IMODE(path.stat().st_mode)
+    return stat.S_IMODE(path.lstat().st_mode)
+
+
+def _fatal_component_error(exc: BaseException) -> bool:
+    if isinstance(exc, ValueError) and "non-loopback" in str(exc).lower():
+        return True
+    err_no = getattr(exc, "errno", None)
+    if isinstance(exc, OSError) and err_no in {48, 98, 10048}:
+        return True
+    text = str(exc).lower()
+    return "address already in use" in text or "non-loopback" in text
+
+
+def preflight_ports(paths: ProjectPaths, components: Sequence[str]) -> None:
+    cfg = FlowTroupeConfig.from_file(paths.config)
+    if "console" in components and not _port_free(cfg.console.host, cfg.console.port):
+        raise ProjectRuntimeError(
+            f"Console port {cfg.console.host}:{cfg.console.port} is already in use"
+        )
+    if "report" in components and not _port_free(cfg.agent_report.host, cfg.agent_report.port):
+        raise ProjectRuntimeError(
+            f"Report port {cfg.agent_report.host}:{cfg.agent_report.port} is already in use"
+        )
 
 
 def collect_secret_env_names(cfg: FlowTroupeConfig) -> List[str]:
@@ -166,7 +196,9 @@ def run_doctor(paths: ProjectPaths, *, check_ports: bool = True) -> DoctorReport
             report.checks.append(CheckResult("policy", False, f"policy error: {exc}"))
 
     keys_dir = paths.keys_dir
-    if not keys_dir.is_dir():
+    if keys_dir.is_symlink():
+        report.checks.append(CheckResult("keys_dir", False, f"{keys_dir} is a symlink"))
+    elif not keys_dir.is_dir():
         report.checks.append(CheckResult("keys_dir", False, f"missing keys dir {keys_dir}"))
     else:
         mode = _mode(keys_dir)
@@ -207,7 +239,7 @@ def run_doctor(paths: ProjectPaths, *, check_ports: bool = True) -> DoctorReport
                 CheckResult("ledger", ok, f"chain ok ({count} events)" if ok else f"chain failed: {err}")
             )
     except Exception as exc:
-        report.checks.append(CheckResult("db", False, f"ledger unreachable: {exc}"))
+        report.checks.append(CheckResult("db", False, f"ledger unreachable: {redact_string(str(exc))}"))
 
     if check_ports:
         console_free = _port_free(cfg.console.host, cfg.console.port)
@@ -244,7 +276,7 @@ class _PrefixedLog:
         self._lock = threading.Lock()
 
     def write(self, component: str, message: str) -> None:
-        line = f"[{component}] {message.rstrip()}\n"
+        line = f"[{component}] {redact_string(message.rstrip())}\n"
         with self._lock:
             self.stream.write(line)
             self.stream.flush()
@@ -278,6 +310,7 @@ class Supervisor:
         return str((self.paths.project_dir / path).resolve())
 
     def start(self) -> None:
+        preflight_ports(self.paths, self.components)
         self._prev_cwd = os.getcwd()
         os.chdir(self.paths.project_dir)
         for name in self.components:
@@ -301,7 +334,9 @@ class Supervisor:
                 if self.stop_event.is_set():
                     return
                 self.log.write(name, f"crashed: {exc}")
-                if not self.restart:
+                if _fatal_component_error(exc) or not self.restart:
+                    if _fatal_component_error(exc):
+                        self.stop_event.set()
                     return
             if self.stop_event.wait(delay):
                 return
@@ -469,6 +504,7 @@ def run_up(
 ) -> None:
     os.chdir(paths.project_dir)
     components = selected_components(only, skip)
+    preflight_ports(paths, components)
     supervisor = Supervisor(paths, components=components)
     install_signal_handlers(supervisor)
     supervisor.log.write("up", "starting " + ", ".join(components))
