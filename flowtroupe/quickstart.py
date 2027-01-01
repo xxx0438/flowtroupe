@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import os
 import socket
-import stat
 import sys
 import time
 import urllib.error
@@ -29,6 +28,7 @@ import yaml
 
 from flowtroupe.auth import SigningKey
 from flowtroupe.config import FlowTroupeConfig
+from flowtroupe.fsperm import chmod_nofollow, fchmod_fd, unix_private_bits_ok
 from flowtroupe.errors import ApprovalRequiredError
 from flowtroupe.ledger import RunLedger
 from flowtroupe.models import ActionType, ApprovalDecision, PrincipalKind
@@ -134,7 +134,7 @@ def _ensure_home_dir(home: Path) -> None:
         except FileExistsError:
             if home.is_symlink() or not home.is_dir():
                 raise QuickstartError(f"Refusing symlink FlowTroupe home: {home}")
-    os.chmod(home, 0o700, follow_symlinks=False)
+    chmod_nofollow(home, 0o700)
 
 
 def project_initialized(home: Path) -> bool:
@@ -163,7 +163,7 @@ def _write_state(home: Path, data: Dict[str, Any]) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(str(path), flags, 0o600)
     try:
-        os.fchmod(fd, 0o600)
+        fchmod_fd(fd, 0o600)
         os.write(fd, payload.encode("utf-8"))
     finally:
         os.close(fd)
@@ -185,7 +185,7 @@ def _write_yaml(path: Path, data: Dict[str, Any]) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(str(path), flags, 0o644)
     try:
-        os.fchmod(fd, 0o644)
+        fchmod_fd(fd, 0o644)
         os.write(fd, text.encode("utf-8"))
     finally:
         os.close(fd)
@@ -257,8 +257,7 @@ def _load_key(home: Path, principal_id: str) -> SigningKey:
     path = home / "keys" / f"{principal_id}.pem"
     if path.is_symlink() or not path.is_file():
         raise QuickstartError(f"Missing signing key for {principal_id}")
-    mode = stat.S_IMODE(path.stat().st_mode)
-    if mode & 0o077:
+    if not unix_private_bits_ok(path):
         raise QuickstartError(f"Signing key {path} must be mode 0600")
     return SigningKey.from_file(principal_id, str(path))
 

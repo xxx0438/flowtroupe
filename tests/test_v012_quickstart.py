@@ -382,3 +382,71 @@ def test_serve_quickstart_api_and_already_running(tmp_path: Path) -> None:
 def test_wait_for_console_times_out() -> None:
     assert wait_for_console("http://127.0.0.1:1", timeout_s=0.3) is False
     assert console_healthy("http://127.0.0.1:1", timeout=0.2) is False
+
+
+def test_http_bind_skips_reverse_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket
+
+    from flowtroupe.ledger import RunLedger
+    from flowtroupe.ui import build_ui_server
+
+    def boom(host: str) -> str:
+        raise AssertionError(f"reverse DNS lookup for {host}")
+
+    monkeypatch.setattr(socket, "getfqdn", boom)
+    with RunLedger(":memory:") as ledger:
+        server = build_ui_server(ledger, host="127.0.0.1", port=0)
+        try:
+            assert server.server_address[0] == "127.0.0.1"
+            assert server.server_name == "127.0.0.1"
+        finally:
+            server.server_close()
+
+
+def test_chmod_helpers_survive_missing_follow_symlinks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from flowtroupe.fsperm import chmod_nofollow, fchmod_fd, unix_private_bits_ok
+
+    target = tmp_path / "private"
+    target.mkdir()
+    real_chmod = os.chmod
+
+    def chmod_without_nofollow(path, mode, *, dir_fd=None, follow_symlinks=True):  # noqa: ANN001
+        if follow_symlinks is False:
+            raise NotImplementedError("chmod: follow_symlinks unavailable on this platform")
+        return real_chmod(path, mode)
+
+    monkeypatch.setattr(os, "chmod", chmod_without_nofollow)
+    chmod_nofollow(target, 0o700)
+    if os.name != "nt":
+        assert unix_private_bits_ok(target)
+
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    with pytest.raises(OSError, match="symlink"):
+        chmod_nofollow(link, 0o700)
+
+    fd = os.open(str(tmp_path / "file.txt"), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fchmod_fd(fd, 0o600)
+        monkeypatch.delattr(os, "fchmod", raising=False)
+        fchmod_fd(fd, 0o600)
+    finally:
+        os.close(fd)
+
+
+def test_prepare_quickstart_when_chmod_nofollow_is_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_chmod = os.chmod
+
+    def chmod_without_nofollow(path, mode, *, dir_fd=None, follow_symlinks=True):  # noqa: ANN001
+        if follow_symlinks is False:
+            raise NotImplementedError("chmod: follow_symlinks unavailable on this platform")
+        return real_chmod(path, mode)
+
+    monkeypatch.setattr(os, "chmod", chmod_without_nofollow)
+    home = tmp_path / "win-home"
+    result = prepare_quickstart(home=home, port=_free_port(), demo=True)
+    assert result.chain_ok
+    assert result.demo_blocked
+    assert (home / "keys" / f"{DEMO_AGENT_ID}.pem").is_file()

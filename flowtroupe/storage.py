@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from flowtroupe.fsperm import fchmod_fd
 from flowtroupe.auth import (
     Checkpoint,
     SigningKey,
@@ -636,7 +637,7 @@ class SQLiteStorage:
                     pass
                 else:
                     try:
-                        os.fchmod(fd, 0o600)
+                        fchmod_fd(fd, 0o600)
                     finally:
                         os.close(fd)
         self.conn = LedgerConnection(self.db_path, check_same_thread=False, timeout=30.0)
