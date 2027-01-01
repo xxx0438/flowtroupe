@@ -770,3 +770,39 @@ def clear_principal_taint_cmd(
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
         pr = ledger.clear_principal_taint(principal_id, reason=reason, actor=signer)
         click.echo(json.dumps(pr.model_dump(mode="json"), indent=2))
+
+
+@main.command("ui")
+@click.option("--host", default="127.0.0.1", show_default=True, help="Bind host (defaults to loopback 127.0.0.1).")
+@click.option("--port", default=8765, show_default=True, type=int, help="Bind port.")
+@click.option("--token", envvar="FLOWTROUPE_UI_TOKEN", default=None, help="Optional access token (Bearer / X-FlowTroupe-Token / ?token=).")
+@click.option("--include-raw", is_flag=True, default=False, help="UNSAFE: expose redacted raw fields instead of default-deny structural hashes.")
+@click.pass_context
+def ui_cmd(
+    ctx: click.Context,
+    host: str,
+    port: int,
+    token: Optional[str],
+    include_raw: bool,
+) -> None:
+    """Serve the read-only local web timeline view (zero external CDN)."""
+    from flowtroupe.ui import build_ui_server
+
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        server = build_ui_server(
+            ledger,
+            host=host,
+            port=port,
+            token=token,
+            include_raw=include_raw,
+        )
+        bound_host, bound_port = server.server_address[:2]
+        click.echo(f"FlowTroupe read-only UI listening on http://{bound_host}:{bound_port}")
+        if token:
+            click.echo("Token authentication enabled (Authorization: Bearer <token>, X-FlowTroupe-Token, or ?token=).")
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()

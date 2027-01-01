@@ -573,6 +573,23 @@ class RunLedger:
             metadata=json.loads(row["metadata_json"]),
         )
 
+    def list_goals(self) -> List[Goal]:
+        """List all recorded goals (runs) ordered by start time."""
+        rows = self.storage.conn.execute(
+            "SELECT * FROM goals ORDER BY started_at ASC, goal_id ASC"
+        ).fetchall()
+        return [
+            Goal(
+                goal_id=row["goal_id"],
+                name=row["name"],
+                owner=row["owner"],
+                started_at=_parse_dt(row["started_at"]) or utc_now(),
+                ended_at=_parse_dt(row["ended_at"]),
+                metadata=json.loads(row["metadata_json"]),
+            )
+            for row in rows
+        ]
+
     # ------------------------------------------------------------------
     # Tasks & Handoffs (with Duplicate-Assignment Dedup)
     # ------------------------------------------------------------------
