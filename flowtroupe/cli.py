@@ -9,7 +9,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import click
 
@@ -38,11 +38,28 @@ def _parse_otlp_headers(raw: Optional[str]) -> Optional[dict]:
     return out or None
 
 
-def _open_ledger(db: str, policy_path: Optional[str], gate_mode: Optional[str]) -> RunLedger:
+def _load_cli_config(config_path: Optional[str]):
+    from flowtroupe.config import load_config
+
+    return load_config(config_path)
+
+
+def _open_ledger(
+    db: str,
+    policy_path: Optional[str],
+    gate_mode: Optional[str],
+    config_path: Optional[str] = None,
+) -> RunLedger:
     policy = Policy.from_file(policy_path) if policy_path else Policy()
     if gate_mode:
         policy = policy.model_copy(update={"gate_mode": GateMode(gate_mode)})
-    return RunLedger(db_path=db, policy=policy)
+    ledger = RunLedger(db_path=db, policy=policy)
+    cfg = _load_cli_config(config_path)
+    if cfg is not None and cfg.notifications.enabled:
+        from flowtroupe.notify import attach_notifications_from_config
+
+        attach_notifications_from_config(ledger, cfg)
+    return ledger
 
 
 def _load_signing_key(principal_id: Optional[str], key_file: Optional[str]) -> SigningKey:
@@ -66,20 +83,28 @@ def _load_signing_key(principal_id: Optional[str], key_file: Optional[str]) -> S
     envvar="FLOWTROUPE_GATE_MODE",
     default=None,
 )
+@click.option("--config", "config_path", envvar="FLOWTROUPE_CONFIG", default=None, help="YAML/JSON operator config (notifications, handoffs, outbound).")
 @click.pass_context
-def main(ctx: click.Context, db: str, policy_path: Optional[str], gate_mode: Optional[str]) -> None:
+def main(
+    ctx: click.Context,
+    db: str,
+    policy_path: Optional[str],
+    gate_mode: Optional[str],
+    config_path: Optional[str],
+) -> None:
     """FlowTroupe CLI: manage, inspect, sign, and verify the multi-agent run ledger."""
     ctx.ensure_object(dict)
     ctx.obj["db"] = db
     ctx.obj["policy_path"] = policy_path
     ctx.obj["gate_mode"] = gate_mode
+    ctx.obj["config_path"] = config_path
 
 
 @main.command()
 @click.pass_context
 def init(ctx: click.Context) -> None:
     """Initialize a new FlowTroupe SQLite database."""
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]):
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")):
         pass
     click.echo(f"Initialized FlowTroupe ledger at {ctx.obj['db']}")
 
@@ -141,7 +166,7 @@ def register_principal_cmd(
     """Register a principal with its Ed25519 public key."""
     key = _load_signing_key(actor_id or principal_id, key_file)
     try:
-        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
             p = ledger.register_principal(
                 principal_id=principal_id,
                 name=name,
@@ -177,7 +202,7 @@ def change_principal_kind_cmd(
     """Explicitly change an existing principal's kind (authenticated human only)."""
     key = _load_signing_key(actor_id, key_file)
     try:
-        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
             p = ledger.change_principal_kind(
                 principal_id, new_kind, actor=key, reason=reason
             )
@@ -191,7 +216,7 @@ def change_principal_kind_cmd(
 @click.pass_context
 def pending(ctx: click.Context, goal_id: Optional[str]) -> None:
     """List actions awaiting human approval."""
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         items = ledger.list_pending_approvals(goal_id=goal_id)
     click.echo(json.dumps([a.model_dump(mode="json") for a in items], indent=2))
 
@@ -214,7 +239,7 @@ def approve(
     """Approve a pending action as an authenticated human principal."""
     key = _load_signing_key(approver, key_file)
     try:
-        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
             apr, act = ledger.record_approval(
                 action_id=action_id,
                 actor=key,
@@ -251,7 +276,7 @@ def reject(
     """Reject a pending action as an authenticated human principal."""
     key = _load_signing_key(approver, key_file)
     try:
-        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
             apr, act = ledger.record_approval(
                 action_id=action_id,
                 actor=key,
@@ -278,7 +303,7 @@ def reject(
 def chain(ctx: click.Context, task_id: Optional[str], action_id: Optional[str]) -> None:
     """Print the causal chain for a task or action."""
     try:
-        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
             data = ledger.get_causal_chain(task_id=task_id, action_id=action_id)
     except (LedgerError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
@@ -290,7 +315,7 @@ def chain(ctx: click.Context, task_id: Optional[str], action_id: Optional[str]) 
 @click.pass_context
 def summary(ctx: click.Context, goal_id: Optional[str]) -> None:
     """Print a run ledger summary."""
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         data = ledger.get_summary(goal_id=goal_id)
     click.echo(json.dumps(data, indent=2))
 
@@ -302,7 +327,7 @@ def summary(ctx: click.Context, goal_id: Optional[str]) -> None:
 @click.pass_context
 def export_otel_cmd(ctx: click.Context, goal_id: Optional[str], task_id: Optional[str], include_raw: bool) -> None:
     """Export the run ledger as OpenTelemetry OTLP/JSON."""
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         doc = ledger.export_otel(goal_id=goal_id, task_id=task_id, include_raw=include_raw)
     click.echo(json.dumps(doc, indent=2))
 
@@ -321,7 +346,7 @@ def checkpoint(
     """Create a signed ledger head checkpoint exportable for external anchoring."""
     key = _load_signing_key(actor_id, key_file)
     try:
-        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
             cp = ledger.create_checkpoint(actor=key)
     except (LedgerError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
@@ -348,7 +373,7 @@ def verify(ctx: click.Context, checkpoint_file: Optional[str]) -> None:
             )
         except Exception as exc:
             raise click.ClickException(f"Invalid checkpoint file: {exc}") from exc
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         ok, count, err = ledger.verify_chain(anchor_checkpoint=anchor)
     click.echo(json.dumps({"ok": ok, "event_count": count, "error": err}, indent=2))
     if not ok:
@@ -415,7 +440,7 @@ def mcp(
     raw_headers = os.environ.get("FLOWTROUPE_OTLP_HEADERS")
     if raw_headers:
         otlp_headers = _parse_otlp_headers(raw_headers)
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         server = LedgerMCPServer(
             ledger,
             key,
@@ -432,7 +457,7 @@ def mcp(
 def admin_mcp(ctx: click.Context, principal_id: str, key_file: str) -> None:
     """Start the FlowTroupe human/admin-only MCP stdio server (11 tools)."""
     key = _load_signing_key(principal_id, key_file)
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         server = AdminMCPServer(ledger, key)
         server.serve_stdio()
 
@@ -449,7 +474,7 @@ def faults(
     approval_wait_seconds: int,
 ) -> None:
     """Detect multi-agent coordination faults in the run ledger."""
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         findings = ledger.detect_faults(
             goal_id=goal_id,
             stale_threshold_seconds=stale_seconds,
@@ -468,7 +493,7 @@ def faults(
 @click.pass_context
 def cost_rollup(ctx: click.Context, goal_id: Optional[str]) -> None:
     """Print per-goal cost rollup (LLM tokens + BoxRouter sandbox) and budget alerts."""
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         data = ledger.get_cost_rollup(goal_id=goal_id)
     click.echo(json.dumps(data, indent=2))
 
@@ -492,7 +517,7 @@ def set_budget(
 ) -> None:
     """Configure a cost/token budget for a business goal."""
     actor_key = SigningKey.from_file(actor_id, key_file)
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         budget = ledger.set_goal_budget(
             goal_id=goal_id,
             max_cost_usd=max_usd,
@@ -524,7 +549,7 @@ def push_otel_cmd(
     if raw_headers:
         headers = _parse_otlp_headers(raw_headers)
     try:
-        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
             result = ledger.push_otel(
                 endpoint,
                 headers=headers,
@@ -559,7 +584,7 @@ def a2a_serve_cmd(
 ) -> None:
     """Run the authenticated A2A 1.0 HTTP JSON-RPC server."""
     server_key = SigningKey.from_file(principal_id, key_file)
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         adapter = A2AHttpAdapter(
             ledger,
             agent_url=f"http://{host}:{port}",
@@ -597,7 +622,7 @@ def grant_permission_cmd(
     """Grant an agent a permission (authenticated registered human only)."""
     key = _load_signing_key(granted_by, key_file)
     try:
-        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
             perm = ledger.grant_permission(
                 agent_id=agent_id,
                 action=action_name,
@@ -625,7 +650,7 @@ def revoke_permission_cmd(
     """Revoke an agent permission (authenticated registered human only)."""
     key = _load_signing_key(revoked_by, key_file)
     try:
-        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
             perm = ledger.revoke_permission(permission_id, actor=key)
     except (LedgerError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
@@ -638,7 +663,7 @@ def revoke_permission_cmd(
 @click.pass_context
 def permissions_cmd(ctx: click.Context, agent_id: Optional[str], active_only: bool) -> None:
     """List human-granted agent permissions."""
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         perms = ledger.list_permissions(agent_id=agent_id, include_inactive=not active_only)
     click.echo(json.dumps([p.model_dump(mode="json") for p in perms], indent=2))
 
@@ -663,7 +688,7 @@ def export_siem_cmd(
     include_raw: bool = False,
 ) -> None:
     """Export ledger events as default-deny OCSF v1.1-style JSON Lines for SIEM ingestion."""
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         jsonl = ledger.export_siem_ocsf(
             goal_id=goal_id,
             task_id=task_id,
@@ -702,7 +727,7 @@ def timeline_cmd(
     anchor = None
     if checkpoint_file:
         anchor = Checkpoint.model_validate_json(Path(checkpoint_file).read_text(encoding="utf-8"))
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         report = ledger.replay_timeline(
             goal_id=goal_id,
             task_id=task_id,
@@ -738,7 +763,7 @@ def memory_rollback_cmd(
     """Roll a shared-memory key back to a prior write (signed, lineage-preserving)."""
     key = _load_signing_key(actor_id, key_file)
     try:
-        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
             ev = ledger.rollback_memory(
                 memory_key=memory_key,
                 target_memory_event_id=target_memory_event_id,
@@ -774,7 +799,7 @@ def counterfactual_cmd(
     include_raw: bool = False,
 ) -> None:
     """Read-only counterfactual replay of recorded gate decisions under hypothetical changes."""
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         report = ledger.replay_counterfactual(
             goal_id=goal_id,
             task_id=task_id,
@@ -803,7 +828,7 @@ def clear_principal_taint_cmd(
 ) -> None:
     """Clear principal-level (agent session) taint (HUMAN-ONLY; signed event)."""
     signer = SigningKey.from_file(actor_id, key_path)
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         pr = ledger.clear_principal_taint(principal_id, reason=reason, actor=signer)
         click.echo(json.dumps(pr.model_dump(mode="json"), indent=2))
 
@@ -851,7 +876,7 @@ def ui_cmd(
         )
         signer = SigningKey.from_file(as_principal, ui_key_file)
 
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         try:
             server = build_ui_server(
                 ledger,
@@ -884,11 +909,29 @@ def ui_cmd(
                 click.echo("Operations are off. Create an admin account with 'flowtroupe users create --admin <name>' to enable multi-user login.")
             if token:
                 click.echo("Token authentication enabled (Authorization: Bearer <token> or X-FlowTroupe-Token).")
+        stop_watch = None
+        cfg = _load_cli_config(ctx.obj.get("config_path"))
+        if cfg is not None and cfg.notifications.enabled:
+            import threading
+
+            stop_watch = threading.Event()
+
+            def _notify_loop() -> None:
+                service = getattr(ledger, "_notification_service", None)
+                while service is not None and not stop_watch.wait(5.0):
+                    try:
+                        service.tick()
+                    except Exception:
+                        pass
+
+            threading.Thread(target=_notify_loop, name="flowtroupe-notify", daemon=True).start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
+            if stop_watch is not None:
+                stop_watch.set()
             server.server_close()
 
 
@@ -903,7 +946,7 @@ def export_cmd(ctx: click.Context, run: str, fmt: str, lang: str, output: Option
     from flowtroupe.export_run import PDF_EXTRA_HINT, PdfExportUnavailable, export_run
 
     goal_id = None if run in {"all", "*"} else run
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         try:
             raw = export_run(ledger, goal_id=goal_id, fmt=fmt, lang=lang)
         except PdfExportUnavailable as exc:
@@ -973,7 +1016,7 @@ def metrics_cmd(ctx: click.Context, goal_id: Optional[str], lang: str, metrics_c
     from flowtroupe.metrics import build_run_metrics, load_metrics_config
 
     cfg = load_metrics_config(metrics_config_path) if metrics_config_path else load_metrics_config()
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         payload = build_run_metrics(ledger, goal_id=goal_id, lang=lang, metrics_config=cfg)
     click.echo(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
 
@@ -988,7 +1031,7 @@ def flow_cmd(ctx: click.Context, goal_id: Optional[str], fmt: str, lang: str, ou
     """Draw a simplified flowchart of a run (swimlanes per participant)."""
     from flowtroupe.flowchart import build_flow_model, render_json, render_mermaid, render_svg
 
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         model = build_flow_model(ledger, goal_id=goal_id, lang=lang)
     text = {"svg": render_svg, "mermaid": render_mermaid, "json": render_json}[fmt](model)
     if output:
@@ -1099,7 +1142,7 @@ def users_create_cmd(
     eff_role = "admin" if is_admin else (role or "viewer")
     password = _read_cli_password(password_env, password_stdin)
     try:
-        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
             admin_key, actor_name = _resolve_admin_key_for_cli(
                 ledger, admin_user, admin_password_env, admin_key_file, admin_principal_id
             )
@@ -1123,7 +1166,7 @@ def users_list_cmd(ctx: click.Context) -> None:
     """List console users."""
     from flowtroupe.users import UserManager
 
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         users = UserManager(ledger).list_users()
     click.echo(json.dumps(users, indent=2))
 
@@ -1147,7 +1190,7 @@ def users_disable_cmd(
     from flowtroupe.users import UserManager
 
     try:
-        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
             admin_key, actor_name = _resolve_admin_key_for_cli(
                 ledger, admin_user, admin_password_env, admin_key_file, admin_principal_id
             )
@@ -1178,7 +1221,7 @@ def users_enable_cmd(
     from flowtroupe.users import UserManager
 
     try:
-        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
             admin_key, actor_name = _resolve_admin_key_for_cli(
                 ledger, admin_user, admin_password_env, admin_key_file, admin_principal_id
             )
@@ -1211,7 +1254,7 @@ def users_set_role_cmd(
     from flowtroupe.users import UserManager
 
     try:
-        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
             admin_key, actor_name = _resolve_admin_key_for_cli(
                 ledger, admin_user, admin_password_env, admin_key_file, admin_principal_id
             )
@@ -1247,7 +1290,7 @@ def users_reset_password_cmd(
 
     new_pw = _read_cli_password(password_env, password_stdin, prompt="New password")
     try:
-        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
             admin_key, actor_name = _resolve_admin_key_for_cli(
                 ledger, admin_user, admin_password_env, admin_key_file, admin_principal_id
             )
@@ -1288,7 +1331,7 @@ def users_token_create_cmd(
 
     pw = _read_cli_password(password_env, password_stdin, prompt=f"Password for '{username}'")
     try:
-        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
             um = UserManager(ledger)
             _u, key = um.authenticate_password(username, pw)
             raw_tok, rec = um.create_api_token(
@@ -1311,7 +1354,7 @@ def users_token_list_cmd(ctx: click.Context, username: Optional[str]) -> None:
     """List per-user API tokens (never prints raw token values)."""
     from flowtroupe.users import UserManager
 
-    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         tokens = UserManager(ledger).list_api_tokens(username)
     click.echo(json.dumps(tokens, indent=2))
 
@@ -1335,7 +1378,7 @@ def users_token_revoke_cmd(
     from flowtroupe.users import UserManager
 
     try:
-        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
             admin_key, actor_name = _resolve_admin_key_for_cli(
                 ledger, admin_user, admin_password_env, admin_key_file, admin_principal_id
             )
@@ -1345,3 +1388,236 @@ def users_token_revoke_cmd(
     except (LedgerError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(json.dumps({"revoked": True, "token_id": token_id}, indent=2))
+
+
+@main.group("notify")
+def notify_group() -> None:
+    """Approval notification tests, timeout ticks, and reminder digests."""
+
+
+@notify_group.command("test")
+@click.pass_context
+def notify_test_cmd(ctx: click.Context) -> None:
+    """Send a test notification through every configured notifier."""
+    from flowtroupe.notify import attach_notifications_from_config
+
+    cfg = _load_cli_config(ctx.obj.get("config_path"))
+    if cfg is None:
+        raise click.ClickException("notify test requires --config / FLOWTROUPE_CONFIG")
+    if not cfg.notifications.enabled:
+        cfg.notifications.enabled = True
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
+            service = getattr(ledger, "_notification_service", None) or attach_notifications_from_config(ledger, cfg)
+            if service is None:
+                raise click.ClickException("Could not start notification service")
+            results = service.send_test()
+    except (LedgerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps({"results": results}, indent=2))
+    if any(item.get("status") == "failed" for item in results):
+        raise SystemExit(1)
+
+
+@notify_group.command("tick")
+@click.pass_context
+def notify_tick_cmd(ctx: click.Context) -> None:
+    """Process approval timeouts, escalation, final policy action, and digest."""
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
+            service = getattr(ledger, "_notification_service", None)
+            if service is None:
+                raise click.ClickException("Notifications are not enabled in --config")
+            result = service.tick()
+    except (LedgerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(result, indent=2, default=str))
+
+
+@notify_group.command("digest")
+@click.pass_context
+def notify_digest_cmd(ctx: click.Context) -> None:
+    """Send a reminder digest of pending approvals."""
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
+            service = getattr(ledger, "_notification_service", None)
+            if service is None:
+                raise click.ClickException("Notifications are not enabled in --config")
+            result = service.send_digest()
+    except (LedgerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps({"results": result}, indent=2, default=str))
+
+
+@notify_group.command("watch")
+@click.option("--interval", default=15.0, show_default=True, type=float)
+@click.pass_context
+def notify_watch_cmd(ctx: click.Context, interval: float) -> None:
+    """Loop timeout/escalation/digest processing until interrupted."""
+    import time
+
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
+            service = getattr(ledger, "_notification_service", None)
+            if service is None:
+                raise click.ClickException("Notifications are not enabled in --config")
+            click.echo("Watching pending approvals for timeouts and digests. Ctrl+C to stop.")
+            try:
+                while True:
+                    result = service.tick()
+                    if result["escalated"] or result["finalized"] or result["digest"]:
+                        click.echo(json.dumps(result, default=str))
+                    time.sleep(max(interval, 1.0))
+            except KeyboardInterrupt:
+                pass
+    except (LedgerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@main.command("record")
+@click.option("--agent", "agent_id", required=True, help="Registered agent principal id.")
+@click.option("--key-file", required=True, help="Agent Ed25519 PEM private key.")
+@click.option(
+    "--kind",
+    required=True,
+    type=click.Choice(["draft", "research", "handoff", "outbound-request"]),
+)
+@click.option("--task-id", default=None)
+@click.option("--goal-id", default=None)
+@click.option("--title", default="")
+@click.option("--content", default=None, help="Inline text or JSON content.")
+@click.option("--content-file", default=None, type=click.Path(exists=True))
+@click.option("--target", default="")
+@click.option("--action-type", default="other")
+@click.option("--to", "to_principal_id", default=None)
+@click.option("--source-label", default="")
+@click.option("--tainted", is_flag=True, default=False)
+@click.pass_context
+def record_cmd(
+    ctx: click.Context,
+    agent_id: str,
+    key_file: str,
+    kind: str,
+    task_id: Optional[str],
+    goal_id: Optional[str],
+    title: str,
+    content: Optional[str],
+    content_file: Optional[str],
+    target: str,
+    action_type: str,
+    to_principal_id: Optional[str],
+    source_label: str,
+    tainted: bool,
+) -> None:
+    """Record a signed agent step (draft, research, handoff, or outbound-request)."""
+    from flowtroupe.agent_report import record_agent_step
+
+    raw_content: Any = content
+    if content_file:
+        raw_content = Path(content_file).read_text(encoding="utf-8")
+    if isinstance(raw_content, str):
+        stripped = raw_content.strip()
+        if stripped.startswith("{") or stripped.startswith("["):
+            try:
+                raw_content = json.loads(stripped)
+            except json.JSONDecodeError:
+                pass
+    actor = SigningKey.from_file(agent_id, key_file)
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
+            result = record_agent_step(
+                ledger,
+                actor=actor,
+                kind=kind,
+                task_id=task_id,
+                goal_id=goal_id,
+                title=title,
+                content=raw_content,
+                target=target,
+                action_type=action_type,
+                to_principal_id=to_principal_id,
+                source_label=source_label,
+                tainted=tainted,
+            )
+    except (LedgerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(result, indent=2, default=str))
+
+
+@main.group("handoffs")
+def handoffs_group() -> None:
+    """Watch a directory of markdown/JSON handoff files."""
+
+
+@handoffs_group.command("scan")
+@click.pass_context
+def handoffs_scan_cmd(ctx: click.Context) -> None:
+    """Record new or changed handoff files once."""
+    from flowtroupe.handoff_watch import FileHandoffWatcher
+
+    cfg = _load_cli_config(ctx.obj.get("config_path"))
+    if cfg is None:
+        raise click.ClickException("handoffs scan requires --config / FLOWTROUPE_CONFIG")
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
+            recorded = FileHandoffWatcher(ledger, cfg.handoffs).scan_once()
+    except (LedgerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps({"recorded": recorded}, indent=2, default=str))
+
+
+@handoffs_group.command("watch")
+@click.pass_context
+def handoffs_watch_cmd(ctx: click.Context) -> None:
+    """Poll the handoff directory until interrupted."""
+    from flowtroupe.handoff_watch import FileHandoffWatcher
+
+    cfg = _load_cli_config(ctx.obj.get("config_path"))
+    if cfg is None:
+        raise click.ClickException("handoffs watch requires --config / FLOWTROUPE_CONFIG")
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
+            watcher = FileHandoffWatcher(ledger, cfg.handoffs)
+            click.echo(f"Watching {cfg.handoffs.watch_dir} for handoff files. Ctrl+C to stop.")
+            try:
+                watcher.watch()
+            except KeyboardInterrupt:
+                pass
+    except (LedgerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@main.command("report-serve")
+@click.option("--host", default=None)
+@click.option("--port", default=None, type=int)
+@click.option("--allow-remote", is_flag=True, default=False)
+@click.pass_context
+def report_serve_cmd(
+    ctx: click.Context, host: Optional[str], port: Optional[int], allow_remote: bool
+) -> None:
+    """Serve the signed HTTP agent-report endpoint (loopback by default)."""
+    from flowtroupe.agent_report import AgentReportServer
+
+    cfg = _load_cli_config(ctx.obj.get("config_path"))
+    if cfg is None:
+        raise click.ClickException("report-serve requires --config / FLOWTROUPE_CONFIG")
+    keys = {
+        agent_id: SigningKey.from_file(agent_id, key_file)
+        for agent_id, key_file in cfg.agent_report.keys.items()
+    }
+    bind_host = host or cfg.agent_report.host
+    bind_port = port or cfg.agent_report.port
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
+            server = AgentReportServer(
+                (bind_host, bind_port), ledger, keys, allow_remote=allow_remote
+            )
+            click.echo(f"Agent report endpoint listening on http://{bind_host}:{bind_port}/v1/record")
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                server.server_close()
+    except (LedgerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc

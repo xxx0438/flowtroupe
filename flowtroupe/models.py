@@ -116,6 +116,7 @@ class HandoffChannel(str, Enum):
     SCHEDULE = "schedule"
     HUMAN = "human"
     DIRECT = "direct"
+    FILE = "file"
 
 
 class ActionType(str, Enum):

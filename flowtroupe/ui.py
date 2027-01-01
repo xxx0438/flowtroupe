@@ -1465,6 +1465,7 @@ def _handle_read_app(self: "_UIRequestHandler", head_only: bool = False) -> None
             for a in ledger.list_pending_approvals(goal_id=goal_id):
                 item = {"action_id": a.action_id, "task_id": a.task_id, "status": a.status.value, "tainted": a.tainted}
                 item.update(_story_sentence_for_action(ledger, a, lang))
+                item["notifications"] = ledger.list_notification_status(a.action_id)
                 pending.append(item)
             approved = []
             for a in ledger.list_actions(goal_id=goal_id, status="approved"):

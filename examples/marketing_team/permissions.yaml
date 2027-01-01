@@ -1,0 +1,34 @@
+# Human-granted permissions for the fictional Northwind Kiln Co. team.
+# Drafting and research are allowed. Email, X, and publish stay gated.
+grants:
+  - agent_id: agent_director
+    action: other:draft
+  - agent_id: agent_director
+    action: other:research
+  - agent_id: agent_prospecting
+    action: other:research
+  - agent_id: agent_prospecting
+    action: other:draft
+  - agent_id: agent_cold_email
+    action: other:draft
+  - agent_id: agent_cold_email
+    action: other:research
+  - agent_id: agent_x_company
+    action: other:draft
+  - agent_id: agent_x_personal
+    action: other:draft
+  - agent_id: agent_linkedin
+    action: other:draft
+  - agent_id: agent_youtube
+    action: other:draft
+  - agent_id: agent_cn_platforms
+    action: other:draft
+  - agent_id: agent_copy
+    action: other:draft
+  - agent_id: agent_analytics
+    action: other:research
+# Intentionally omitted (require Riley/Samira approval):
+#   email / email:send_email
+#   post / post:post_x
+#   comment / comment:reply_x
+#   post:publish

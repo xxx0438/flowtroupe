@@ -8,6 +8,17 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 
 ## [Unreleased]
 
+## [0.8.0] - 2027-01-01
+
+### Added
+- Approval notifications: when a gated action creates a pending approval, FlowTroupe notifies approvers through pluggable stdout/log, SMTP email, and generic webhook notifiers. SMTP host/port/user/from come from config; the password is read only from an environment variable and is never logged. Webhooks POST JSON with an HMAC-SHA256 signature header and retry with backoff. Each delivery records a signed `notification.sent` or `notification.failed` event. Notification failure never unblocks the action. Links point at the console approval page (`console_base_url`) and contain no secrets or tokens.
+- Per-approval timeout with an escalation chain, reminder digest, and a configurable final action. The default final action is auto-deny. Auto-approve never happens unless it is explicitly configured per tool and recorded as a signed `policy.auto_approved` decision. CLI: `flowtroupe notify test|tick|digest|watch`. The console Approvals page shows notification status per pending action.
+- Dogfood adapters for non-framework teams: a file-handoff watcher records each new or changed markdown/JSON file as a signed `handoff` event from the declared agent (front-matter or path convention) with a content hash and taint marking for external-sourced content; gated `send_email` (SMTP) and `post_x` / `reply_x` helpers (user-supplied callable or HTTP endpoint; no X credentials in FlowTroupe) execute only after a signed human approval; `flowtroupe record` and the HTTP `/v1/record` agent-report endpoint let chat-based agents record `draft|research|handoff|outbound-request` steps with per-agent keys.
+- Fictional `examples/marketing_team/` config, permission policy, sample handoff files, bootstrap script, and EN+ZH README. Drafting/research is allowed; email, X, and publish require approval.
+
+### Security
+- Notification and outbound SMTP passwords, plus webhook HMAC secrets, are accepted only from environment variables. Config loaders reject inline password/secret fields. Notification payloads and console links omit tokens. Agent-report HTTP writes require an Ed25519 signature from the declared agent and bind loopback by default.
+
 ## [0.7.0] - 2027-01-01
 
 ### Added
@@ -256,7 +267,8 @@ Pull request: [#1](https://github.com/xxx0438/flowtroupe/pull/1)
   OpenTelemetry OTLP/JSON export.
 - MCP stdio server, Click CLI, and a fictional multi-agent demo.
 
-[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/xxx0438/flowtroupe/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/xxx0438/flowtroupe/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/xxx0438/flowtroupe/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/xxx0438/flowtroupe/compare/v0.4.5...v0.5.0

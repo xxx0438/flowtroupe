@@ -1,0 +1,81 @@
+# Fictional operator config for the Northwind Kiln Co. marketing team.
+# SMTP passwords and webhook secrets come only from environment variables.
+console_base_url: http://127.0.0.1:8765
+
+notifications:
+  enabled: true
+  signer_principal_id: system_notifier
+  signer_key_file: ./keys/system_notifier.pem
+  timeout_seconds: 43200
+  escalation:
+    - human_riley
+    - human_samira
+  final_action: deny
+  auto_approve_tools: []
+  digest:
+    enabled: true
+    interval_seconds: 43200
+  approvers:
+    human_riley:
+      email: riley@northwind-kiln.example
+      display_name: Riley Okonkwo (fictional approver)
+    human_samira:
+      email: samira@northwind-kiln.example
+      display_name: Samira Holt (fictional backup approver)
+  notifiers:
+    - type: stdout
+    - type: smtp
+      host: smtp.northwind-kiln.example
+      port: 587
+      username: notify@northwind-kiln.example
+      from_addr: notify@northwind-kiln.example
+      password_env: FLOWTROUPE_SMTP_PASSWORD
+      starttls: true
+    - type: webhook
+      url: http://127.0.0.1:8799/flowtroupe-approvals
+      secret_env: FLOWTROUPE_WEBHOOK_SECRET
+      max_retries: 3
+      backoff_seconds: 0.5
+
+handoffs:
+  watch_dir: ./examples/marketing_team/handoffs
+  agent_id_from: front_matter_then_path
+  keys:
+    agent_director: ./keys/agent_director.pem
+    agent_prospecting: ./keys/agent_prospecting.pem
+    agent_cold_email: ./keys/agent_cold_email.pem
+    agent_x_company: ./keys/agent_x_company.pem
+    agent_x_personal: ./keys/agent_x_personal.pem
+    agent_linkedin: ./keys/agent_linkedin.pem
+    agent_youtube: ./keys/agent_youtube.pem
+    agent_cn_platforms: ./keys/agent_cn_platforms.pem
+    agent_copy: ./keys/agent_copy.pem
+    agent_analytics: ./keys/agent_analytics.pem
+  default_goal_id: goal_northwind_cycle
+
+outbound:
+  smtp:
+    host: smtp.northwind-kiln.example
+    port: 587
+    username: outreach@northwind-kiln.example
+    from_addr: outreach@northwind-kiln.example
+    password_env: FLOWTROUPE_OUTBOUND_SMTP_PASSWORD
+    starttls: true
+  x:
+    endpoint: http://127.0.0.1:8790/x-publish
+    timeout_seconds: 10
+
+agent_report:
+  host: 127.0.0.1
+  port: 8791
+  keys:
+    agent_director: ./keys/agent_director.pem
+    agent_prospecting: ./keys/agent_prospecting.pem
+    agent_cold_email: ./keys/agent_cold_email.pem
+    agent_x_company: ./keys/agent_x_company.pem
+    agent_x_personal: ./keys/agent_x_personal.pem
+    agent_linkedin: ./keys/agent_linkedin.pem
+    agent_youtube: ./keys/agent_youtube.pem
+    agent_cn_platforms: ./keys/agent_cn_platforms.pem
+    agent_copy: ./keys/agent_copy.pem
+    agent_analytics: ./keys/agent_analytics.pem

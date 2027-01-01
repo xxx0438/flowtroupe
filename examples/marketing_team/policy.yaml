@@ -1,0 +1,8 @@
+# Fictional marketing-team gate policy for FlowTroupe v0.8.0.
+# All names and addresses in this example are fictional.
+gate_mode: block
+allowed_approvers:
+  - human_riley
+  - human_samira
+approval_ttl_seconds: 86400
+fail_closed_on_tamper: true
