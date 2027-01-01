@@ -72,6 +72,7 @@ class FlowTroupeAutoGenIntervention(_DefaultInterventionHandler):
             metrics_config=metrics_config,
         )
         self.bridge.mark_step_start("autogen-session")
+        self.bridge.report_wrapped_tools([], adapter_name="autogen")
         self.agent_principal_map = dict(agent_principal_map or {})
         self.raise_on_block = raise_on_block
 

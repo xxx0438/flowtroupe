@@ -157,6 +157,45 @@ class AdapterBridge:
         self.recorded_handoffs: list[Task] = []
         self.last_blocked_action: Optional[Action] = None
         self.last_gate_outcome: str = "allowed"
+        self.adapter_name: str = "adapter"
+        self._reported_tools: Set[str] = set()
+
+    def report_wrapped_tools(
+        self,
+        tool_names: Sequence[str],
+        *,
+        adapter_name: Optional[str] = None,
+    ) -> None:
+        """Auto-report wrapped tool names. Does not assert a coverage class."""
+        names = [str(n).strip() for n in tool_names if str(n).strip()]
+        if adapter_name:
+            self.adapter_name = str(adapter_name).strip() or self.adapter_name
+        fresh = [n for n in names if n.lower() not in self._reported_tools]
+        if not fresh and self.adapter_name.lower() in self._reported_tools:
+            return
+        try:
+            self.ledger.report_adapter_coverage(
+                adapter_name=self.adapter_name,
+                tool_names=fresh or names,
+                actor=self.actor,
+            )
+            self._reported_tools.update(n.lower() for n in (fresh or names))
+            self._reported_tools.add(self.adapter_name.lower())
+        except Exception:
+            # Inventory reporting is detective. Gating still proceeds and stays fail-closed.
+            return
+
+    def observe_runtime_tool(self, tool_name: str) -> None:
+        name = (tool_name or "").strip() or "unknown_tool"
+        try:
+            self.ledger.observe_execution_attempt(
+                name=name,
+                actor=self.actor,
+                adapter=self.adapter_name,
+                claimed=True,
+            )
+        except Exception:
+            return
 
     def ensure_task(self, title: str = "framework-run", *, parent_task_id: Optional[str] = None) -> str:
         """Ensure an active task exists in the ledger for this adapter session."""
@@ -269,6 +308,7 @@ class AdapterBridge:
         action stays denied. Unexpected ledger errors fail closed.
         """
         name = (tool_name or "").strip() or "unknown_tool"
+        self.observe_runtime_tool(name)
         tid = task_id or self.ensure_task(title=f"tool:{name}")
         if not self.is_side_effect_tool(tool_name):
             self.last_gate_outcome = "allowed"

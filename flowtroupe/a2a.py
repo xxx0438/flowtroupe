@@ -310,6 +310,15 @@ class A2AHttpAdapter:
                     actor=signer,
                     _verified_principal_id=authenticated_principal_id,
                 )
+                try:
+                    self.ledger.observe_execution_attempt(
+                        name="a2a",
+                        actor=signer,
+                        adapter="a2a",
+                        claimed=True,
+                    )
+                except Exception:
+                    pass
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,

@@ -169,6 +169,7 @@ def wrap_sync_callable(
 ) -> Callable[..., _T]:
     """Wrap a plain function so each call is gated and recorded."""
     name = tool_name or getattr(fn, "__name__", "tool")
+    bridge.report_wrapped_tools([str(name)], adapter_name=getattr(bridge, "adapter_name", "callable"))
 
     @functools.wraps(fn)
     def _wrapped(*args: Any, **kwargs: Any) -> _T:

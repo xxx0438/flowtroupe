@@ -708,7 +708,7 @@ def mcp(
 @click.option("--key-file", envvar="FLOWTROUPE_KEY_FILE", required=True)
 @click.pass_context
 def admin_mcp(ctx: click.Context, principal_id: str, key_file: str) -> None:
-    """Start the FlowTroupe human/admin-only MCP stdio server (14 tools)."""
+    """Start the FlowTroupe human/admin-only MCP stdio server (18 tools)."""
     key = _load_signing_key(principal_id, key_file)
     with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
         server = AdminMCPServer(ledger, key)
@@ -2038,3 +2038,135 @@ def claude_hook_cmd(
         click.echo(json.dumps(payload))
         raise SystemExit(2) from exc
     raise SystemExit(code)
+
+
+@main.group("coverage")
+def coverage_group() -> None:
+    """Enforcement coverage inventory and reports. Empty inventory is unknown."""
+
+
+@coverage_group.command("register")
+@click.option("--kind", required=True, type=click.Choice(["runtime", "adapter", "tool", "connector", "external_path"]))
+@click.option("--name", "item_name", required=True)
+@click.option("--runtime-id", default="", help="Optional runtime identifier.")
+@click.option("--adapter-id", default="", help="Optional adapter identifier.")
+@click.option("--wrap/--no-wrap", "wrap_declared", default=False, help="Declare that a wrap, hook, or helper covers this path.")
+@click.option("--execute-path/--no-execute-path", "execute_path_declared", default=False)
+@click.option("--egress/--no-egress", "egress_enforced", default=False, help="Declare that egress is enforced. Required before fully_governed.")
+@click.option("--known-ungoverned", is_flag=True, default=False, help="Record an explicit known-ungoverned path.")
+@click.option("--notes", default="")
+@click.option("--principal-id", envvar="FLOWTROUPE_PRINCIPAL_ID", required=True)
+@click.option("--key-file", envvar="FLOWTROUPE_KEY_FILE", required=True)
+@click.pass_context
+def coverage_register(
+    ctx: click.Context,
+    kind: str,
+    item_name: str,
+    runtime_id: str,
+    adapter_id: str,
+    wrap_declared: bool,
+    execute_path_declared: bool,
+    egress_enforced: bool,
+    known_ungoverned: bool,
+    notes: str,
+    principal_id: str,
+    key_file: str,
+) -> None:
+    """Register a runtime, adapter, tool, connector, or external execution path (human only)."""
+    key = _load_signing_key(principal_id, key_file)
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
+            item = ledger.register_coverage_item(
+                kind=kind,
+                name=item_name,
+                actor=key,
+                runtime_id=runtime_id,
+                adapter_id=adapter_id,
+                wrap_declared=wrap_declared,
+                execute_path_declared=execute_path_declared,
+                egress_enforced=egress_enforced,
+                known_ungoverned=known_ungoverned,
+                notes=notes,
+            )
+    except (LedgerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(item, indent=2, ensure_ascii=False))
+
+
+@coverage_group.command("assert")
+@click.option("--item-id", required=True)
+@click.option(
+    "--class",
+    "coverage_class",
+    required=True,
+    type=click.Choice(["fully_governed", "partially_governed", "ungoverned", "unknown"]),
+)
+@click.option("--wrap/--no-wrap", "wrap_declared", default=None)
+@click.option("--execute-path/--no-execute-path", "execute_path_declared", default=None)
+@click.option("--egress/--no-egress", "egress_enforced", default=None)
+@click.option("--principal-id", envvar="FLOWTROUPE_PRINCIPAL_ID", required=True)
+@click.option("--key-file", envvar="FLOWTROUPE_KEY_FILE", required=True)
+@click.pass_context
+def coverage_assert(
+    ctx: click.Context,
+    item_id: str,
+    coverage_class: str,
+    wrap_declared: Optional[bool],
+    execute_path_declared: Optional[bool],
+    egress_enforced: Optional[bool],
+    principal_id: str,
+    key_file: str,
+) -> None:
+    """Human assertion of coverage class. Agents cannot mark themselves covered."""
+    key = _load_signing_key(principal_id, key_file)
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
+            item = ledger.assert_coverage_class(
+                item_id=item_id,
+                coverage_class=coverage_class,
+                actor=key,
+                wrap_declared=wrap_declared,
+                execute_path_declared=execute_path_declared,
+                egress_enforced=egress_enforced,
+            )
+    except (LedgerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(item, indent=2, ensure_ascii=False))
+
+
+@coverage_group.command("list")
+@click.pass_context
+def coverage_list(ctx: click.Context) -> None:
+    """List registered coverage inventory rows."""
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
+        click.echo(json.dumps(ledger.list_coverage_inventory(), indent=2, ensure_ascii=False))
+
+
+@coverage_group.command("report")
+@click.option("--format", "fmt", type=click.Choice(["json", "text", "html"]), default="text", show_default=True)
+@click.option("--out", "out_path", default=None, help="Optional output file.")
+@click.pass_context
+def coverage_report(ctx: click.Context, fmt: str, out_path: Optional[str]) -> None:
+    """Print a coverage report. Exit 0 even when gaps exist; this is not a verify."""
+    from flowtroupe.coverage import coverage_report_json, render_coverage_html, render_coverage_text
+
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
+        if getattr(ledger.policy, "fail_closed_on_tamper", True):
+            ok, _count, reason = ledger.verify_chain()
+            if not ok:
+                raise click.ClickException(
+                    "ledger verification failed; coverage report is blocked until the ledger is restored (fail closed): "
+                    + str(reason)
+                )
+        report = ledger.build_coverage_report()
+    if fmt == "json":
+        text = coverage_report_json(report)
+    elif fmt == "html":
+        text = render_coverage_html(report)
+    else:
+        text = render_coverage_text(report)
+    if out_path:
+        Path(out_path).write_text(text, encoding="utf-8")
+        click.echo(f"Wrote {fmt} coverage report to {out_path}")
+    else:
+        click.echo(text, nl=False)

@@ -7,10 +7,10 @@ Surface separation:
 - LedgerMCPServer (flowtroupe-mcp): 23 agent-facing tools bound to an authenticated
   principal's Ed25519 SigningKey. Contains NO human-only admin/approval/grant tools,
   and never accepts caller-asserted identity fields or arbitrary OTLP push URLs.
-- AdminMCPServer (flowtroupe-admin-mcp): 14 human/admin-only tools bound to a
+- AdminMCPServer (flowtroupe-admin-mcp): 18 human/admin-only tools bound to a
   registered human principal's Ed25519 SigningKey for principal registration,
   permission grants/revocations, permission templates, policy dry-run, approvals,
-  signed checkpoints, and verification.
+  signed checkpoints, coverage inventory/report, and verification.
 """
 
 from __future__ import annotations
@@ -22,7 +22,12 @@ import sys
 from typing import Any, Dict, List, Optional
 
 from flowtroupe.auth import Checkpoint, SigningKey
-from flowtroupe.errors import AuthenticationError, HumanApprovalOnlyError, LedgerError
+from flowtroupe.errors import (
+    ApprovalRequiredError,
+    AuthenticationError,
+    HumanApprovalOnlyError,
+    LedgerError,
+)
 from flowtroupe.ledger import RunLedger
 from flowtroupe.models import GateMode, PrincipalKind
 from flowtroupe.policy import Policy
@@ -931,6 +936,93 @@ ADMIN_TOOLS: List[Dict[str, Any]] = [
             "openWorldHint": False,
         },
     },
+    {
+        "name": "admin_list_coverage",
+        "title": "List Enforcement Coverage Inventory",
+        "description": (
+            "List registered runtimes, adapters, tools, connectors, and external execution paths. "
+            "Empty inventory means coverage is unknown. Agents cannot mark themselves covered."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "admin_coverage_report",
+        "title": "Enforcement Coverage Report",
+        "description": (
+            "Return a versioned machine-readable coverage report. Always includes visibility_limits "
+            "and universal_enforcement=false. This is a report, not a verify."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "admin_register_coverage_item",
+        "title": "Register Coverage Inventory Item",
+        "description": (
+            "Human-only registration of a runtime, adapter, tool, connector, or external path, "
+            "including explicit known-ungoverned paths. Does not let an agent mark itself covered."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["runtime", "adapter", "tool", "connector", "external_path"]},
+                "name": {"type": "string"},
+                "runtime_id": {"type": "string"},
+                "adapter_id": {"type": "string"},
+                "wrap_declared": {"type": "boolean"},
+                "execute_path_declared": {"type": "boolean"},
+                "egress_enforced": {"type": "boolean"},
+                "known_ungoverned": {"type": "boolean"},
+                "notes": {"type": "string"},
+            },
+            "required": ["kind", "name"],
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "admin_assert_coverage",
+        "title": "Assert Coverage Class",
+        "description": (
+            "Human-only coverage assertion: fully_governed, partially_governed, ungoverned, or unknown. "
+            "fully_governed requires declared wrap, execute path, and enforced egress."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "item_id": {"type": "string"},
+                "coverage_class": {
+                    "type": "string",
+                    "enum": ["fully_governed", "partially_governed", "ungoverned", "unknown"],
+                },
+                "wrap_declared": {"type": "boolean"},
+                "execute_path_declared": {"type": "boolean"},
+                "egress_enforced": {"type": "boolean"},
+            },
+            "required": ["item_id", "coverage_class"],
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
 ]
 
 
@@ -1128,12 +1220,37 @@ class LedgerMCPServer(_BaseMCPServer):
             return {"action": act.model_dump(mode="json")}
 
         if tool_name == "ledger_execute_action":
-            act = self.ledger.execute_action(
-                args["action_id"],
-                actor=self.actor_key,
-                receipt=args.get("receipt"),
-                credential_refs=args.get("credential_refs"),
-            )
+            pending = self.ledger.get_action(args["action_id"])
+            observe_name = "ledger_execute_action"
+            if pending is not None:
+                observe_name = str(pending.action_label or pending.action_type.value)
+            try:
+                act = self.ledger.execute_action(
+                    args["action_id"],
+                    actor=self.actor_key,
+                    receipt=args.get("receipt"),
+                    credential_refs=args.get("credential_refs"),
+                )
+            except ApprovalRequiredError:
+                try:
+                    self.ledger.observe_execution_attempt(
+                        name=observe_name,
+                        actor=self.actor_key,
+                        adapter="mcp",
+                        claimed=False,
+                    )
+                except Exception:
+                    pass
+                raise
+            try:
+                self.ledger.observe_execution_attempt(
+                    name=str(act.action_label or act.action_type.value),
+                    actor=self.actor_key,
+                    adapter="mcp",
+                    claimed=True,
+                )
+            except Exception:
+                pass
             return {"action": act.model_dump(mode="json")}
 
         if tool_name == "ledger_list_pending_approvals":
@@ -1361,7 +1478,7 @@ class LedgerMCPServer(_BaseMCPServer):
 
 
 class AdminMCPServer(_BaseMCPServer):
-    """Human/Admin-only JSON-RPC 2.0 MCP server (14 tools).
+    """Human/Admin-only JSON-RPC 2.0 MCP server (18 tools).
 
     Refuses to initialize unless actor_key belongs to a registered HUMAN principal.
     Delegates all mutations and admin reads through the shared HumanOps service
@@ -1531,6 +1648,43 @@ class AdminMCPServer(_BaseMCPServer):
                     "since": args.get("since"),
                 },
             )
+
+        if tool_name == "admin_list_coverage":
+            return {"inventory": self.ledger.list_coverage_inventory()}
+
+        if tool_name == "admin_coverage_report":
+            return self.ops.coverage_report()
+
+        if tool_name == "admin_register_coverage_item":
+            return {
+                "item": self.ops.run_raw(
+                    "register_coverage_item",
+                    {
+                        "kind": args["kind"],
+                        "name": args["name"],
+                        "runtime_id": args.get("runtime_id", ""),
+                        "adapter_id": args.get("adapter_id", ""),
+                        "wrap_declared": bool(args.get("wrap_declared", False)),
+                        "execute_path_declared": bool(args.get("execute_path_declared", False)),
+                        "egress_enforced": bool(args.get("egress_enforced", False)),
+                        "known_ungoverned": bool(args.get("known_ungoverned", False)),
+                        "notes": args.get("notes", ""),
+                    },
+                )
+            }
+
+        if tool_name == "admin_assert_coverage":
+            body = {
+                "item_id": args["item_id"],
+                "coverage_class": args["coverage_class"],
+            }
+            if "wrap_declared" in args:
+                body["wrap_declared"] = args["wrap_declared"]
+            if "execute_path_declared" in args:
+                body["execute_path_declared"] = args["execute_path_declared"]
+            if "egress_enforced" in args:
+                body["egress_enforced"] = args["egress_enforced"]
+            return {"item": self.ops.run_raw("assert_coverage_class", body)}
 
         raise ValueError(f"Unknown admin tool: {tool_name}")
 

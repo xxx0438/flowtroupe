@@ -143,6 +143,7 @@ def wrap_openai_function_tool(tool: Any, bridge: AdapterBridge) -> Any:
     if original is None:
         raise TypeError("OpenAI Agents tool is missing on_invoke_tool")
     name = str(getattr(tool, "name", None) or "tool")
+    bridge.report_wrapped_tools([name], adapter_name="openai_agents")
 
     async def gated_invoke(ctx: Any, args: Any) -> Any:
         payload = _parse_tool_arguments(args)
@@ -185,7 +186,10 @@ def wrap_openai_function_tools(
         read_only_tools=read_only_tools,
         metrics_config=metrics_config,
     )
-    return [wrap_openai_function_tool(tool, shared) for tool in tools]
+    wrapped = [wrap_openai_function_tool(tool, shared) for tool in tools]
+    names = [str(getattr(tool, "name", None) or "tool") for tool in tools]
+    shared.report_wrapped_tools(names, adapter_name="openai_agents")
+    return wrapped
 
 
 def openai_tool_input_guardrail(bridge: AdapterBridge) -> Any:

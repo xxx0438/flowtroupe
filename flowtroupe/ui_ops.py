@@ -103,6 +103,8 @@ class HumanOps:
         "preview_permission_template",
         "apply_permission_template",
         "policy_dry_run",
+        "register_coverage_item",
+        "assert_coverage_class",
     )
 
     def __init__(self, ledger: RunLedger, signer: SigningKey, lock: Optional[threading.RLock] = None) -> None:
@@ -316,6 +318,39 @@ class HumanOps:
             policy_yaml=body.get("policy_yaml"),
             since=body.get("since"),
         )
+
+    def _register_coverage_item(self, body: Dict[str, Any]) -> Any:
+        return self.ledger.register_coverage_item(
+            kind=str(_req(body, "kind")),
+            name=str(_req(body, "name")),
+            actor=self.signer,
+            runtime_id=str(body.get("runtime_id") or ""),
+            adapter_id=str(body.get("adapter_id") or ""),
+            wrap_declared=bool(body.get("wrap_declared", False)),
+            execute_path_declared=bool(body.get("execute_path_declared", False)),
+            egress_enforced=bool(body.get("egress_enforced", False)),
+            known_ungoverned=bool(body.get("known_ungoverned", False)),
+            notes=str(body.get("notes") or ""),
+            metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else None,
+        )
+
+    def _assert_coverage_class(self, body: Dict[str, Any]) -> Any:
+        wrap = body.get("wrap_declared")
+        execute = body.get("execute_path_declared")
+        egress = body.get("egress_enforced")
+        return self.ledger.assert_coverage_class(
+            item_id=str(_req(body, "item_id")),
+            coverage_class=str(_req(body, "coverage_class")),
+            actor=self.signer,
+            wrap_declared=None if wrap is None else bool(wrap),
+            execute_path_declared=None if execute is None else bool(execute),
+            egress_enforced=None if egress is None else bool(egress),
+        )
+
+    def coverage_report(self) -> Dict[str, Any]:
+        with self.lock:
+            self._check_tamper_unlocked()
+            return self.ledger.build_coverage_report()
 
     def policy_dry_run(
         self,
