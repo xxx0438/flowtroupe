@@ -57,6 +57,7 @@ class FlowTroupeAutoGenIntervention(_DefaultInterventionHandler):
         read_only_tools: Optional[Sequence[str]] = None,
         agent_principal_map: Optional[Mapping[str, str]] = None,
         raise_on_block: bool = False,
+        metrics_config: Optional[Any] = None,
     ) -> None:
         self.bridge = AdapterBridge(
             ledger,
@@ -68,7 +69,9 @@ class FlowTroupeAutoGenIntervention(_DefaultInterventionHandler):
             taint_tool_outputs=taint_tool_outputs,
             untrusted_tools=untrusted_tools,
             read_only_tools=read_only_tools,
+            metrics_config=metrics_config,
         )
+        self.bridge.mark_step_start("autogen-session")
         self.agent_principal_map = dict(agent_principal_map or {})
         self.raise_on_block = raise_on_block
 
@@ -118,6 +121,12 @@ class FlowTroupeAutoGenIntervention(_DefaultInterventionHandler):
     async def on_response(self, message: Any, *, sender: Any, recipient: Any) -> Any:
         sender_label = str(getattr(sender, "type", sender))
         self.bridge.record_tool_result(sender_label, message, is_error=False)
+        self.bridge.record_usage(
+            message,
+            step_name=sender_label,
+            duration_ms=None,
+            source="autogen",
+        )
         return message
 
 
@@ -134,6 +143,7 @@ def autogen_intervention(
     read_only_tools: Optional[Sequence[str]] = None,
     agent_principal_map: Optional[Mapping[str, str]] = None,
     raise_on_block: bool = False,
+    metrics_config: Optional[Any] = None,
 ) -> FlowTroupeAutoGenIntervention:
     """One-line helper returning an AutoGen Core InterventionHandler bound to FlowTroupe."""
     return FlowTroupeAutoGenIntervention(
@@ -148,4 +158,5 @@ def autogen_intervention(
         read_only_tools=read_only_tools,
         agent_principal_map=agent_principal_map,
         raise_on_block=raise_on_block,
+        metrics_config=metrics_config,
     )

@@ -39,6 +39,7 @@ class FlowTroupeLangGraphCallback(_BaseCallbackHandler):
         taint_tool_outputs: bool = False,
         untrusted_tools: Optional[Sequence[str]] = None,
         read_only_tools: Optional[Sequence[str]] = None,
+        metrics_config: Optional[Any] = None,
     ) -> None:
         super().__init__()
         self.bridge = AdapterBridge(
@@ -51,6 +52,7 @@ class FlowTroupeLangGraphCallback(_BaseCallbackHandler):
             taint_tool_outputs=taint_tool_outputs,
             untrusted_tools=untrusted_tools,
             read_only_tools=read_only_tools,
+            metrics_config=metrics_config,
         )
         self._tool_names_by_run: Dict[str, str] = {}
 
@@ -63,6 +65,7 @@ class FlowTroupeLangGraphCallback(_BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         name = (serialized or {}).get("name") or kwargs.get("name") or "langgraph_step"
+        self.bridge.mark_step_start(str(name))
         self.bridge.record_step(str(name), status=TaskStatus.IN_PROGRESS)
 
     def on_chain_end(
@@ -74,6 +77,39 @@ class FlowTroupeLangGraphCallback(_BaseCallbackHandler):
     ) -> None:
         name = kwargs.get("name") or "langgraph_step"
         self.bridge.record_step(str(name), status=TaskStatus.IN_PROGRESS, note=f"step_end:{name}")
+        self.bridge.record_usage(
+            outputs,
+            step_name=str(name),
+            duration_ms=self.bridge.elapsed_ms(str(name)),
+            source="langgraph",
+        )
+
+    def on_llm_start(
+        self,
+        serialized: Optional[Dict[str, Any]],
+        prompts: Any,
+        *,
+        run_id: Any = None,
+        **kwargs: Any,
+    ) -> None:
+        name = (serialized or {}).get("name") or kwargs.get("name") or "llm"
+        self.bridge.mark_step_start("llm:" + str(name) + ":" + str(run_id or ""))
+
+    def on_llm_end(
+        self,
+        response: Any,
+        *,
+        run_id: Any = None,
+        **kwargs: Any,
+    ) -> None:
+        name = kwargs.get("name") or "llm"
+        key = "llm:" + str(name) + ":" + str(run_id or "")
+        self.bridge.record_usage(
+            response,
+            step_name=str(name),
+            duration_ms=self.bridge.elapsed_ms(key),
+            source="langgraph",
+        )
 
     def on_tool_start(
         self,
@@ -123,6 +159,7 @@ def wrap_langgraph(
     taint_tool_outputs: bool = False,
     untrusted_tools: Optional[Sequence[str]] = None,
     read_only_tools: Optional[Sequence[str]] = None,
+    metrics_config: Optional[Any] = None,
 ) -> FlowTroupeLangGraphCallback:
     """One-line helper returning a LangGraph callback handler bound to a FlowTroupe ledger."""
     return FlowTroupeLangGraphCallback(
@@ -135,4 +172,5 @@ def wrap_langgraph(
         taint_tool_outputs=taint_tool_outputs,
         untrusted_tools=untrusted_tools,
         read_only_tools=read_only_tools,
+        metrics_config=metrics_config,
     )

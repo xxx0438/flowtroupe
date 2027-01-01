@@ -8,6 +8,14 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-01
+
+### Added
+- Per-agent metrics: signed `metrics.recorded` events store duration and token usage per step. Missing values stay unknown and are never invented. Optional cost-per-model config (`FLOWTROUPE_METRICS_CONFIG` or `--metrics-config`) fills USD cost only when model, both token counts, and prices are present. LangGraph, CrewAI, OpenAI Agents SDK, and AutoGen adapters capture token usage when the framework exposes it. Metrics appear on the flowchart (phase cards and per-agent rows), the story view, `flowtroupe metrics`, and `flowtroupe flow` JSON/SVG/Mermaid output.
+- Run export: `flowtroupe export <run> --format html|pdf` writes a self-contained audit report with timeline, flowchart, approvals and signer, ledger chain verification, and metrics. All ledger text is HTML-escaped. PDF uses the optional `flowtroupe[pdf]` extra (`reportlab`); without it the CLI prints a clear fallback and HTML remains available. The console Story and Technical log views include HTML/PDF export buttons for viewer and higher roles.
+- MCP client config: `flowtroupe mcp-config --client claude-desktop|cursor|vscode|windsurf|generic` prints merged config for the agent server (`flowtroupe-mcp`) and admin server (`flowtroupe-admin-mcp`). Dry-run is the default; `--install` backs up an existing config file before writing.
+- Online demo: static `site/` (English and 中文, read-only, clearly labeled example data) with landing copy that positions FlowTroupe as permissions, human approval, and signed audit versus tracing-only tools such as LangSmith and AgentOps. A GitHub Pages workflow deploys `site/` on pushes to `main`.
+
 ## [0.6.0] - 2027-01-01
 
 ### Added
@@ -242,7 +250,8 @@ Pull request: [#1](https://github.com/xxx0438/flowtroupe/pull/1)
   OpenTelemetry OTLP/JSON export.
 - MCP stdio server, Click CLI, and a fictional multi-agent demo.
 
-[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/xxx0438/flowtroupe/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/xxx0438/flowtroupe/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/xxx0438/flowtroupe/compare/v0.4.5...v0.5.0
 [0.4.5]: https://github.com/xxx0438/flowtroupe/compare/v0.4.4...v0.4.5

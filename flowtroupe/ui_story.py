@@ -283,6 +283,22 @@ def describe_event(ev: Dict[str, Any], ctx: _Ctx, lang: str = "en") -> str:
         if zh:
             return actor + " 为" + ("「" + gname + "」" if gname else "目标") + "设置预算 $" + str(amt)
         return actor + " set a budget of $" + str(amt) + (" for “" + gname + "”" if gname else "")
+    if etype == "metrics.recorded":
+        from flowtroupe.metrics import format_metrics_line
+
+        line = format_metrics_line(
+            {
+                "duration_ms": p.get("duration_ms"),
+                "input_tokens": p.get("input_tokens"),
+                "output_tokens": p.get("output_tokens"),
+                "cost_usd": p.get("cost_usd"),
+            },
+            lang,
+        )
+        step = _text(p.get("step_name") or "")
+        if zh:
+            return actor + " 记录了步骤指标" + (("「" + step + "」") if step else "") + "：" + line
+        return actor + " recorded step metrics" + ((" for “" + step + "”") if step else "") + ": " + line
     if etype == "cost.recorded":
         cost = p.get("cost_usd")
         it, ot = p.get("input_tokens"), p.get("output_tokens")
@@ -553,6 +569,10 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
         if max_cost is not None and total_cost > float(max_cost):
             cost_s += "（已超出预算）"
         sentences.append(cost_s + "。")
+        from flowtroupe.metrics import build_run_metrics, format_metrics_line
+
+        run_metrics = build_run_metrics(ledger, goal_id=goal_id, lang=lang)
+        sentences.append("运行指标：" + format_metrics_line(run_metrics.get("run") or {}, lang) + "。")
         if not ok:
             sentences.append("账本校验失败：" + str(err))
     else:
@@ -578,6 +598,10 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
         if max_cost is not None and total_cost > float(max_cost):
             cost_s += " (over budget)"
         sentences.append(cost_s + ".")
+        from flowtroupe.metrics import build_run_metrics, format_metrics_line
+
+        run_metrics = build_run_metrics(ledger, goal_id=goal_id, lang=lang)
+        sentences.append("Run metrics: " + format_metrics_line(run_metrics.get("run") or {}, lang) + ".")
         if not ok:
             sentences.append("Ledger verification failed: " + str(err))
 
@@ -604,6 +628,7 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
         "events": items,
         "counts": {"events": len(items), "blocked": len(blocked), "executed": len(executed), "pending": len(pending)},
         "cost": {"total_usd": total_cost, "budget_usd": max_cost},
+        "metrics": run_metrics,
     }
 
 

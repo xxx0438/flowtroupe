@@ -22,6 +22,12 @@ from flowtroupe.auth import (
     parse_public_key,
 )
 from flowtroupe.costs import BudgetAlert, CostCategory, CostEntry, GoalBudget
+from flowtroupe.metrics import (
+    MetricsConfig,
+    StepMetrics,
+    estimate_cost_usd,
+    load_metrics_config,
+)
 from flowtroupe.errors import (
     ApprovalRequiredError,
     ApproverNotAllowedError,
@@ -2726,6 +2732,158 @@ class RunLedger:
                 input_tokens=int(r["input_tokens"]),
                 output_tokens=int(r["output_tokens"]),
                 cost_usd=float(r["cost_usd"]),
+                source=r["source"],
+                metadata=json.loads(r["metadata_json"]),
+                recorded_at=_parse_dt(r["recorded_at"]) or utc_now(),
+            )
+            for r in rows
+        ]
+
+    @_serialized_write
+    def record_step_metrics(
+        self,
+        *,
+        task_id: str,
+        actor: SigningKey,
+        step_name: str = "",
+        duration_ms: Optional[int] = None,
+        input_tokens: Optional[int] = None,
+        output_tokens: Optional[int] = None,
+        cost_usd: Optional[float] = None,
+        model: Optional[str] = None,
+        source: str = "adapter",
+        metadata: Optional[Dict[str, Any]] = None,
+        principal_id: Optional[str] = None,
+        metrics_config: Optional[MetricsConfig] = None,
+    ) -> StepMetrics:
+        """Record duration/token/cost for one step. Omitted fields stay unknown (NULL)."""
+        principal, signer = self._authenticate_actor(actor, verb="record step metrics")
+        if (
+            principal.kind == PrincipalKind.AGENT
+            and principal_id is not None
+            and principal_id != principal.principal_id
+        ):
+            raise AuthorizationError(
+                "Agent principals may only record metrics attributed to their authenticated principal"
+            )
+        if duration_ms is not None and int(duration_ms) < 0:
+            raise ValueError("duration_ms must be >= 0")
+        if input_tokens is not None and int(input_tokens) < 0:
+            raise ValueError("input_tokens must be >= 0")
+        if output_tokens is not None and int(output_tokens) < 0:
+            raise ValueError("output_tokens must be >= 0")
+        if cost_usd is not None and float(cost_usd) < 0:
+            raise ValueError("cost_usd must be >= 0")
+        eff_principal_id = principal_id or principal.principal_id
+        task = TaintEngine.assert_agent_task_assignment(
+            principal,
+            task_id=task_id,
+            get_task=self.get_task,
+            kind="recording step metrics",
+            require_task_for_agent=True,
+        )
+        if task is None:
+            raise NotFoundError(f"Task not found: {task_id}")
+        cfg = metrics_config if metrics_config is not None else load_metrics_config()
+        resolved_cost = None if cost_usd is None else float(cost_usd)
+        if resolved_cost is None:
+            resolved_cost = estimate_cost_usd(
+                model=model,
+                input_tokens=None if input_tokens is None else int(input_tokens),
+                output_tokens=None if output_tokens is None else int(output_tokens),
+                config=cfg,
+            )
+        entry = StepMetrics(
+            metrics_id=_new_id("met"),
+            task_id=task.task_id,
+            goal_id=task.goal_id,
+            principal_id=eff_principal_id,
+            step_name=str(step_name or ""),
+            duration_ms=None if duration_ms is None else int(duration_ms),
+            input_tokens=None if input_tokens is None else int(input_tokens),
+            output_tokens=None if output_tokens is None else int(output_tokens),
+            cost_usd=resolved_cost,
+            model=None if not model else str(model),
+            source=source,
+            metadata=metadata or {},
+            recorded_at=utc_now(),
+        )
+        self.storage.conn.execute(
+            """
+            INSERT INTO step_metrics (
+                metrics_id, task_id, goal_id, principal_id, step_name,
+                duration_ms, input_tokens, output_tokens, cost_usd, model,
+                source, metadata_json, recorded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                entry.metrics_id,
+                entry.task_id,
+                entry.goal_id,
+                entry.principal_id,
+                entry.step_name,
+                entry.duration_ms,
+                entry.input_tokens,
+                entry.output_tokens,
+                entry.cost_usd,
+                entry.model,
+                entry.source,
+                json.dumps(entry.metadata, sort_keys=True, ensure_ascii=False),
+                entry.recorded_at.isoformat(),
+            ),
+        )
+        self.storage.append_event(
+            event_id=_new_id("evt"),
+            entity_type="metrics",
+            entity_id=entry.metrics_id,
+            event_type="metrics.recorded",
+            task_id=entry.task_id,
+            goal_id=entry.goal_id,
+            payload={
+                "principal_id": entry.principal_id,
+                "step_name": entry.step_name,
+                "duration_ms": entry.duration_ms,
+                "input_tokens": entry.input_tokens,
+                "output_tokens": entry.output_tokens,
+                "cost_usd": entry.cost_usd,
+                "model": entry.model,
+                "source": entry.source,
+            },
+            signing_key=signer,
+        )
+        self.storage.conn.commit()
+        return entry
+
+    def list_step_metrics(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+    ) -> List[StepMetrics]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if goal_id is not None:
+            clauses.append("goal_id = ?")
+            params.append(goal_id)
+        if task_id is not None:
+            clauses.append("task_id = ?")
+            params.append(task_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self.storage.conn.execute(
+            f"SELECT * FROM step_metrics {where} ORDER BY recorded_at ASC", params
+        ).fetchall()
+        return [
+            StepMetrics(
+                metrics_id=r["metrics_id"],
+                task_id=r["task_id"],
+                goal_id=r["goal_id"],
+                principal_id=r["principal_id"],
+                step_name=r["step_name"] or "",
+                duration_ms=None if r["duration_ms"] is None else int(r["duration_ms"]),
+                input_tokens=None if r["input_tokens"] is None else int(r["input_tokens"]),
+                output_tokens=None if r["output_tokens"] is None else int(r["output_tokens"]),
+                cost_usd=None if r["cost_usd"] is None else float(r["cost_usd"]),
+                model=r["model"],
                 source=r["source"],
                 metadata=json.loads(r["metadata_json"]),
                 recorded_at=_parse_dt(r["recorded_at"]) or utc_now(),

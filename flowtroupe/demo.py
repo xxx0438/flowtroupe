@@ -295,6 +295,16 @@ def seed_demo_console(db_path: str, *, include_large_run: bool = False) -> Dict[
             reason="Verified partner domain and content", actor=k_approver,
         )
         ledger.execute_action(a_approved.action_id, actor=k_outreach)
+        ledger.record_step_metrics(
+            task_id=t1.task_id, actor=k_lead, step_name="coordinate",
+            duration_ms=1840, input_tokens=920, output_tokens=210, cost_usd=0.0041,
+            model="fictional-demo-model", source="demo",
+        )
+        ledger.record_step_metrics(
+            task_id=t2.task_id, actor=k_outreach, step_name="draft-email",
+            duration_ms=2630, input_tokens=1480, output_tokens=360, cost_usd=0.0068,
+            model="fictional-demo-model", source="demo",
+        )
 
         # Second action awaiting approval by Approver
         t3, *_ = ledger.assign_task(
@@ -305,6 +315,11 @@ def seed_demo_console(db_path: str, *, include_large_run: bool = False) -> Dict[
             task_id=t3.task_id, action_type="other", action_label="credit_memo", target="billing@northstar.example",
             content={"amount_usd": 450, "memo": "Q1 onboarding credit"},
             submit_for_approval=True, actor=k_billing,
+        )
+        # Duration only: tokens and cost stay unknown because they were not recorded.
+        ledger.record_step_metrics(
+            task_id=t3.task_id, actor=k_billing, step_name="credit-memo-draft",
+            duration_ms=910, source="demo",
         )
 
         g2_id = None

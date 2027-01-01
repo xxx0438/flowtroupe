@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FlowTroupe example console</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <div class="brand">Flow<span>Troupe</span></div>
+    <nav>
+      <button type="button" data-view="story" class="active" id="nav-story">Story</button>
+      <button type="button" data-view="flow" id="nav-flow">Flowchart</button>
+      <button type="button" data-view="approvals" id="nav-approvals">Approvals</button>
+      <button type="button" data-view="log" id="nav-log">Technical log</button>
+    </nav>
+    <div class="spacer"></div>
+    <div class="who" id="who">Read-only example</div>
+    <a class="btn" href="index.html" id="home">Home</a>
+    <button class="btn" id="lang" type="button">中文</button>
+  </header>
+  <div class="example-banner" id="example-banner">Example data — fictional sample run, not a live ledger. Read-only.</div>
+  <div class="layout">
+    <aside>
+      <h3 id="runs-title">Runs</h3>
+      <div class="panel" id="run-card"></div>
+    </aside>
+    <main id="main"></main>
+  </div>
+  <script src="console.js"></script>
+</body>
+</html>

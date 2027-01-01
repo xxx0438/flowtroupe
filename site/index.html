@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FlowTroupe — signed audit and human approval for multi-agent teams</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <div class="brand">Flow<span>Troupe</span></div>
+    <div class="spacer"></div>
+    <a class="btn" href="console.html" id="open-console">Open example console</a>
+    <button class="btn" id="lang" type="button">中文</button>
+  </header>
+  <div class="example-banner" id="example-banner">Example data only. The online demo is a fictional sample run, not a live ledger.</div>
+  <main class="hero">
+    <h1 id="h1">Permissions, human approval, and a signed audit trail for multi-agent teams.</h1>
+    <p class="lead" id="lead">FlowTroupe sits in the execution path: agents cannot take out-of-scope side effects, people approve with their own keys, and every handoff is written to an Ed25519-signed hash chain.</p>
+    <p>
+      <a class="btn primary" href="console.html" id="cta">View the fictional sample run</a>
+      <a class="btn" href="https://github.com/xxx0438/flowtroupe">GitHub</a>
+    </p>
+
+    <div class="grid">
+      <div class="card"><strong id="c1t">Permission gate</strong><p class="muted" id="c1d">Out-of-scope or tainted agent actions wait for a registered human. Agents cannot approve themselves.</p></div>
+      <div class="card"><strong id="c2t">Human approval</strong><p class="muted" id="c2d">Approvals bind a content hash. Editing the draft invalidates the prior signature.</p></div>
+      <div class="card"><strong id="c3t">Signed audit</strong><p class="muted" id="c3d">Every ledger write is attributed to an authenticated principal and can be verified later.</p></div>
+    </div>
+
+    <h2 id="cmp-title">How this differs from tracing-only tools</h2>
+    <p class="muted" id="cmp-lead">LangSmith and AgentOps are observability products: they record traces, latency, and token usage so teams can debug after a run. FlowTroupe’s job is different: it gates actions, records human decisions, and keeps a tamper-evident ledger. Teams can still export FlowTroupe events to OpenTelemetry or SIEM next to a tracer.</p>
+    <table class="compare panel">
+      <thead>
+        <tr><th id="th1">Capability</th><th>LangSmith / AgentOps</th><th>FlowTroupe</th></tr>
+      </thead>
+      <tbody>
+        <tr><td id="r1">Primary role</td><td id="r1a">Post-hoc tracing, evaluation, and monitoring of LLM/agent runs</td><td id="r1b">Pre-execution permission gate plus signed accountability ledger</td></tr>
+        <tr><td id="r2">Blocks out-of-scope actions before they run</td><td id="r2a">Not the product’s stated role; tracing records what already happened</td><td id="r2b">Yes, in fail-closed block mode</td></tr>
+        <tr><td id="r3">Human approval bound to a signer</td><td id="r3a">Dashboards and comments; not a cryptographic approval ledger</td><td id="r3b">Yes — registered humans sign approvals with Ed25519 keys</td></tr>
+        <tr><td id="r4">Tamper-evident run record</td><td id="r4a">Vendor-hosted or self-hosted telemetry stores</td><td id="r4b">SHA-256 hash chain, per-event signatures, exportable checkpoints</td></tr>
+      </tbody>
+    </table>
+    <p class="muted" id="note">Competitor descriptions above are limited to their publicly stated tracing and observability role. FlowTroupe does not claim customer logos, benchmarks, or unpublished feature comparisons.</p>
+  </main>
+  <script>
+    var lang = (navigator.language || "en").toLowerCase().indexOf("zh") === 0 ? "zh" : "en";
+    var copy = {
+      en: {
+        banner: "Example data only. The online demo is a fictional sample run, not a live ledger.",
+        open: "Open example console", cta: "View the fictional sample run", langBtn: "中文",
+        h1: "Permissions, human approval, and a signed audit trail for multi-agent teams.",
+        lead: "FlowTroupe sits in the execution path: agents cannot take out-of-scope side effects, people approve with their own keys, and every handoff is written to an Ed25519-signed hash chain.",
+        c1t: "Permission gate", c1d: "Out-of-scope or tainted agent actions wait for a registered human. Agents cannot approve themselves.",
+        c2t: "Human approval", c2d: "Approvals bind a content hash. Editing the draft invalidates the prior signature.",
+        c3t: "Signed audit", c3d: "Every ledger write is attributed to an authenticated principal and can be verified later.",
+        cmp: "How this differs from tracing-only tools",
+        cmpLead: "LangSmith and AgentOps are observability products: they record traces, latency, and token usage so teams can debug after a run. FlowTroupe’s job is different: it gates actions, records human decisions, and keeps a tamper-evident ledger. Teams can still export FlowTroupe events to OpenTelemetry or SIEM next to a tracer.",
+        th1: "Capability",
+        r1: "Primary role", r1a: "Post-hoc tracing, evaluation, and monitoring of LLM/agent runs", r1b: "Pre-execution permission gate plus signed accountability ledger",
+        r2: "Blocks out-of-scope actions before they run", r2a: "Not the product’s stated role; tracing records what already happened", r2b: "Yes, in fail-closed block mode",
+        r3: "Human approval bound to a signer", r3a: "Dashboards and comments; not a cryptographic approval ledger", r3b: "Yes — registered humans sign approvals with Ed25519 keys",
+        r4: "Tamper-evident run record", r4a: "Vendor-hosted or self-hosted telemetry stores", r4b: "SHA-256 hash chain, per-event signatures, exportable checkpoints",
+        note: "Competitor descriptions above are limited to their publicly stated tracing and observability role. FlowTroupe does not claim customer logos, benchmarks, or unpublished feature comparisons."
+      },
+      zh: {
+        banner: "仅为示例数据。在线演示是虚构样例运行，并非真实账本。",
+        open: "打开示例控制台", cta: "查看虚构样例运行", langBtn: "EN",
+        h1: "为多智能体团队提供权限、人工审批与签名审计。",
+        lead: "FlowTroupe 位于执行路径上：智能体不能执行超出授权的副作用，人员用自己的密钥审批，每一次交接都写入 Ed25519 签名哈希链。",
+        c1t: "权限闸门", c1d: "越权或受污染的智能体动作会等待已登记人员处理。智能体不能自批。",
+        c2t: "人工审批", c2d: "审批绑定内容哈希。修改草稿会使先前签名失效。",
+        c3t: "签名审计", c3d: "每一笔账本写入都归属到已认证主体，事后可以校验。",
+        cmp: "与仅做追踪的工具有何不同",
+        cmpLead: "LangSmith 与 AgentOps 是可观测性产品：它们记录追踪、延迟和 token 用量，便于事后排查。FlowTroupe 的职责不同：它拦截动作、记录人工决定，并保存防篡改账本。团队仍可将 FlowTroupe 事件导出到 OpenTelemetry 或 SIEM，与现有追踪工具一起使用。",
+        th1: "能力",
+        r1: "主要职责", r1a: "对 LLM/智能体运行做事后追踪、评估与监控", r1b: "执行前权限闸门，加上签名问责账本",
+        r2: "在执行前拦截越权动作", r2a: "并非其公开定位；追踪记录的是已经发生的事", r2b: "是，默认失败即拦截",
+        r3: "绑定签名人的人工审批", r3a: "仪表盘与评论；不是密码学审批账本", r3b: "是——已登记人员用 Ed25519 密钥签署审批",
+        r4: "防篡改运行记录", r4a: "厂商托管或自托管的遥测存储", r4b: "SHA-256 哈希链、逐条签名、可导出校验点",
+        note: "以上对竞品的描述仅限于其公开的追踪与可观测性定位。FlowTroupe 不宣称客户标识、基准测试或未公开的功能对比。"
+      }
+    };
+    function apply() {
+      var t = copy[lang];
+      document.documentElement.lang = lang;
+      document.getElementById("example-banner").textContent = t.banner;
+      document.getElementById("open-console").textContent = t.open;
+      document.getElementById("cta").textContent = t.cta;
+      document.getElementById("lang").textContent = t.langBtn;
+      ["h1","lead","c1t","c1d","c2t","c2d","c3t","c3d","cmp","cmpLead","th1","r1","r1a","r1b","r2","r2a","r2b","r3","r3a","r3b","r4","r4a","r4b","note"].forEach(function (id) {
+        var el = document.getElementById(id === "cmp" ? "cmp-title" : id === "cmpLead" ? "cmp-lead" : id);
+        if (el) el.textContent = t[id];
+      });
+    }
+    document.getElementById("lang").addEventListener("click", function () { lang = lang === "zh" ? "en" : "zh"; apply(); });
+    apply();
+  </script>
+</body>
+</html>

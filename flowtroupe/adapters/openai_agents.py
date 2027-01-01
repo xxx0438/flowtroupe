@@ -38,6 +38,7 @@ class FlowTroupeOpenAIAgentsHooks(_RunHooks):  # type: ignore[type-arg]
         untrusted_tools: Optional[Sequence[str]] = None,
         read_only_tools: Optional[Sequence[str]] = None,
         agent_principal_map: Optional[Mapping[str, str]] = None,
+        metrics_config: Optional[Any] = None,
     ) -> None:
         self.bridge = AdapterBridge(
             ledger,
@@ -49,16 +50,27 @@ class FlowTroupeOpenAIAgentsHooks(_RunHooks):  # type: ignore[type-arg]
             taint_tool_outputs=taint_tool_outputs,
             untrusted_tools=untrusted_tools,
             read_only_tools=read_only_tools,
+            metrics_config=metrics_config,
         )
         self.agent_principal_map = dict(agent_principal_map or {})
 
     async def on_agent_start(self, context: Any, agent: Any) -> None:
         name = str(getattr(agent, "name", "agent"))
+        self.bridge.mark_step_start("agent:" + name)
         self.bridge.record_step(f"agent_start:{name}", status=TaskStatus.IN_PROGRESS)
 
     async def on_agent_end(self, context: Any, agent: Any, output: Any) -> None:
         name = str(getattr(agent, "name", "agent"))
         self.bridge.record_step(f"agent_end:{name}", status=TaskStatus.IN_PROGRESS)
+        usage_payload: Any = context
+        if getattr(context, "usage", None) is None:
+            usage_payload = output if isinstance(output, Mapping) else {"usage": getattr(output, "usage", None)}
+        self.bridge.record_usage(
+            usage_payload,
+            step_name=name,
+            duration_ms=self.bridge.elapsed_ms("agent:" + name),
+            source="openai-agents",
+        )
 
     async def on_handoff(self, context: Any, from_agent: Any, to_agent: Any) -> None:
         from_name = str(getattr(from_agent, "name", "from_agent"))
@@ -92,6 +104,7 @@ def openai_agents_hooks(
     untrusted_tools: Optional[Sequence[str]] = None,
     read_only_tools: Optional[Sequence[str]] = None,
     agent_principal_map: Optional[Mapping[str, str]] = None,
+    metrics_config: Optional[Any] = None,
 ) -> FlowTroupeOpenAIAgentsHooks:
     """One-line helper returning OpenAI Agents SDK RunHooks bound to FlowTroupe."""
     return FlowTroupeOpenAIAgentsHooks(
@@ -105,4 +118,5 @@ def openai_agents_hooks(
         untrusted_tools=untrusted_tools,
         read_only_tools=read_only_tools,
         agent_principal_map=agent_principal_map,
+        metrics_config=metrics_config,
     )

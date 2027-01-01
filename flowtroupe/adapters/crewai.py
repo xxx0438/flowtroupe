@@ -102,6 +102,7 @@ class FlowTroupeCrewAIAdapter:
         read_only_tools: Optional[Sequence[str]] = None,
         raise_on_block: bool = False,
         fail_closed_without_context: bool = True,
+        metrics_config: Optional[Any] = None,
     ) -> None:
         self.bridge = AdapterBridge(
             ledger,
@@ -113,6 +114,7 @@ class FlowTroupeCrewAIAdapter:
             taint_tool_outputs=taint_tool_outputs,
             untrusted_tools=untrusted_tools,
             read_only_tools=read_only_tools,
+            metrics_config=metrics_config,
         )
         self.raise_on_block = raise_on_block
         self.fail_closed_without_context = fail_closed_without_context
@@ -154,6 +156,7 @@ class FlowTroupeCrewAIAdapter:
         raw_name = getattr(context, "tool_name", None)
         tool_name = str(raw_name) if raw_name is not None else ""
         tool_input = getattr(context, "tool_input", {})
+        self.bridge.mark_step_start("crewai:" + (tool_name or "tool"))
         try:
             self.bridge.gate_tool_call(tool_name, tool_input)
         except ApprovalRequiredError:
@@ -169,6 +172,19 @@ class FlowTroupeCrewAIAdapter:
         tool_name = str(getattr(context, "tool_name", "tool"))
         tool_result = getattr(context, "tool_result", None)
         self.bridge.record_tool_result(tool_name, tool_result, is_error=False)
+        usage_payload: Any = context
+        if getattr(context, "usage", None) is None and getattr(context, "token_usage", None) is None:
+            usage_payload = {
+                "usage": getattr(context, "usage_metrics", None),
+                "token_usage": getattr(tool_result, "token_usage", None) if tool_result is not None else None,
+                "model": getattr(context, "model", None),
+            }
+        self.bridge.record_usage(
+            usage_payload,
+            step_name=tool_name,
+            duration_ms=self.bridge.elapsed_ms("crewai:" + tool_name),
+            source="crewai",
+        )
         return None
 
     def install(self) -> "FlowTroupeCrewAIAdapter":
@@ -228,6 +244,7 @@ def attach_crewai(
     read_only_tools: Optional[Sequence[str]] = None,
     raise_on_block: bool = False,
     fail_closed_without_context: bool = True,
+    metrics_config: Optional[Any] = None,
 ) -> FlowTroupeCrewAIAdapter:
     """One-line helper creating a FlowTroupeCrewAIAdapter (use with attach_crewai(...):)."""
     return FlowTroupeCrewAIAdapter(
@@ -242,4 +259,5 @@ def attach_crewai(
         read_only_tools=read_only_tools,
         raise_on_block=raise_on_block,
         fail_closed_without_context=fail_closed_without_context,
+        metrics_config=metrics_config,
     )

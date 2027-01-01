@@ -6,7 +6,7 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](pyproject.toml)
 [![PyPI](https://img.shields.io/pypi/v/flowtroupe)](https://pypi.org/project/flowtroupe/)
 
-[English](#english) · [中文说明](#中文说明)
+[English](#english) · [中文说明](#中文说明) · [Online demo](https://xxx0438.github.io/flowtroupe/)
 
 ---
 
@@ -22,7 +22,8 @@ When multiple AI agents hand off tasks and call real tools (email, payments, web
 - **Per-user Ed25519 signatures & multi-user RBAC console**: Every human logs in with their own account (`admin`, `approver`, `operator`, `viewer`); private keys are encrypted at rest with `scrypt -> AES-256-GCM` and unlocked only in memory. Agents can never log in or self-approve.
 - **Tamper-evident hash chain & checkpoints**: Append-only SQLite or PostgreSQL event log with SHA-256 hash chaining, Ed25519 signatures, taint propagation, shared-memory rollback, and OCSF SIEM / OpenTelemetry export.
 - **Readable console for large runs**: The flowchart keeps type at a readable size and scrolls sideways instead of shrinking; large runs collapse into compact phase cards with per-person done / blocked / tainted counts, a phase list and mini-map, and click-to-expand steps. The Users page writes sign-in and account changes as plain sentences in local time, and keeps the raw audit rows on the Technical log. English and 中文.
-- **Framework & protocol native**: Drop-in adapters for **LangGraph**, **CrewAI** (with thread-safe context propagation), **AutoGen**, and **OpenAI Agents SDK**, plus **MCP** (23 agent tools + 11 admin tools) and **A2A 1.0**.
+- **Framework & protocol native**: Drop-in adapters for **LangGraph**, **CrewAI** (with thread-safe context propagation), **AutoGen**, and **OpenAI Agents SDK**, plus **MCP** (23 agent tools + 11 admin tools) and **A2A 1.0**. Adapters record duration and any token usage the framework exposes; missing values stay unknown.
+- **Per-agent metrics, run export, and MCP client setup**: `flowtroupe metrics` and the flowchart/story views show duration, tokens, and cost per participant. `flowtroupe export <run> --format html|pdf` writes a self-contained audit report. `flowtroupe mcp-config --client claude-desktop|cursor|vscode|windsurf|generic` prints (or, with `--install`, merges) MCP client config.
 
 ### Console Preview
 
@@ -39,6 +40,10 @@ When multiple AI agents hand off tasks and call real tools (email, payments, web
 | ![Approvals](docs/images/console-approvals.png) |
 
 ---
+
+### Online demo (no install)
+
+A static, read-only console with a **fictional sample run** (clearly labeled example data) is published at [https://xxx0438.github.io/flowtroupe/](https://xxx0438.github.io/flowtroupe/). English and 中文. It is not a live ledger.
 
 ### 60-Second Demo
 
@@ -167,16 +172,45 @@ flowchart LR
 
 ### How FlowTroupe Compares to Plain Tracing Tools
 
-| Capability | Plain LLM Tracing / Observability | FlowTroupe |
+LangSmith and AgentOps are tracing / observability products: they record traces, latency, and token usage so teams can inspect a run after it happens. FlowTroupe’s role is permissions, human approval, and a signed audit ledger for multi-agent teams. The two can be used together.
+
+| Capability | LangSmith / AgentOps (tracing & observability) | FlowTroupe |
 | --- | --- | --- |
 | Primary role | Post-hoc telemetry, latency & token debugging | Pre-execution permission gate + signed accountability ledger |
-| Blocks out-of-scope actions before execution | No (passive logging) | **Yes** (fail-closed gate in `BLOCK` mode) |
-| Cryptographic proof of *who* approved/acted | Unsigned log rows | **Yes** (Ed25519 signatures + SHA-256 hash chain + checkpoints) |
+| Blocks out-of-scope actions before execution | Tracing records what already happened | **Yes** (fail-closed gate in `BLOCK` mode) |
+| Cryptographic proof of *who* approved/acted | Not a cryptographic approval ledger | **Yes** (Ed25519 signatures + SHA-256 hash chain + checkpoints) |
 | Untrusted-input taint propagation | Manual tagging | **Yes** (automatic escalation to human approval + memory rollback) |
-| Multi-user RBAC & per-human signing | Dashboard RBAC only | **Yes** (RBAC + per-human encrypted Ed25519 keys) |
+| Multi-user RBAC & per-human signing | Dashboard access control | **Yes** (RBAC + per-human encrypted Ed25519 keys) |
 | Best used together? | Yes — export FlowTroupe events to OTLP/SIEM alongside your existing tracer | — |
 
 ---
+
+### Metrics, export, and MCP client config
+
+```bash
+flowtroupe --db ./ledger.db metrics --goal GOAL_ID
+flowtroupe --db ./ledger.db export GOAL_ID --format html -o run.html
+# PDF needs the optional extra:
+pip install 'flowtroupe[pdf]'
+flowtroupe --db ./ledger.db export GOAL_ID --format pdf -o run.pdf
+
+# Dry-run (default) prints merged Claude Desktop / Cursor / VS Code / Windsurf config
+flowtroupe --db ./ledger.db mcp-config --client cursor \
+  --agent-principal-id agent_lead --agent-key-file ./agent_lead.pem \
+  --admin-principal-id human_ops --admin-key-file ./human_ops.pem
+# Write only with --install (existing files are backed up first)
+```
+
+Optional cost-per-model table (`FLOWTROUPE_METRICS_CONFIG`):
+
+```yaml
+models:
+  my-model:
+    input_usd_per_million: 0.15
+    output_usd_per_million: 0.60
+```
+
+If tokens, model, or prices are missing, cost stays unknown.
 
 ### MCP Servers (23 Agent Tools + 11 Admin Tools)
 
@@ -210,7 +244,12 @@ flowchart LR
 - **默认拦截闸门（Fail-Closed）**：智能体超出人工授权范围，或读取了不可信输入（如外部邮件/网页）时，执行前自动拦截并升级为人工审批。
 - **多人登录与 RBAC 权限管理台**：支持 `admin`（管理员）、`approver`（审批人）、`operator`（操作员）、`viewer`（只读观察者）四种角色；每位成员拥有独立的 Ed25519 签名密钥，静态加密存储在账本数据库中（`scrypt -> AES-256-GCM`），仅在登录会话期间解锁于内存。退出登录、禁用账号或重置密码会立即清除内存中的密钥。智能体永远无法登录或自批。登录失败一律返回相同错误信息。会话 Cookie 仅在 `--https` 或受信任反向代理（`--trust-proxy`）下附加 `Secure`。用户管理写操作与账本变更在检测到篡改时一律拒绝（fail-closed）。
 - **防篡改哈希链与可视化流程图**：支持 SQLite 和 PostgreSQL，提供中英文双语「动态故事」「流程图（大运行按阶段聚合、默认可读缩放并在图内横向滚动、阶段卡片按内容收缩、按参与者汇总已完成/已拦截/受污染、点击展开步骤、阶段列表与迷你导航）」「审批队列」「用户管理（审计记录显示为本地时间的完整句子，失败登录高亮；原始记录保留在技术日志）」和「技术日志」。
-- **生态兼容**：内置 LangGraph、CrewAI（支持跨线程上下文传播与缺失上下文默认拦截）、AutoGen、OpenAI Agents SDK 适配器，以及 MCP（23 个智能体工具 + 11 个管理员工具）与 A2A 1.0。
+- **生态兼容**：内置 LangGraph、CrewAI（支持跨线程上下文传播与缺失上下文默认拦截）、AutoGen、OpenAI Agents SDK 适配器，以及 MCP（23 个智能体工具 + 11 个管理员工具）与 A2A 1.0。适配器会记录耗时，并在框架提供时记录 token；缺失值显示为未知，不会编造。
+- **指标、审计导出与 MCP 客户端配置**：`flowtroupe metrics` 与流程图/动态页展示各参与者的耗时、token 与成本。`flowtroupe export <run> --format html|pdf` 导出含时间线、流程图、审批签名人、验链结果和指标的审计报告。`flowtroupe mcp-config` 可生成 Claude Desktop、Cursor、VS Code、Windsurf 配置（默认只打印，`--install` 会先备份再写入）。
+
+### 在线演示（无需安装）
+
+静态只读控制台与**虚构样例运行**（页面标明为示例数据）发布在 [https://xxx0438.github.io/flowtroupe/](https://xxx0438.github.io/flowtroupe/)，支持中英文。它不是真实账本。
 
 ### 60 秒快速体验
 

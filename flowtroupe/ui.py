@@ -1505,6 +1505,37 @@ def _handle_read_app(self: "_UIRequestHandler", head_only: bool = False) -> None
                 raw = json.dumps({"timeline": timeline}, default=str, ensure_ascii=False, indent=2).encode("utf-8")
                 _send_bytes(self, HTTPStatus.OK, "application/json; charset=utf-8", raw, head_only=head_only, extra={"Content-Disposition": "attachment; filename=flowtroupe-log.json"})
             return
+        if path == "/api/run-export":
+            from flowtroupe.export_run import PDF_EXTRA_HINT, PdfExportUnavailable, export_run
+
+            fmt = (_first_param(qs, "format") or "html").lower()
+            if fmt not in ("html", "pdf"):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "format must be html or pdf"}, head_only=head_only)
+                return
+            try:
+                raw = export_run(ledger, goal_id=goal_id, fmt=fmt, lang=lang)
+            except PdfExportUnavailable:
+                self._send_json(HTTPStatus.NOT_IMPLEMENTED, {"error": PDF_EXTRA_HINT}, head_only=head_only)
+                return
+            if fmt == "pdf":
+                _send_bytes(
+                    self,
+                    HTTPStatus.OK,
+                    "application/pdf",
+                    raw,
+                    head_only=head_only,
+                    extra={"Content-Disposition": "attachment; filename=flowtroupe-run.pdf"},
+                )
+            else:
+                _send_bytes(
+                    self,
+                    HTTPStatus.OK,
+                    "text/html; charset=utf-8",
+                    raw,
+                    head_only=head_only,
+                    extra={"Content-Disposition": "attachment; filename=flowtroupe-run.html"},
+                )
+            return
         if path == "/api/runs":
             self._send_json(HTTPStatus.OK, build_runs_payload(ledger), head_only=head_only)
             return
