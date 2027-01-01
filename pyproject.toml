@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flowtroupe"
-version = "0.10.0"
+version = "0.11.0"
 description = "Cryptographically signed execution ledger, permission gate, team onboarding wizard, approval notifications, and multi-user RBAC console for multi-agent workflows (MCP + A2A + LangGraph/CrewAI/AutoGen/OpenAI Agents)."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -68,4 +68,4 @@ where = ["."]
 include = ["flowtroupe*"]
 
 [tool.setuptools.package-data]
-flowtroupe = ["templates/*.yaml", "templates/marketing_handoffs/**/*"]
+flowtroupe = ["templates/*.yaml", "templates/permissions/*.yaml", "templates/marketing_handoffs/**/*"]

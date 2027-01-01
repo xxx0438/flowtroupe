@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from flowtroupe.models import (
     UNGATED_ACTOR_KINDS,
     GateMode,
+    PolicyMode,
     PrincipalKind,
     TaskStatus,
     normalize_principal_kind,
@@ -36,12 +37,22 @@ class Policy(BaseModel):
     """
 
     gate_mode: GateMode = GateMode.BLOCK
+    mode: PolicyMode = PolicyMode.ENFORCE
     allowed_approvers: Optional[List[str]] = None
     approval_ttl_seconds: Optional[int] = Field(default=None, ge=1)
     fail_closed_on_tamper: bool = True
     dedup_active_statuses: List[TaskStatus] = Field(
         default_factory=lambda: list(DEFAULT_DEDUP_ACTIVE_STATUSES)
     )
+
+    def is_shadow(self) -> bool:
+        return self.mode == PolicyMode.SHADOW
+
+    def blocks_unapproved(self) -> bool:
+        """Return True when an unapproved agent action must be stopped."""
+        if self.is_shadow():
+            return False
+        return self.gate_mode == GateMode.BLOCK
 
     def requires_approval(self, actor_kind: PrincipalKind | str) -> bool:
         """Return True only when the initiating actor is an agent (or unknown)."""

@@ -90,7 +90,7 @@ from flowtroupe.otel import (
     parse_traceparent,
     push_otlp_http,
 )
-from flowtroupe.permissions import Permission
+from flowtroupe.permissions import Permission, extract_amount_usd
 from flowtroupe.policy import Policy
 from flowtroupe.storage import CONSOLE_AUDIT_EVENT_TYPES, SQLiteStorage, sha256_text
 
@@ -1445,6 +1445,7 @@ class RunLedger:
                 action.action_label,
                 action.target,
                 tainted=action.tainted,
+                amount_usd=extract_amount_usd(action.content),
             ):
                 return perm
         return None
@@ -1459,6 +1460,7 @@ class RunLedger:
         target_pattern: Optional[str] = None,
         expires_in_seconds: Optional[int] = None,
         require_untainted: bool = False,
+        max_amount_usd: Optional[float] = None,
     ) -> Permission:
         """Grant an agent a permission. Only an authenticated registered human may grant."""
         human, signer = self._authenticate_actor(
@@ -1477,6 +1479,15 @@ class RunLedger:
             raise ValueError("expires_in_seconds must be an integer, not bool")
         if expires_in_seconds is not None and expires_in_seconds < 1:
             raise ValueError("expires_in_seconds must be at least 1")
+        if isinstance(max_amount_usd, bool):
+            raise ValueError("max_amount_usd must be a number, not bool")
+        if max_amount_usd is not None:
+            try:
+                max_amount_usd = float(max_amount_usd)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("max_amount_usd must be a number") from exc
+            if max_amount_usd != max_amount_usd or max_amount_usd < 0:
+                raise ValueError("max_amount_usd must be a non-negative number")
 
         now = utc_now()
         expires_at = (
@@ -1498,13 +1509,15 @@ class RunLedger:
             granted_at=now,
             expires_at=expires_at,
             require_untainted=bool(require_untainted),
+            max_amount_usd=max_amount_usd,
         )
         self.storage.conn.execute(
             """
             INSERT INTO permissions (
                 permission_id, agent_id, action, target_pattern,
-                granted_by, granted_at, expires_at, revoked_at, revoked_by, require_untainted
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
+                granted_by, granted_at, expires_at, revoked_at, revoked_by, require_untainted,
+                max_amount_usd
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)
             """,
             (
                 perm.permission_id,
@@ -1515,6 +1528,7 @@ class RunLedger:
                 perm.granted_at.isoformat(),
                 perm.expires_at.isoformat() if perm.expires_at else None,
                 1 if perm.require_untainted else 0,
+                perm.max_amount_usd,
             ),
         )
         self.storage.append_event(
@@ -1532,6 +1546,7 @@ class RunLedger:
                 "granted_at": perm.granted_at.isoformat(),
                 "expires_at": perm.expires_at.isoformat() if perm.expires_at else None,
                 "require_untainted": perm.require_untainted,
+                "max_amount_usd": perm.max_amount_usd,
             },
             signing_key=signer,
         )
@@ -1577,6 +1592,46 @@ class RunLedger:
         self.storage.conn.commit()
         return self.get_permission(permission_id)  # type: ignore[return-value]
 
+    @_serialized_write
+    def record_permission_template_applied(
+        self,
+        *,
+        actor: SigningKey,
+        agent_id: str,
+        template_id: str,
+        granted_permission_ids: List[str],
+        revoked_permission_ids: List[str],
+        replace: bool,
+        diff: Dict[str, Any],
+    ) -> str:
+        """Append the audited permission.template_applied event. Human only."""
+        human, signer = self._authenticate_actor(
+            actor, require_human=True, verb="apply permission templates"
+        )
+        event_id = _new_id("evt")
+        self.storage.append_event(
+            event_id=event_id,
+            entity_type="permission",
+            entity_id=agent_id,
+            event_type="permission.template_applied",
+            task_id=None,
+            goal_id=None,
+            payload={
+                "agent_id": agent_id,
+                "template_id": template_id,
+                "applied_by": human.principal_id,
+                "replace": bool(replace),
+                "granted_permission_ids": list(granted_permission_ids),
+                "revoked_permission_ids": list(revoked_permission_ids),
+                "to_grant": diff.get("to_grant") or [],
+                "to_revoke": diff.get("to_revoke") or [],
+                "already_present": diff.get("already_present") or [],
+            },
+            signing_key=signer,
+        )
+        self.storage.conn.commit()
+        return event_id
+
     def get_permission(self, permission_id: str) -> Optional[Permission]:
         row = self.storage.conn.execute(
             "SELECT * FROM permissions WHERE permission_id = ?", (permission_id,)
@@ -1618,6 +1673,11 @@ class RunLedger:
             revoked_at=_parse_dt(r["revoked_at"]),
             revoked_by=r["revoked_by"],
             require_untainted=bool(r["require_untainted"]) if "require_untainted" in r.keys() else False,
+            max_amount_usd=(
+                float(r["max_amount_usd"])
+                if "max_amount_usd" in r.keys() and r["max_amount_usd"] is not None
+                else None
+            ),
         )
 
     def _find_policy_auto_approve(self, action: Action) -> Optional[Dict[str, Any]]:
@@ -1841,7 +1901,35 @@ class RunLedger:
             )
             action = action.model_copy(update={"status": ActionStatus.AWAITING_APPROVAL})
 
-        if unapproved and self.policy.gate_mode == GateMode.BLOCK:
+        if self.policy.is_shadow() and gate["agent_actor"]:
+            would_block = bool(unapproved and self.policy.gate_mode == GateMode.BLOCK)
+            self.storage.append_event(
+                event_id=_new_id("evt"),
+                entity_type="action",
+                entity_id=action.action_id,
+                event_type="policy.shadow_decision",
+                task_id=action.task_id,
+                goal_id=action.goal_id,
+                payload={
+                    "action_type": action.action_type.value,
+                    "content_hash": action.content_hash,
+                    "executed_by": actor_id,
+                    "actor_id": actor_id,
+                    "actor_kind": actor_kind,
+                    "action_label": action.action_label,
+                    "target": action.target,
+                    "gate_decision": gate_decision,
+                    "gate_mode": self.policy.gate_mode.value,
+                    "policy_mode": self.policy.mode.value,
+                    "would_block": would_block,
+                    "would_need_approval": bool(unapproved),
+                    "unapproved": unapproved,
+                    "tainted": action.tainted,
+                },
+                signing_key=signer,
+            )
+
+        if unapproved and self.policy.blocks_unapproved():
             self.storage.append_event(
                 event_id=_new_id("evt"),
                 entity_type="action",

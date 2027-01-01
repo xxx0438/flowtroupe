@@ -150,6 +150,13 @@ class GateMode(str, Enum):
     RECORD_ONLY = "record_only"
 
 
+class PolicyMode(str, Enum):
+    """Live enforcement mode. Shadow evaluates and logs without blocking."""
+
+    ENFORCE = "enforce"
+    SHADOW = "shadow"
+
+
 class Principal(BaseModel):
     principal_id: str = Field(min_length=1, max_length=128)
     name: str = Field(min_length=1, max_length=200)

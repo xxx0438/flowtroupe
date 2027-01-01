@@ -100,6 +100,22 @@ _OCSF_MAPPING: Dict[str, Dict[str, Any]] = {
         "activity_id": 4,
         "severity_id": 2,
     },
+    "permission.template_applied": {
+        "category_uid": 3,
+        "category_name": "Identity & Access Management",
+        "class_uid": 3004,
+        "class_name": "Entity Management",
+        "activity_id": 3,
+        "severity_id": 2,
+    },
+    "policy.shadow_decision": {
+        "category_uid": 2,
+        "category_name": "Findings",
+        "class_uid": 2001,
+        "class_name": "Security Finding",
+        "activity_id": 1,
+        "severity_id": 2,
+    },
     "action.execution_blocked": {
         "category_uid": 2,
         "category_name": "Findings",
@@ -806,12 +822,14 @@ def replay_counterfactual(
                 req_untainted = bool(ov.get("require_untainted", p.get("require_untainted", False)))
                 raw_pat = ov.get("target_pattern", p.get("target_pattern"))
                 target_pat = None if raw_pat is None else str(raw_pat)
+                max_amount = ov.get("max_amount_usd", p.get("max_amount_usd"))
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO permissions (
                         permission_id, agent_id, action, target_pattern,
-                        granted_by, granted_at, expires_at, revoked_at, revoked_by, require_untainted
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+                        granted_by, granted_at, expires_at, revoked_at, revoked_by, require_untainted,
+                        max_amount_usd
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
                     """,
                     (
                         perm_id,
@@ -823,6 +841,7 @@ def replay_counterfactual(
                         exp_val,
                         revoked_at_val,
                         1 if req_untainted else 0,
+                        max_amount,
                     ),
                 )
                 if is_revoked_in_cf:
@@ -834,6 +853,7 @@ def replay_counterfactual(
                             target_pattern=target_pat,
                             granted_by=str(p.get("granted_by", e.actor_id)),
                             require_untainted=req_untainted,
+                            max_amount_usd=max_amount,
                         )
                     )
             elif et == "permission.revoked":

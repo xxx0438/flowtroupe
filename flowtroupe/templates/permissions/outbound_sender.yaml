@@ -1,0 +1,21 @@
+# Built-in permission template. Starting point only; humans may tune grants later.
+# Example names and amounts in FlowTroupe docs are fictional.
+id: outbound-sender
+title: Outbound sender
+title_zh: 对外发送
+summary: Drafts and research are allowed. Email and X send or reply still require human approval.
+summary_zh: 允许起草与调研。邮件与 X 发送/回复仍需人工审批。
+notes:
+  - Email, post, and comment are intentionally omitted so those operations escalate.
+  - CI, automation, and humans are never blocked by the approval gate.
+  - Tune later from dry-run or shadow-mode trial data. Do not treat this file as usage statistics.
+grants:
+  - action: other:research
+  - action: other:draft
+gated:
+  - email
+  - post
+  - comment
+  - email:send_email
+  - post:post_x
+  - comment:reply_x

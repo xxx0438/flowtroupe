@@ -81,6 +81,7 @@ class AgentSpec:
     id: str
     display_name: str
     capabilities: List[str] = field(default_factory=list)
+    permission_template: str = ""
 
 
 @dataclass
@@ -102,6 +103,7 @@ class InitAnswers:
     webhook_secret_env: str = "FLOWTROUPE_WEBHOOK_SECRET"
     admin_username: str = ""
     template: str = "blank"
+    permission_template: str = ""
 
 
 @dataclass
@@ -331,11 +333,13 @@ def answers_from_mapping(data: Mapping[str, Any], *, project_dir: Optional[Path]
         )
         for item in _mapping_list(data, "humans")
     ]
+    default_permission_template = str(data.get("permission_template") or "").strip()
     agents = [
         AgentSpec(
             id=validate_principal_id(str(item.get("id") or ""), kind="agent"),
             display_name=str(item.get("display_name") or item.get("id") or "").strip(),
             capabilities=_capability_list(item.get("capabilities")),
+            permission_template=str(item.get("permission_template") or default_permission_template).strip(),
         )
         for item in _mapping_list(data, "agents")
     ]
@@ -378,6 +382,7 @@ def answers_from_mapping(data: Mapping[str, Any], *, project_dir: Optional[Path]
         webhook_secret_env=hook_env,
         admin_username=admin_username,
         template=str(data.get("template") or "blank"),
+        permission_template=default_permission_template,
     )
 
 
@@ -465,6 +470,16 @@ def collect_interactive_answers(
             break
         caps_default = ",".join(default.get("capabilities") or []) if default else "draft,research"
         caps = _ask(prompt_fn, f"Capabilities for {aid}", caps_default)
+        tmpl_default = str(
+            (default or {}).get("permission_template")
+            or data.get("permission_template")
+            or "none"
+        )
+        permission_template = _ask(
+            prompt_fn,
+            f"Permission template for {aid} (researcher/content-drafter/outbound-sender/code-agent/finance-procurement/admin/none)",
+            tmpl_default,
+        )
         agents.append(
             {
                 "id": aid,
@@ -474,6 +489,7 @@ def collect_interactive_answers(
                     None if default is None else str(default.get("display_name") or aid),
                 ),
                 "capabilities": [c.strip() for c in caps.split(",") if c.strip()],
+                "permission_template": "" if permission_template.lower() in {"", "none", "-"} else permission_template,
             }
         )
         idx += 1
@@ -546,15 +562,33 @@ def _build_policy(answers: InitAnswers) -> Dict[str, Any]:
 
 
 def _build_permissions(answers: InitAnswers) -> Dict[str, Any]:
+    from flowtroupe.permission_templates import PermissionTemplateError, grants_for_agent
+
     gated = set(_gated_actions(answers.outbound_approval))
     grants = []
     for agent in answers.agents:
+        template_id = (agent.permission_template or answers.permission_template or "").strip()
+        if template_id and template_id.lower() not in {"none", "-"}:
+            try:
+                grants.extend(grants_for_agent(template_id, agent.id))
+            except PermissionTemplateError as exc:
+                raise InitError(str(exc)) from exc
+            continue
         for cap in agent.capabilities:
             action = _capability_action(cap)
             if action in gated or cap in answers.outbound_approval:
                 continue
             grants.append({"agent_id": agent.id, "action": action})
     return {"grants": grants}
+
+
+def apply_permission_template_to_answers(answers: InitAnswers, template_id: str) -> InitAnswers:
+    chosen = str(template_id or "").strip()
+    answers.permission_template = chosen
+    for agent in answers.agents:
+        if not agent.permission_template:
+            agent.permission_template = chosen
+    return answers
 
 
 def _notifier_block(answers: InitAnswers) -> List[Dict[str, Any]]:
@@ -834,7 +868,14 @@ def _populate_ledger(
                 actor=bootstrap,
             )
         for grant in permissions["grants"]:
-            ledger.grant_permission(agent_id=grant["agent_id"], action=grant["action"], actor=bootstrap)
+            ledger.grant_permission(
+                agent_id=grant["agent_id"],
+                action=grant["action"],
+                actor=bootstrap,
+                target_pattern=grant.get("target_pattern"),
+                require_untainted=bool(grant.get("require_untainted", False)),
+                max_amount_usd=grant.get("max_amount_usd"),
+            )
 
         um = UserManager(ledger)
         um.create_user(

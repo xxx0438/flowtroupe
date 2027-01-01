@@ -39,6 +39,8 @@ KEY_TYPES = frozenset(
         "ledger.tamper_detected",
         "permission.granted",
         "permission.revoked",
+        "permission.template_applied",
+        "policy.shadow_decision",
     }
 )
 MAX_STEPS_DEFAULT = 30

@@ -16,7 +16,7 @@ from __future__ import annotations
 import fnmatch
 import re
 from datetime import datetime
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
@@ -24,6 +24,15 @@ from pydantic import BaseModel, Field
 from flowtroupe.models import ActionType, utc_now
 
 _KNOWN_ACTION_TYPES = frozenset(t.value for t in ActionType)
+_AMOUNT_KEYS = (
+    "amount_usd",
+    "spend_usd",
+    "cost_usd",
+    "total_usd",
+    "amount",
+    "total",
+    "spend",
+)
 _FORBIDDEN_TARGET_CHARS = re.compile(r"[\s,;\\\x00-\x1f\x7f]")
 _DOMAIN_LABEL_RE = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
@@ -32,6 +41,26 @@ _DOMAIN_LABEL_RE = re.compile(
 
 def normalize_action_name(name: str) -> str:
     return name.strip().lower()
+
+
+def extract_amount_usd(content: Any) -> Optional[float]:
+    """Read a non-negative USD amount from action content, or None if absent/invalid."""
+    if not isinstance(content, dict):
+        return None
+    for key in _AMOUNT_KEYS:
+        if key not in content:
+            continue
+        raw = content[key]
+        if isinstance(raw, bool) or raw is None:
+            return None
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return None
+        if value != value or value < 0 or value == float("inf"):
+            return None
+        return value
+    return None
 
 
 def _has_forbidden_chars(target: str) -> bool:
@@ -163,6 +192,7 @@ class Permission(BaseModel):
     revoked_at: Optional[datetime] = None
     revoked_by: Optional[str] = None
     require_untainted: bool = False
+    max_amount_usd: Optional[float] = Field(default=None, ge=0)
 
     def is_active(self, now: datetime) -> bool:
         if self.revoked_at is not None or self.revoked_by is not None:
@@ -178,10 +208,14 @@ class Permission(BaseModel):
         target: str,
         *,
         tainted: bool = False,
+        amount_usd: Optional[float] = None,
     ) -> bool:
         """Match strictly against the real action_type; action_label may only narrow."""
         if self.require_untainted and tainted:
             return False
+        if self.max_amount_usd is not None:
+            if amount_usd is None or amount_usd > self.max_amount_usd:
+                return False
         wanted = normalize_action_name(self.action)
         real_type = normalize_action_name(action_type)
         label = normalize_action_name(action_label) if action_label else None

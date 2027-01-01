@@ -1,0 +1,14 @@
+# Built-in permission template. Starting point only; humans may tune grants later.
+# Example names and amounts in FlowTroupe docs are fictional.
+id: content-drafter
+title: Content drafter
+title_zh: 内容起草
+summary: Drafts and research only. Email, X, and other outbound sends stay behind human approval.
+summary_zh: 仅允许起草与调研。邮件、X 及其他对外发送仍需人工审批。
+notes:
+  - Drafts are local ledger actions. Outbound send is not granted.
+  - CI, automation, and humans are never blocked by the approval gate.
+  - Tune later from dry-run or shadow-mode trial data. Do not treat this file as usage statistics.
+grants:
+  - action: other:research
+  - action: other:draft
