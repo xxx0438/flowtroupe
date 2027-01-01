@@ -6,9 +6,10 @@
 # pull-request code. Fork pull_request tokens are read-only; signing still
 # works through issue_comment, which runs in the base repository.
 # Signatures are stored on the unprotected cla-signatures branch.
-# CLA Assistant can create signatures/cla.json only after that branch
-# exists, so the first same-repository run creates the branch from the
-# default-branch tip when it is missing.
+# CLA Assistant cannot create that branch, and the first run that has to
+# create signatures/cla.json fails closed, so the first same-repository
+# run creates the branch from the default-branch tip and an empty
+# signatures file when they are missing.
 #
 # After the repository owner enables an Actions event policy that allows
 # pull_request_target for this file only, the trigger can be switched back
@@ -50,16 +51,22 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          if curl -fsS -o /dev/null -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+          if ! curl -fsS -o /dev/null -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/${REPO}/git/ref/heads/cla-signatures"; then
-            exit 0
+            sha=$(curl -fsS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${REPO}/git/ref/heads/${DEFAULT_BRANCH}" \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')
+            curl -fsS -X POST -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${REPO}/git/refs" \
+              -d "{\"ref\":\"refs/heads/cla-signatures\",\"sha\":\"${sha}\"}"
           fi
-          sha=$(curl -fsS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${REPO}/git/ref/heads/${DEFAULT_BRANCH}" \
-            | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')
-          curl -fsS -X POST -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${REPO}/git/refs" \
-            -d "{\"ref\":\"refs/heads/cla-signatures\",\"sha\":\"${sha}\"}"
+          if ! curl -fsS -o /dev/null -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPO}/contents/signatures/cla.json?ref=cla-signatures"; then
+            content=$(python3 -c 'import base64; print(base64.b64encode(b"{\n  \"signedContributors\": []\n}\n").decode())')
+            curl -fsS -X PUT -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${REPO}/contents/signatures/cla.json" \
+              -d "{\"message\":\"Create CLA signature file\",\"content\":\"${content}\",\"branch\":\"cla-signatures\"}"
+          fi
       - name: CLA Assistant
         uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
         env:

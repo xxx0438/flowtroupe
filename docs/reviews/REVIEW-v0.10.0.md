@@ -21,7 +21,7 @@ PASS is issued only because the High/Medium findings below were fixed and re-ver
 | --- | --- | --- |
 | `pull_request_target` safety: no checkout or execution of PR code, no extra secrets, least privilege, pinned SHA | **PASS** | The shipped workflow already pinned `contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08`, used only `GITHUB_TOKEN`, and did not check out pull-request code. It never ran: GitHub's December 2026 default policy blocked `pull_request_target` on this public repo. The workflow now triggers on `pull_request` and `issue_comment`, still with no checkout and the same pin |
 | Comment-trigger spoofing and allowlist bypass | **PASS** | The job starts only for `recheck` or the exact sign phrase. CLA Assistant records a signature only when the commenter's GitHub user id matches an unsigned committer. The allowlist is exact logins, with no wildcard |
-| Signature branch tampering | **PASS** | Signatures live on `cla-signatures`, which the action requires to stay unprotected. After this review the workflow creates that branch when it is missing. Residual: a collaborator with write access can edit that branch |
+| Signature branch tampering | **PASS** | Signatures live on `cla-signatures`, which the action requires to stay unprotected. After this review the workflow creates that branch and an empty `signatures/cla.json` when they are missing. Residual: a collaborator with write access can edit that branch |
 | Dependabot config sanity | **PASS** | Weekly `pip` and `github-actions` updates, `open-pull-requests-limit: 5`, label `dependencies`. No extra ecosystems or unbounded PR floods |
 | Mobile GET side effects | **PASS** | `GET /m/approve?...&decision=approve` returned 200, left the action `awaiting_approval`, and did not consume the open token. `GET /api/mobile/decide` returned 401 |
 | Open-token entropy, hashing, expiry, single-use, binding | **PASS** | Tokens are `secrets.token_urlsafe(32)` (43 characters), stored as SHA-256, default TTL 15 minutes, single-use via `used_at IS NULL`, and bound to `action_id`. A token presented for a different action returned 401. Reuse returned 401 |
@@ -75,7 +75,7 @@ Browser exercise of `/m/approve` showed Chinese field labels, while the status v
 
 Once F1 made the workflow run, the first `pull_request` CLA job on this review PR failed with `Branch cla-signatures not found`. CLA Assistant calls the contents API with `branch: cla-signatures` and does not create that ref. The shipped workflow never reached this error because it never started. Without the branch, the check cannot write `signatures/cla.json` or pass.
 
-**Fix:** Before CLA Assistant runs, the workflow creates `refs/heads/cla-signatures` from the default-branch tip when the ref is missing. The step uses `GITHUB_TOKEN`, does not check out pull-request code, and leaves the branch unprotected. Regression: `tests/test_v010_community.py::test_cla_workflow_is_pinned_and_does_not_run_pr_code`.
+**Fix:** Before CLA Assistant runs, the workflow creates `refs/heads/cla-signatures` from the default-branch tip when the ref is missing, and creates an empty `signatures/cla.json` when that file is missing. The step uses `GITHUB_TOKEN`, does not check out pull-request code, and leaves the branch unprotected. The first run that had to create the signatures file still failed closed; a `recheck` after the file existed reported that all contributors had signed. Regression: `tests/test_v010_community.py::test_cla_workflow_is_pinned_and_does_not_run_pr_code`.
 
 ## Attack-surface checklist
 
@@ -87,7 +87,7 @@ Once F1 made the workflow run, the first `pull_request` CLA job on this review P
 | CLA permissions | contents, pull-requests, statuses, actions: write | Unchanged; needed to comment, set status, and write `cla-signatures` |
 | Comment spoofing | Job starts on the exact phrase; action matches commenter id to committer id | Unchanged |
 | Allowlist bypass | Exact names; `cursoragent` is GitHub user Cursor Agent | Unchanged |
-| Signature branch | Action requires an unprotected branch; branch absent because CLA never completed | Workflow creates `cla-signatures` when missing; branch stays unprotected |
+| Signature branch | Action requires an unprotected branch; branch absent because CLA never completed | Workflow creates `cla-signatures` and empty `signatures/cla.json` when missing; branch stays unprotected |
 | Dependabot | Weekly pip + github-actions, limit 5 | Unchanged |
 | GET decide / GET open | No approval; token not consumed | Unchanged |
 | Open token | urlsafe 32-byte, SHA-256, 15 min, single-use, bound to `action_id` | Unchanged |

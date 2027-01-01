@@ -34,8 +34,8 @@ under proprietary or commercial terms.
 The CLA check runs on `pull_request` and `issue_comment`. That
 workflow never checks out or runs pull-request code. Signatures are stored
 on the unprotected `cla-signatures` branch. The first successful run creates
-that branch if it is missing, because CLA Assistant cannot create a branch
-that does not exist. GitHub blocks `pull_request_target` by
+that branch and an empty `signatures/cla.json` if they are missing, because
+CLA Assistant cannot create a branch that does not exist. GitHub blocks `pull_request_target` by
 default on public repositories, so this project does not use that event
 until an Actions policy allows it for `.github/workflows/cla.yml` only.
 Do not merge a pull request that edits `.github/workflows/cla.yml` without

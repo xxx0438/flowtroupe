@@ -94,6 +94,7 @@ def test_cla_workflow_is_pinned_and_does_not_run_pr_code() -> None:
     assert "branch: \"cla-signatures\"" in text
     assert "Ensure unprotected cla-signatures branch" in text
     assert "refs/heads/cla-signatures" in text
+    assert "contents/signatures/cla.json" in text
     assert "xxx0438" in text
     assert "dependabot[bot]" in text
     assert "github-actions[bot]" in text
