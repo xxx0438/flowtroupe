@@ -367,6 +367,55 @@ CREATE TABLE IF NOT EXISTS memory_events (
 );
 CREATE INDEX IF NOT EXISTS idx_memory_key ON memory_events (memory_key);
 CREATE INDEX IF NOT EXISTS idx_memory_task ON memory_events (task_id);
+
+CREATE TABLE IF NOT EXISTS users (
+    username TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    principal_id TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    encrypted_private_key TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    disabled_at TEXT,
+    failed_login_count INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT
+);
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+    session_hash TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    csrf_token TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_username ON user_sessions(username);
+
+CREATE TABLE IF NOT EXISTS user_api_tokens (
+    token_id TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    username TEXT NOT NULL,
+    role TEXT NOT NULL,
+    label TEXT NOT NULL,
+    encrypted_private_key TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT,
+    revoked_at TEXT,
+    last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_user_api_tokens_username ON user_api_tokens(username);
+
+CREATE TABLE IF NOT EXISTS user_audit_log (
+    audit_id TEXT PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    username TEXT,
+    actor_username TEXT,
+    client_ip TEXT,
+    details_json TEXT NOT NULL,
+    occurred_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_user_audit_occurred ON user_audit_log(occurred_at);
 """
 
 

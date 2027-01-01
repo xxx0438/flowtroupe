@@ -22,7 +22,19 @@ nav { display:flex; gap:4px; background:var(--panel2); padding:4px; border-radiu
 nav button { border:0; background:transparent; color:var(--muted); padding:7px 14px; border-radius:8px; cursor:pointer; font:inherit; font-weight:500; }
 nav button.active { background:var(--panel); color:var(--text); box-shadow:var(--shadow); }
 .spacer { flex:1; }
-.who { font-size:13px; color:var(--muted); }
+.who { font-size:13px; color:var(--muted); display:flex; align-items:center; gap:8px; }
+.role-badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11.5px; font-weight:600; text-transform:uppercase; letter-spacing:.04em; background:var(--accent-soft); color:var(--accent); }
+.role-badge.admin { background:#ede9fe; color:#5b21b6; }
+.role-badge.approver { background:var(--ok-bg); color:var(--ok); }
+.role-badge.operator { background:var(--warn-bg); color:var(--warn); }
+.role-badge.viewer { background:var(--panel2); color:var(--muted); }
+.login-card { max-width:400px; margin:72px auto; }
+.login-card h2 { margin:0 0 6px; }
+.login-card .field { margin-top:12px; display:flex; flex-direction:column; gap:5px; }
+.login-card .field label { font-size:13px; font-weight:600; color:var(--muted); }
+.users-table { width:100%; border-collapse:collapse; font-size:13.5px; margin-top:12px; }
+.users-table th, .users-table td { text-align:left; padding:10px 8px; border-bottom:1px solid var(--border); }
+.users-table th { font-size:11.5px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
 select, input, textarea { font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:7px 10px; }
 button.btn { font:inherit; border:1px solid var(--border); background:var(--panel); color:var(--text); border-radius:8px; padding:7px 13px; cursor:pointer; font-weight:500; }
 button.btn:hover { border-color:var(--accent); }
@@ -83,8 +95,8 @@ _JS = r"""
   var CFG = window.__FT__ || {};
   var lang = CFG.lang || "en";
   var L = {
-    en: { story: "Story", flow: "Flowchart", approvals: "Approvals", manage: "Manage", log: "Technical log", runs: "Runs", summary: "What happened", attention: "Needs attention", byAgent: "By participant", byTask: "By task", byTime: "By time", all: "All", details: "Show technical details", setup: "setup records collapsed", exportJson: "Export JSON", exportJsonl: "Export JSONL", approve: "Approve", deny: "Deny", execute: "Execute", reason: "Reason (optional)", nothing: "Nothing is waiting for approval.", signin: "Enter the access token", signinBtn: "Continue", viewer: "Viewer mode: operations are off. Start the server with --as <human_id> --key-file <pem> to let a human operate.", acting: "Acting as", verified: "Ledger verified", failed: "Ledger verification failed", openLog: "Open in technical log", run: "Run", saved: "Done", langBtn: "中文" },
-    zh: { story: "动态", flow: "流程图", approvals: "审批", manage: "管理", log: "技术日志", runs: "运行", summary: "发生了什么", attention: "需要关注", byAgent: "按参与者", byTask: "按任务", byTime: "按时间", all: "全部", details: "显示技术细节", setup: "条设置记录已折叠", exportJson: "导出 JSON", exportJsonl: "导出 JSONL", approve: "批准", deny: "拒绝", execute: "执行", reason: "理由（可选）", nothing: "目前没有等待审批的动作。", signin: "请输入访问令牌", signinBtn: "继续", viewer: "查看模式：操作已关闭。使用 --as <human_id> --key-file <pem> 启动服务后，人员即可在页面上操作。", acting: "当前操作人", verified: "账本校验通过", failed: "账本校验失败", openLog: "在技术日志中查看", run: "运行", saved: "已完成", langBtn: "EN" }
+    en: { story: "Story", flow: "Flowchart", approvals: "Approvals", manage: "Manage", users: "Users", signOut: "Sign out", username: "Username", password: "Password", signInTitle: "Sign in to FlowTroupe", signInSub: "Every action you take is signed with your personal Ed25519 key.", createUser: "Create user", displayName: "Display name", role: "Role", disable: "Disable", enable: "Enable", resetPw: "Reset password", auditLog: "Recent auth & user audit", log: "Technical log", runs: "Runs", summary: "What happened", attention: "Needs attention", byAgent: "By participant", byTask: "By task", byTime: "By time", all: "All", details: "Show technical details", setup: "setup records collapsed", exportJson: "Export JSON", exportJsonl: "Export JSONL", approve: "Approve", deny: "Deny", execute: "Execute", reason: "Reason (optional)", nothing: "Nothing is waiting for approval.", signin: "Enter the access token", signinBtn: "Continue", viewer: "Viewer mode: operations are off. Start the server with --as <human_id> --key-file <pem> to let a human operate.", acting: "Acting as", verified: "Ledger verified", failed: "Ledger verification failed", openLog: "Open in technical log", run: "Run", saved: "Done", langBtn: "中文" },
+    zh: { story: "动态", flow: "流程图", approvals: "审批", manage: "管理", users: "用户管理", signOut: "退出登录", username: "用户名", password: "密码", signInTitle: "登录 FlowTroupe 管理台", signInSub: "您的每一步操作都将使用个人 Ed25519 密钥签名存证。", createUser: "新建用户", displayName: "显示名称", role: "角色", disable: "禁用", enable: "启用", resetPw: "重置密码", auditLog: "近期登录与用户审计", log: "技术日志", runs: "运行", summary: "发生了什么", attention: "需要关注", byAgent: "按参与者", byTask: "按任务", byTime: "按时间", all: "全部", details: "显示技术细节", setup: "条设置记录已折叠", exportJson: "导出 JSON", exportJsonl: "导出 JSONL", approve: "批准", deny: "拒绝", execute: "执行", reason: "理由（可选）", nothing: "目前没有等待审批的动作。", signin: "请输入访问令牌", signinBtn: "继续", viewer: "查看模式：操作已关闭。使用 --as <human_id> --key-file <pem> 启动服务后，人员即可在页面上操作。", acting: "当前操作人", verified: "账本校验通过", failed: "账本校验失败", openLog: "在技术日志中查看", run: "运行", saved: "已完成", langBtn: "EN" }
   };
   function t(k) { return (L[lang] || L.en)[k] || k; }
   var state = { goal: null, view: CFG.view || "story", group: "task", agent: null, csrf: null, mode: null, lastSeq: -1, story: null };
@@ -124,21 +136,124 @@ _JS = r"""
   }
   function participantLabel(p) { return bucketLabel(p.bucket) + String(p.number).padStart(2, "0") + " · " + p.name; }
 
-  function showLogin() {
+  function showLogin(isMultiUser) {
     layout.classList.add("hidden");
+    document.getElementById("logout-btn").classList.add("hidden");
     clear(app);
-    var box = el("div", "panel login");
-    box.appendChild(el("h2", null, t("signin")));
-    var inp = el("input"); inp.type = "password"; inp.autocomplete = "off"; inp.style.width = "100%"; inp.id = "token-input";
-    var btn = el("button", "btn primary", t("signinBtn")); btn.id = "token-submit";
-    var msg = el("div", "meta");
-    function submit() { api("/api/session", { method: "POST", body: { token: inp.value } }).then(function () { boot(); }).catch(function (e) { msg.textContent = e.message; }); }
-    btn.addEventListener("click", submit);
-    inp.addEventListener("keydown", function (e) { if (e.key === "Enter") submit(); });
-    box.appendChild(inp); box.appendChild(el("p")); box.appendChild(btn); box.appendChild(msg);
-    app.appendChild(box);
+    var card = el("div", { class: "panel login-card" });
+    card.appendChild(el("h2", {}, t("signInTitle")));
+    card.appendChild(el("p", { style: "color:var(--muted);margin:0 0 12px;font-size:13.5px" }, isMultiUser ? t("signInSub") : (lang === "zh" ? "请输入访问令牌登录。" : "Enter the access token printed by FlowTroupe.")));
+    var errBox = el("div", { class: "banner bad hidden" });
+    card.appendChild(errBox);
+    if (isMultiUser) {
+      var uInp = el("input", { type: "text", autocomplete: "username", placeholder: "admin" });
+      var pInp = el("input", { type: "password", autocomplete: "current-password", placeholder: "••••••••••" });
+      var f1 = el("div", { class: "field" }, [el("label", {}, t("username")), uInp]);
+      var f2 = el("div", { class: "field" }, [el("label", {}, t("password")), pInp]);
+      var btn = el("button", { class: "btn primary", style: "margin-top:16px;width:100%" }, lang === "zh" ? "登录" : "Sign in");
+      function doLogin() {
+        errBox.classList.add("hidden");
+        api("/api/session", { method: "POST", body: JSON.stringify({ username: uInp.value.trim(), password: pInp.value }) })
+          .then(function () { boot(); })
+          .catch(function (e) { errBox.textContent = e.message; errBox.classList.remove("hidden"); });
+      }
+      btn.addEventListener("click", doLogin);
+      pInp.addEventListener("keydown", function (ev) { if (ev.key === "Enter") doLogin(); });
+      card.appendChild(f1); card.appendChild(f2); card.appendChild(btn);
+    } else {
+      var tokInp = el("input", { type: "password", placeholder: "Token" });
+      var f = el("div", { class: "field" }, [el("label", {}, "Token"), tokInp]);
+      var btn2 = el("button", { class: "btn primary", style: "margin-top:16px;width:100%" }, lang === "zh" ? "登录" : "Sign in");
+      btn2.addEventListener("click", function () {
+        errBox.classList.add("hidden");
+        api("/api/session", { method: "POST", body: JSON.stringify({ token: tokInp.value.trim() }) })
+          .then(function () { boot(); })
+          .catch(function (e) { errBox.textContent = e.message; errBox.classList.remove("hidden"); });
+      });
+      card.appendChild(f); card.appendChild(btn2);
+    }
+    app.appendChild(card);
   }
 
+  function renderUsers() {
+    clear(main);
+    var p = el("div", { class: "panel" });
+    p.appendChild(el("h3", {}, t("users")));
+    if (state.role !== "admin") {
+      p.appendChild(el("p", {}, lang === "zh" ? "仅管理员可管理用户。" : "Admin role is required to manage users."));
+      main.appendChild(p);
+      return Promise.resolve();
+    }
+    return api("/api/users").then(function (data) {
+      // Create user form
+      var form = el("div", { class: "toolbar", style: "margin-top:8px" });
+      var uIn = el("input", { placeholder: t("username"), style: "width:140px" });
+      var dIn = el("input", { placeholder: t("displayName"), style: "width:160px" });
+      var rSel = el("select", {});
+      ["admin", "approver", "operator", "viewer"].forEach(function (r) { rSel.appendChild(el("option", { value: r }, r)); });
+      var pIn = el("input", { type: "password", placeholder: t("password") + " (10+)", style: "width:180px" });
+      var addBtn = el("button", { class: "btn primary" }, t("createUser"));
+      addBtn.addEventListener("click", function () {
+        api("/api/users/create", { method: "POST", body: JSON.stringify({ username: uIn.value.trim(), display_name: dIn.value.trim() || uIn.value.trim(), role: rSel.value, password: pIn.value }) })
+          .then(function () { toast(lang === "zh" ? "用户已创建" : "User created"); renderUsers(); })
+          .catch(function (e) { toast(e.message); });
+      });
+      form.appendChild(uIn); form.appendChild(dIn); form.appendChild(rSel); form.appendChild(pIn); form.appendChild(addBtn);
+      p.appendChild(form);
+
+      var tbl = el("table", { class: "users-table" });
+      var thead = el("thead", {}, el("tr", {}, [
+        el("th", {}, t("username")),
+        el("th", {}, t("displayName")),
+        el("th", {}, t("role")),
+        el("th", {}, "Principal"),
+        el("th", {}, lang === "zh" ? "状态" : "Status"),
+        el("th", {}, lang === "zh" ? "操作" : "Actions"),
+      ]));
+      tbl.appendChild(thead);
+      var tbody = el("tbody", {});
+      (data.users || []).forEach(function (u) {
+        var roleSel = el("select", {});
+        ["admin", "approver", "operator", "viewer"].forEach(function (r) {
+          var opt = el("option", { value: r }, r);
+          if (r === u.role) opt.selected = true;
+          roleSel.appendChild(opt);
+        });
+        roleSel.addEventListener("change", function () {
+          api("/api/users/set-role", { method: "POST", body: JSON.stringify({ username: u.username, role: roleSel.value }) })
+            .then(function () { toast(lang === "zh" ? "角色已更新" : "Role updated"); renderUsers(); })
+            .catch(function (e) { toast(e.message); renderUsers(); });
+        });
+        var toggleBtn = el("button", { class: u.disabled ? "btn" : "btn danger" }, u.disabled ? t("enable") : t("disable"));
+        toggleBtn.addEventListener("click", function () {
+          api(u.disabled ? "/api/users/enable" : "/api/users/disable", { method: "POST", body: JSON.stringify({ username: u.username }) })
+            .then(function () { toast(lang === "zh" ? "状态已更新" : "User updated"); renderUsers(); })
+            .catch(function (e) { toast(e.message); });
+        });
+        var tr = el("tr", {}, [
+          el("td", { style: "font-weight:600" }, u.username),
+          el("td", {}, u.display_name),
+          el("td", {}, roleSel),
+          el("td", { style: "font-family:var(--mono);font-size:12px" }, u.principal_id),
+          el("td", {}, u.disabled ? (lang === "zh" ? "已禁用" : "Disabled") : (lang === "zh" ? "正常" : "Active")),
+          el("td", {}, toggleBtn),
+        ]);
+        tbody.appendChild(tr);
+      });
+      tbl.appendChild(tbody);
+      p.appendChild(tbl);
+      main.appendChild(p);
+
+      var auditPanel = el("div", { class: "panel" });
+      auditPanel.appendChild(el("h3", {}, t("auditLog")));
+      var list = el("div", { style: "font-family:var(--mono);font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:4px" });
+      (data.audit_log || []).slice(0, 15).forEach(function (a) {
+        list.appendChild(el("div", {}, a.occurred_at + " · " + a.event_type + " · user=" + (a.username || "-") + (a.actor_username ? " by=" + a.actor_username : "")));
+      });
+      auditPanel.appendChild(list);
+      main.appendChild(auditPanel);
+    });
+  }
   function renderNav() {
     document.querySelectorAll("nav button").forEach(function (b) {
       b.textContent = t(b.dataset.view);
@@ -490,7 +605,17 @@ _JS = r"""
   function refresh(force) {
     renderNav();
     var who = document.getElementById("who");
-    who.textContent = state.mode === "write" ? (t("acting") + " " + (state.human || "")) : (lang === "zh" ? "查看模式" : "Viewer mode");
+    clear(who);
+    if (state.multiUser && state.user) {
+      who.appendChild(el("span", {}, state.user.display_name || state.user.username));
+      who.appendChild(el("span", { class: "role-badge " + (state.role || "viewer") }, state.role || "viewer"));
+    } else {
+      who.textContent = state.mode === "write" ? (t("acting") + " " + (state.human || "")) : (lang === "zh" ? "查看模式" : "Viewer mode");
+    }
+    var navUsers = document.getElementById("nav-users");
+    if (navUsers) { if (state.multiUser && state.role === "admin") navUsers.classList.remove("hidden"); else navUsers.classList.add("hidden"); }
+    var loBtn = document.getElementById("logout-btn");
+    if (loBtn) { loBtn.textContent = t("signOut"); if (state.multiUser && state.user) loBtn.classList.remove("hidden"); else loBtn.classList.add("hidden"); }
     return loadRuns().then(function () {
       if (state.view === "story") {
         return api("/api/story" + qs({ goal_id: state.goal, lang: lang })).then(function (s) {
@@ -503,6 +628,7 @@ _JS = r"""
       if (state.view === "flow") return renderFlow();
       if (state.view === "approvals") return renderApprovals();
       if (state.view === "manage") return renderManage();
+      if (state.view === "users") return renderUsers();
       if (state.view === "log") return renderLog();
       return null;
     }).catch(function (e) { if (e.status !== 401) toast(e.message); });
@@ -512,11 +638,19 @@ _JS = r"""
     api("/api/session").then(function (s) {
       layout.classList.remove("hidden"); clear(app);
       state.csrf = s.csrf || null; state.mode = s.mode; state.human = s.human_name || s.human_id;
+      state.multiUser = !!s.multi_user; state.user = s.user || null; state.role = s.role || "viewer"; state.allowedOps = s.allowed_ops || [];
       if (s.lang && !CFG.langLocked) lang = s.lang;
       document.documentElement.lang = lang;
       refresh(true);
-    }).catch(function (e) { if (e.status === 401) showLogin(); else toast(e.message); });
+    }).catch(function (e) {
+      if (e.status === 401) {
+        fetch("/api/session").then(function (r) { return r.json(); }).then(function (h) { showLogin(!!h.multi_user); }).catch(function () { showLogin(true); });
+      } else toast(e.message);
+    });
   }
+  document.getElementById("logout-btn").addEventListener("click", function () {
+    api("/api/session/logout", { method: "POST", body: "{}" }).finally(function () { state.user = null; state.csrf = null; showLogin(true); });
+  });
 
   document.querySelectorAll("nav button").forEach(function (b) {
     b.addEventListener("click", function () { state.view = b.dataset.view; history.replaceState(null, "", b.dataset.view === "story" ? "/" : "/" + b.dataset.view); refresh(true); });
@@ -543,10 +677,12 @@ _BODY = """<!DOCTYPE html>
     <button data-view="flow"></button>
     <button data-view="approvals"></button>
     <button data-view="manage"></button>
+    <button data-view="users" id="nav-users" class="hidden"></button>
     <button data-view="log"></button>
   </nav>
   <div class="spacer"></div>
   <div class="who" id="who"></div>
+  <button class="btn hidden" id="logout-btn"></button>
   <button class="btn" id="lang"></button>
 </header>
 <div class="layout" id="app-layout">
