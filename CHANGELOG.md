@@ -11,6 +11,9 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
 ### Added
 - Architecture and security documentation: capability audit, threat model, security architecture, architecture-gap report, and execution-assurance roadmap under `docs/strategy/` and `docs/security/`. README English and 中文 link to those documents. This is an analysis record of the current implementation; it does not change runtime behavior.
 
+### Security
+- CLI `flowtroupe approve` and `flowtroupe reject` now verify the hash chain and halt on tamper when `fail_closed_on_tamper` is set, matching console and Admin MCP `HumanOps`. `RunLedger.record_approval` is the shared choke point, so library callers fail closed as well. Scripts that approved against a tampered database will start failing; that is intended.
+
 ## [0.11.0] - 2027-01-02
 
 ### Added

@@ -55,7 +55,7 @@ Stop over-claiming taint. Record adapter tool-output provenance by default or ma
 
 ### P0 also includes two integrity nits found in the audit
 
-- CLI `approve` / `reject` should fail closed on tamper, matching HumanOps
+- CLI `approve` / `reject` fail closed on tamper, matching HumanOps (P0-E)
 - Coverage and README language must not say every side effect is governed
 
 ## P0 pull-request breakdown

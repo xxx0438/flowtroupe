@@ -104,7 +104,7 @@ No new performance numbers were measured for this audit. Where a prior document 
 
 - Agents cannot log in or self-approve. A malicious *human* approver can still approve a harmful action. There is no dual-control / four-eyes requirement.
 - `Policy.allowed_approvers` is optional. If unset, any registered human may approve at the ledger layer; console RBAC still requires the `approver` or `admin` role.
-- CLI `flowtroupe approve` / `reject` call `ledger.record_approval` directly. `record_approval` does not call `verify_chain`. Console and Admin MCP approvals go through `HumanOps`, which does verify first.
+- CLI `flowtroupe approve` / `reject` and `ledger.record_approval` verify the chain and halt on tamper when `fail_closed_on_tamper` is set, matching Console and Admin MCP `HumanOps`.
 - Humans and CI/automation execute without the approval gate by design (`tests/test_permissions.py::test_humans_and_ci_are_not_gated_without_permissions`).
 
 ### SHA-256 hash-chained execution ledger

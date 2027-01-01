@@ -1320,6 +1320,7 @@ class RunLedger:
 
         Requires:
         - Authenticated registered HUMAN principal (Ed25519 SigningKey).
+        - Hash chain verification when policy.fail_closed_on_tamper is true (same halt as HumanOps).
         - Approver allowed by policy.allowed_approvers (if configured).
         - Action currently in AWAITING_APPROVAL status (prevents TOCTOU draft-edit races).
         - content_hash (if provided) matches action.content_hash (which covers action_type, target, content).
@@ -1327,6 +1328,7 @@ class RunLedger:
         approver, signer = self._authenticate_actor(
             actor, require_human=True, verb="approve or reject actions"
         )
+        self._assert_chain_writable("approve or reject actions")
         if not self.policy.is_approver_allowed(approver.principal_id):
             raise ApproverNotAllowedError(
                 f"Approver {approver.principal_id!r} is not in policy.allowed_approvers"

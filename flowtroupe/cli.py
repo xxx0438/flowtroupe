@@ -467,10 +467,21 @@ def approve(
     content_hash: Optional[str],
     reason: str,
 ) -> None:
-    """Approve a pending action as an authenticated human principal."""
+    """Approve a pending action as an authenticated human principal.
+
+    Halts when hash-chain verification fails and fail_closed_on_tamper is set,
+    matching console and Admin MCP HumanOps.
+    """
     key = _load_signing_key(approver, key_file)
     try:
         with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
+            if getattr(ledger.policy, "fail_closed_on_tamper", True):
+                ok, _count, err = ledger.verify_chain()
+                if not ok:
+                    raise click.ClickException(
+                        "LedgerIntegrityError: ledger verification failed; operations are blocked until the ledger is restored (fail closed): "
+                        + str(err)
+                    )
             apr, act = ledger.record_approval(
                 action_id=action_id,
                 actor=key,
@@ -504,10 +515,21 @@ def reject(
     key_file: str,
     reason: str,
 ) -> None:
-    """Reject a pending action as an authenticated human principal."""
+    """Reject a pending action as an authenticated human principal.
+
+    Halts when hash-chain verification fails and fail_closed_on_tamper is set,
+    matching console and Admin MCP HumanOps.
+    """
     key = _load_signing_key(approver, key_file)
     try:
         with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
+            if getattr(ledger.policy, "fail_closed_on_tamper", True):
+                ok, _count, err = ledger.verify_chain()
+                if not ok:
+                    raise click.ClickException(
+                        "LedgerIntegrityError: ledger verification failed; operations are blocked until the ledger is restored (fail closed): "
+                        + str(err)
+                    )
             apr, act = ledger.record_approval(
                 action_id=action_id,
                 actor=key,
