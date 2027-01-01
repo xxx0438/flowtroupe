@@ -41,6 +41,7 @@ class Policy(BaseModel):
     allowed_approvers: Optional[List[str]] = None
     approval_ttl_seconds: Optional[int] = Field(default=None, ge=1)
     fail_closed_on_tamper: bool = True
+    require_anchored_checkpoint: bool = False
     dedup_active_statuses: List[TaskStatus] = Field(
         default_factory=lambda: list(DEFAULT_DEDUP_ACTIVE_STATUSES)
     )

@@ -26,6 +26,26 @@ from flowtroupe.task_taint_cache import LedgerConnection, TaskTaintCache
 
 GENESIS_HASH = "sha256:" + ("0" * 64)
 
+
+def classify_verify_failure(error: Optional[str]) -> str:
+    """Map a verify_chain error string to a stable JSON code."""
+    if not error:
+        return "ok"
+    text = error.lower()
+    if "rollback" in text:
+        return "rollback"
+    if "truncat" in text:
+        return "truncation"
+    if "required but" in text and "anchor" in text:
+        return "anchor_missing"
+    if "signer" in text or "public-key history" in text or "public key" in text:
+        return "checkpoint_signer"
+    if "checkpoint" in text:
+        return "checkpoint_mismatch"
+    if "signature" in text or "unsigned" in text:
+        return "signature_failure"
+    return "modification"
+
 HUMAN_ONLY_EVENT_TYPES = frozenset(
     {
         "principal.registered",
@@ -329,6 +349,25 @@ CREATE TRIGGER IF NOT EXISTS trg_checkpoints_no_delete
 BEFORE DELETE ON checkpoints
 BEGIN
     SELECT RAISE(ABORT, 'FlowTroupe checkpoints table is append-only: DELETE is forbidden');
+END;
+
+CREATE TABLE IF NOT EXISTS anchor_receipts (
+    checkpoint_id TEXT PRIMARY KEY,
+    backend TEXT NOT NULL,
+    receipt_json TEXT NOT NULL,
+    published_at TEXT NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_anchor_receipts_no_update
+BEFORE UPDATE ON anchor_receipts
+BEGIN
+    SELECT RAISE(ABORT, 'FlowTroupe anchor_receipts table is append-only: UPDATE is forbidden');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_anchor_receipts_no_delete
+BEFORE DELETE ON anchor_receipts
+BEGIN
+    SELECT RAISE(ABORT, 'FlowTroupe anchor_receipts table is append-only: DELETE is forbidden');
 END;
 
 CREATE TABLE IF NOT EXISTS usage_costs (
@@ -743,6 +782,16 @@ class SQLiteStorage:
             self.conn.execute("ALTER TABLE events ADD COLUMN key_id TEXT")
         if "signature" not in event_cols:
             self.conn.execute("ALTER TABLE events ADD COLUMN signature TEXT")
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS anchor_receipts (
+                checkpoint_id TEXT PRIMARY KEY,
+                backend TEXT NOT NULL,
+                receipt_json TEXT NOT NULL,
+                published_at TEXT NOT NULL
+            )
+            """
+        )
 
         # Additive coverage tables for databases created before the inventory schema.
         self.conn.execute(
@@ -927,6 +976,8 @@ class SQLiteStorage:
         self,
         *,
         anchor_checkpoint: Optional[Checkpoint] = None,
+        anchor_public_keys: Optional[List[Dict[str, Any]]] = None,
+        anchor_source: str = "external",
     ) -> Tuple[bool, int, Optional[str]]:
         """Verify hash chain, mandatory Ed25519 event signatures + actor authorization,
         tail truncation checks, full state-table reconciliation, and human-signed checkpoints."""
@@ -1433,18 +1484,28 @@ class SQLiteStorage:
                 f"Tail truncation detected: sqlite_sequence={seq_row['seq']} > max(events.seq)={max_seq}",
             )
 
-        # Verify stored checkpoints and any external anchor checkpoint (human signers only)
-        # before table reconciliation so tail truncation is reported specifically.
-        checkpoints_to_check = self.list_checkpoints()
+        # External/anchored checkpoints are checked first so a ledger behind an
+        # independent head is reported as rollback, not local truncation.
         if anchor_checkpoint is not None:
-            checkpoints_to_check.append(anchor_checkpoint)
-
-        for cp in checkpoints_to_check:
+            cp_err = self._verify_single_checkpoint(
+                anchor_checkpoint,
+                replayed_principals=replayed_principals,
+                seq_to_hash=seq_to_hash,
+                event_count=len(rows),
+                source=anchor_source or "external",
+                anchor_public_keys=anchor_public_keys,
+            )
+            if cp_err is not None:
+                self._verified_event_fps = {}
+                self._verify_snapshot = None
+                return False, len(rows), cp_err
+        for cp in self.list_checkpoints():
             cp_err = self._verify_single_checkpoint(
                 cp,
                 replayed_principals=replayed_principals,
                 seq_to_hash=seq_to_hash,
                 event_count=len(rows),
+                source="stored",
             )
             if cp_err is not None:
                 self._verified_event_fps = {}
@@ -1553,8 +1614,21 @@ class SQLiteStorage:
         replayed_principals: Dict[str, Dict[str, str]],
         seq_to_hash: Dict[int, str],
         event_count: int,
+        source: str = "stored",
+        anchor_public_keys: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[str]:
-        signer = replayed_principals.get(cp.signer_id)
+        anchored_signer = None
+        if anchor_public_keys:
+            for row in anchor_public_keys:
+                if str(row.get("principal_id") or "") == cp.signer_id:
+                    anchored_signer = {
+                        "kind": str(row.get("kind") or ""),
+                        "public_key": str(row.get("public_key") or ""),
+                        "key_id": str(row.get("key_id") or ""),
+                    }
+                    break
+        live_signer = replayed_principals.get(cp.signer_id)
+        signer = anchored_signer or live_signer
         if not signer or not signer.get("public_key"):
             return f"Checkpoint {cp.checkpoint_id}: unknown signer {cp.signer_id!r}"
         # LOW-3: Only registered human principals may sign checkpoints.
@@ -1563,13 +1637,36 @@ class SQLiteStorage:
                 f"Checkpoint {cp.checkpoint_id}: signer {cp.signer_id!r} has kind="
                 f"{signer.get('kind')!r}, expected 'human'"
             )
+        if cp.key_id and signer.get("key_id") and cp.key_id != signer.get("key_id"):
+            return (
+                f"Checkpoint {cp.checkpoint_id}: signer key_id does not match "
+                f"public-key history for {cp.signer_id!r}"
+            )
+        if (
+            anchored_signer
+            and live_signer
+            and live_signer.get("public_key")
+            and live_signer.get("public_key") != anchored_signer.get("public_key")
+        ):
+            return (
+                f"Checkpoint {cp.checkpoint_id}: live ledger public key for "
+                f"{cp.signer_id!r} does not match the anchored key history"
+            )
         if not verify_raw_signature(
             signer["public_key"],
             canonical_json_bytes(cp.signing_payload()),
             cp.signature,
         ):
             return f"Checkpoint {cp.checkpoint_id}: invalid Ed25519 signature"
-        if event_count < cp.event_count:
+        missing_head = event_count < cp.event_count or (
+            cp.head_seq > 0 and cp.head_seq not in seq_to_hash
+        )
+        if missing_head:
+            if source in {"external", "anchored"}:
+                return (
+                    f"Ledger rollback detected against anchored checkpoint {cp.checkpoint_id}: "
+                    f"ledger has {event_count} events, checkpoint requires at least {cp.event_count}"
+                )
             return (
                 f"Tail truncation detected against checkpoint {cp.checkpoint_id}: "
                 f"ledger has {event_count} events, checkpoint requires at least {cp.event_count}"
@@ -1585,6 +1682,15 @@ class SQLiteStorage:
                     f"expected {cp.head_hash}, found {actual_hash}"
                 )
         return None
+
+    def save_anchor_receipt(self, checkpoint_id: str, backend: str, receipt: Dict[str, Any], published_at: str) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO anchor_receipts (checkpoint_id, backend, receipt_json, published_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (checkpoint_id, backend, json.dumps(receipt, sort_keys=True), published_at),
+        )
 
     def _reconcile_tables(
         self,

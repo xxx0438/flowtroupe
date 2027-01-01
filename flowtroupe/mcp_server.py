@@ -1615,8 +1615,14 @@ class AdminMCPServer(_BaseMCPServer):
         if tool_name == "admin_verify_ledger":
             raw_cp = args.get("anchor_checkpoint")
             anchor = Checkpoint.model_validate(raw_cp) if raw_cp is not None else None
-            ok, count, err = self.ops.verify_ledger(anchor_checkpoint=anchor)
-            return {"ok": ok, "event_count": count, "error": err}
+            report = self.ledger.verify_chain_report(anchor_checkpoint=anchor)
+            return {
+                "ok": report["ok"],
+                "event_count": report["event_count"],
+                "error": report["error"],
+                "code": report["code"],
+                "timestamps": report["timestamps"],
+            }
 
         if tool_name == "admin_list_permission_templates":
             from flowtroupe.permission_templates import list_permission_templates, load_permission_template
@@ -1739,6 +1745,12 @@ def main(argv: Optional[List[str]] = None) -> None:
         otlp_headers = json.loads(raw_headers)
     actor_key = _load_key_from_args(args.principal_id, args.key_file)
     with RunLedger(db_path=args.db, policy=policy) as ledger:
+        from flowtroupe.config import load_config
+        from flowtroupe.anchoring import attach_anchoring_from_config
+
+        cfg = load_config()
+        if cfg is not None:
+            attach_anchoring_from_config(ledger, cfg)
         server = LedgerMCPServer(
             ledger,
             actor_key,
@@ -1776,6 +1788,12 @@ def main_admin(argv: Optional[List[str]] = None) -> None:
     policy = Policy.from_file(args.policy) if args.policy else Policy()
     human_key = _load_key_from_args(args.principal_id, args.key_file)
     with RunLedger(db_path=args.db, policy=policy) as ledger:
+        from flowtroupe.config import load_config
+        from flowtroupe.anchoring import attach_anchoring_from_config
+
+        cfg = load_config()
+        if cfg is not None:
+            attach_anchoring_from_config(ledger, cfg)
         server = AdminMCPServer(ledger, human_key)
         server.serve_stdio()
 

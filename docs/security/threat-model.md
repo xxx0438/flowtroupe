@@ -256,11 +256,11 @@ Severity uses impact on those three questions:
 
 **Existing mitigation:** Tail truncation is detected if `sqlite_sequence` stays ahead, or if a stored or external checkpoint requires a later head. Test: `tests/test_ledger_integrity.py::test_tail_truncation_detected_by_sqlite_sequence_and_checkpoint`, `tests/test_security_review_regressions_v031.py::test_low4_external_checkpoint_detects_truncation_even_when_sqlite_sequence_reset`.
 
-**Remaining risk:** Critical for evidence. A full snapshot rollback that includes sequence values and in-database checkpoints is locally consistent. In-database checkpoints roll back with the database. Only a checkpoint stored outside that rollback domain detects it. That store is not implemented as a backend.
+**Remaining risk:** High for evidence if operators leave anchoring off. A full snapshot rollback that includes sequence values and in-database checkpoints is locally consistent. The directory backend detects rollback when the operator keeps anchors outside the database rollback domain. That directory is not WORM storage.
 
 **Test coverage:** Truncation with sequence reset is tested when an external checkpoint *file* is supplied. Snapshot rollback of the whole DB against an independently retained checkpoint is the same check, but operators must actually keep that file outside the DB.
 
-**Planned mitigation:** Signed checkpoints exported to WORM/retention storage; verifier that requires the latest external anchor; detect rollback and truncation as distinct failures.
+**Mitigation in this slice:** Directory anchor backend; `flowtroupe verify` reports `rollback` distinctly from `truncation`; `anchoring.required` fails closed on protected execution. WORM/retention backends remain unimplemented.
 
 ### 15. Checkpoint compromise
 
@@ -272,11 +272,11 @@ Severity uses impact on those three questions:
 
 **Existing mitigation:** Checkpoints are human-signed; agent-signed checkpoints fail verification; checkpoint table is append-only; `verify_chain` checks signature, signer kind, head hash, and event count. Tests: `tests/test_security_review_regressions_v031.py::test_low3_agent_signed_checkpoint_rejected`, `tests/test_security_review_regressions.py::test_high_4_triggers_and_checkpoint_tail_truncation`.
 
-**Remaining risk:** High. Checkpoints in the same DB share the rollback domain. An exported file is only as trustworthy as where the operator stored it. Stolen human key can sign a false checkpoint. There is no independent timestamp on the checkpoint.
+**Remaining risk:** High if anchors stay in the same rollback domain, or if a stolen human key signs a false checkpoint. Directory records carry public-key history. There is still no independent timestamp on the checkpoint.
 
-**Test coverage:** Signature and truncation checks exist. Independent storage and timestamping do not.
+**Test coverage:** Signature, truncation, rollback, and directory-anchor signer checks exist in `tests/test_p0g_rollback_anchor.py`. Independent timestamping does not.
 
-**Planned mitigation:** Anchor adapter interface; verify checkpoint signer against a published key history; RFC 3161 optional timestamp.
+**Planned mitigation:** WORM/retention backends and optional RFC 3161 timestamps.
 
 ### 16. Untrusted plugins
 

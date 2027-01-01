@@ -234,6 +234,29 @@ class ConsoleBindConfig(BaseModel):
     port: int = Field(default=8765, ge=1, le=65535)
 
 
+class AnchoringConfig(BaseModel):
+    """Optional external checkpoint anchoring. Remote backends are defined, not implemented."""
+
+    backend: Literal[
+        "none",
+        "directory",
+        "s3_object_lock",
+        "gcs_retention",
+        "azure_immutable_blob",
+        "rfc3161_tsa",
+    ] = "none"
+    directory: Optional[str] = None
+    required: bool = False
+
+    @model_validator(mode="after")
+    def _directory_required_for_directory_backend(self) -> "AnchoringConfig":
+        if self.backend == "directory" and not (self.directory or "").strip():
+            raise ValueError("anchoring.backend=directory requires anchoring.directory")
+        if self.required and self.backend in {"", "none"}:
+            raise ValueError("anchoring.required needs a configured backend")
+        return self
+
+
 class FlowTroupeConfig(BaseModel):
     console_base_url: str = "http://127.0.0.1:8765"
     team_name: str = ""
@@ -245,6 +268,7 @@ class FlowTroupeConfig(BaseModel):
     handoffs: HandoffWatchConfig = Field(default_factory=HandoffWatchConfig)
     outbound: OutboundConfig = Field(default_factory=OutboundConfig)
     agent_report: AgentReportConfig = Field(default_factory=AgentReportConfig)
+    anchoring: AnchoringConfig = Field(default_factory=AnchoringConfig)
 
     @field_validator("console_base_url")
     @classmethod

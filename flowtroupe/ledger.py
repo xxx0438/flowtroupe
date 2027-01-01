@@ -180,9 +180,86 @@ class RunLedger:
             self.storage = SQLiteStorage(db_path)
         self.policy = policy or Policy()
         self._notification_service: Any = None
+        self.anchor_backend: Any = None
+        self.require_anchored_checkpoint = bool(
+            getattr(self.policy, "require_anchored_checkpoint", False)
+        )
 
     def attach_notification_service(self, service: Any) -> None:
         self._notification_service = service
+
+    def attach_anchor_backend(self, backend: Any, *, required: bool = False) -> None:
+        """Publish checkpoints to an external store and optionally require it."""
+        if backend is not None and not getattr(backend, "implemented", False):
+            raise ValueError(
+                "Anchor backend "
+                + str(getattr(backend, "name", backend))
+                + " is defined but not implemented"
+            )
+        self.anchor_backend = backend
+        self.require_anchored_checkpoint = bool(required) or bool(
+            getattr(self.policy, "require_anchored_checkpoint", False)
+        )
+
+    def _event_rows_for_key_history(self) -> List[Dict[str, Any]]:
+        rows = self.storage.conn.execute(
+            "SELECT seq, event_id, entity_id, event_type, payload_json FROM events ORDER BY seq ASC"
+        ).fetchall()
+        return [
+            {
+                "seq": row["seq"],
+                "event_id": row["event_id"],
+                "entity_id": row["entity_id"],
+                "event_type": row["event_type"],
+                "payload_json": row["payload_json"],
+            }
+            for row in rows
+        ]
+
+    def _publish_checkpoint_anchor(self, checkpoint: Checkpoint) -> None:
+        backend = getattr(self, "anchor_backend", None)
+        if backend is None:
+            return
+        from flowtroupe.anchoring import build_anchor_record, public_key_history_from_events
+
+        record = build_anchor_record(
+            checkpoint,
+            public_key_history_from_events(self._event_rows_for_key_history()),
+            backend=str(getattr(backend, "name", "directory")),
+        )
+        receipt = backend.publish(record)
+        self.storage.save_anchor_receipt(
+            checkpoint.checkpoint_id,
+            str(receipt.get("backend") or getattr(backend, "name", "")),
+            receipt,
+            str(receipt.get("published_at") or record["published_at"]),
+        )
+
+    def _resolve_anchor(
+        self,
+        anchor_checkpoint: Optional[Checkpoint],
+    ) -> Tuple[Optional[Checkpoint], Optional[List[Dict[str, Any]]], str, Optional[str]]:
+        if anchor_checkpoint is not None:
+            return anchor_checkpoint, None, "external", None
+        backend = getattr(self, "anchor_backend", None)
+        required = bool(getattr(self, "require_anchored_checkpoint", False))
+        if backend is None:
+            if required:
+                return None, None, "anchored", (
+                    "Anchored checkpoint required but no anchor backend is configured"
+                )
+            return None, None, "stored", None
+        try:
+            latest = backend.latest()
+        except Exception as exc:
+            return None, None, "anchored", "Anchor backend failed closed: " + str(exc)
+        if latest is None:
+            if required:
+                return None, None, "anchored", (
+                    "Anchored checkpoint required but the anchor backend has no published checkpoint"
+                )
+            return None, None, "stored", None
+        return latest.checkpoint, list(latest.public_keys), "anchored", None
 
     def _dispatch_approval_notifications(self, action: Action) -> None:
         service = getattr(self, "_notification_service", None)
@@ -235,7 +312,9 @@ class RunLedger:
 
     def _assert_chain_writable(self, verb: str) -> None:
         """Refuse mutating writes when the hash chain fails verification."""
-        if getattr(self.policy, "fail_closed_on_tamper", True):
+        if getattr(self.policy, "fail_closed_on_tamper", True) or getattr(
+            self, "require_anchored_checkpoint", False
+        ):
             ok, _count, reason = self.verify_chain()
             if not ok:
                 raise LedgerIntegrityError(
@@ -1869,7 +1948,9 @@ class RunLedger:
                 signing_key=signer,
             )
             self.storage.conn.commit()
-            if self.policy.fail_closed_on_tamper:
+            if self.policy.fail_closed_on_tamper or getattr(
+                self, "require_anchored_checkpoint", False
+            ):
                 raise LedgerIntegrityError(
                     f"Execution halted (fail-closed): ledger tamper detected — {chain_err}"
                 )
@@ -2746,6 +2827,19 @@ class RunLedger:
         cp = unsigned.model_copy(update={"signature": sig})
         self.storage.save_checkpoint(cp)
         self.storage.conn.commit()
+        try:
+            self._publish_checkpoint_anchor(cp)
+            if self.storage.conn.in_transaction:
+                self.storage.conn.commit()
+            else:
+                self.storage.conn.commit()
+        except Exception as exc:
+            if getattr(self, "require_anchored_checkpoint", False):
+                raise LedgerIntegrityError(
+                    "Checkpoint was stored locally but external anchor publish failed closed: "
+                    + str(exc)
+                ) from exc
+            raise
         return cp
 
     def list_checkpoints(self) -> List[Checkpoint]:
@@ -2788,7 +2882,32 @@ class RunLedger:
         *,
         anchor_checkpoint: Optional[Checkpoint] = None,
     ) -> Tuple[bool, int, Optional[str]]:
-        return self.storage.verify_chain(anchor_checkpoint=anchor_checkpoint)
+        resolved, public_keys, source, resolve_err = self._resolve_anchor(anchor_checkpoint)
+        if resolve_err:
+            _ok, count, _err = self.storage.verify_chain()
+            return False, count, resolve_err
+        return self.storage.verify_chain(
+            anchor_checkpoint=resolved,
+            anchor_public_keys=public_keys,
+            anchor_source=source if resolved is not None else "stored",
+        )
+
+    def verify_chain_report(
+        self,
+        *,
+        anchor_checkpoint: Optional[Checkpoint] = None,
+    ) -> Dict[str, Any]:
+        from flowtroupe.anchoring import timestamp_notes
+        from flowtroupe.storage import classify_verify_failure
+
+        ok, count, err = self.verify_chain(anchor_checkpoint=anchor_checkpoint)
+        return {
+            "ok": ok,
+            "event_count": count,
+            "error": err,
+            "code": "ok" if ok else classify_verify_failure(err),
+            "timestamps": timestamp_notes(),
+        }
 
     def export_otel(
         self,
