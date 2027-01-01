@@ -181,6 +181,10 @@ class _PostgresCursorAdapter:
         cols = [d.name for d in (self._cursor.description or [])]
         return [_HybridRow(list(zip(cols, r))) for r in rows]
 
+    @property
+    def rowcount(self) -> int:
+        return int(self._cursor.rowcount)
+
 
 class _PostgresConnAdapter:
     """SQLite-compatible connection facade over a psycopg PostgreSQL connection."""

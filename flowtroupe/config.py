@@ -76,6 +76,19 @@ def approval_page_url(console_base_url: str, action_id: Optional[str] = None) ->
     return url
 
 
+def mobile_approval_page_url(
+    console_base_url: str,
+    action_id: Optional[str] = None,
+    *,
+    open_token: Optional[str] = None,
+    lang: Optional[str] = None,
+) -> str:
+    """Build a mobile approval-page URL. An open token only authorizes viewing."""
+    from flowtroupe.mobile_approval import mobile_approval_page_url as _mobile_url
+
+    return _mobile_url(console_base_url, action_id, open_token=open_token, lang=lang)
+
+
 class SmtpNotifierConfig(BaseModel):
     type: Literal["smtp"] = "smtp"
     host: str = Field(min_length=1)
@@ -137,6 +150,7 @@ class NotificationConfig(BaseModel):
     digest: DigestConfig = Field(default_factory=DigestConfig)
     approvers: Dict[str, ApproverContact] = Field(default_factory=dict)
     notifiers: List[Dict[str, Any]] = Field(default_factory=lambda: [{"type": "stdout"}])
+    open_token_ttl_seconds: int = Field(default=900, ge=60, le=3600)
 
     @model_validator(mode="after")
     def _auto_approve_requires_tools(self) -> "NotificationConfig":

@@ -473,6 +473,26 @@ CREATE TABLE IF NOT EXISTS user_audit_log (
 );
 CREATE INDEX IF NOT EXISTS idx_user_audit_occurred ON user_audit_log(occurred_at);
 
+CREATE TABLE IF NOT EXISTS approval_open_tokens (
+    token_hash TEXT PRIMARY KEY,
+    action_id TEXT NOT NULL,
+    approver_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_approval_open_tokens_action ON approval_open_tokens(action_id);
+
+CREATE TABLE IF NOT EXISTS approval_view_sessions (
+    session_hash TEXT PRIMARY KEY,
+    action_id TEXT NOT NULL,
+    approver_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_approval_view_sessions_action ON approval_view_sessions(action_id);
+
 CREATE TRIGGER IF NOT EXISTS trg_user_audit_no_update
 BEFORE UPDATE ON user_audit_log
 BEGIN

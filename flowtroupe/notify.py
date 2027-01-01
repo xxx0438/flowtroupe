@@ -31,9 +31,10 @@ from flowtroupe.config import (
     SmtpNotifierConfig,
     StdoutNotifierConfig,
     WebhookNotifierConfig,
-    approval_page_url,
+    mobile_approval_page_url,
     read_env_secret,
 )
+from flowtroupe.mobile_approval import MobileApprovalStore, strip_open_token_from_url
 from flowtroupe.errors import AuthorizationError, InvalidStateTransitionError
 from flowtroupe.models import Action, utc_now
 from flowtroupe.redaction import redact_target_host_only
@@ -251,9 +252,23 @@ class NotificationService:
             stdout_stream=stdout_stream,
         )
         self._last_digest_at: Optional[datetime] = None
+        self.open_tokens = MobileApprovalStore(ledger)
 
     def approval_url(self, action_id: Optional[str] = None) -> str:
-        return approval_page_url(self.config.console_base_url, action_id)
+        return mobile_approval_page_url(self.config.console_base_url, action_id)
+
+    def delivery_url(self, action_id: Optional[str], approver_id: Optional[str], *, issue_open: bool) -> str:
+        public = self.approval_url(action_id)
+        if not issue_open or not action_id or not approver_id:
+            return public
+        raw = self.open_tokens.issue_open_token(
+            action_id=action_id,
+            approver_id=approver_id,
+            ttl_seconds=int(self.ncfg.open_token_ttl_seconds),
+        )
+        return mobile_approval_page_url(
+            self.config.console_base_url, action_id, open_token=raw
+        )
 
     def current_approver(self, action_id: str) -> Optional[str]:
         chain = list(self.ncfg.escalation)
@@ -426,13 +441,18 @@ class NotificationService:
         subject: str,
         extra: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
-        url = self.approval_url(action.action_id)
+        url = self.delivery_url(
+            action.action_id,
+            approver_id,
+            issue_open=kind in {"pending", "escalation", "reminder"},
+        )
         body = (
             f"A FlowTroupe action is waiting for human approval.\n"
             f"Action: {action.action_id}\n"
             f"Type: {action.action_type.value}\n"
-            f"Open the console approval page: {url}\n"
-            f"This message contains no secrets or tokens."
+            f"Open the mobile approval page: {url}\n"
+            f"The link cannot approve or deny. Sign in on the page to decide.\n"
+            f"An optional open token in the link only authorizes viewing, expires, and is single-use."
         )
         message = NotificationMessage(
             kind=kind,
@@ -470,7 +490,7 @@ class NotificationService:
                         "kind": message.kind,
                         "action_id": message.action_id,
                         "approver_id": message.approver_id,
-                        "approval_url": message.approval_url,
+                        "approval_url": strip_open_token_from_url(message.approval_url),
                     },
                     task_id=action.task_id if action else None,
                     goal_id=action.goal_id if action else None,
@@ -488,7 +508,7 @@ class NotificationService:
                             "kind": message.kind,
                             "action_id": message.action_id,
                             "approver_id": message.approver_id,
-                            "approval_url": message.approval_url,
+                            "approval_url": strip_open_token_from_url(message.approval_url),
                             "error": record["error"],
                         },
                         task_id=action.task_id if action else None,

@@ -623,7 +623,7 @@ def _origin_ok(handler: "_UIRequestHandler") -> bool:
     return parsed.netloc.lower() == host
 
 
-def _cookie_session(handler: "_UIRequestHandler") -> Optional[str]:
+def _cookie_value(handler: "_UIRequestHandler", name: str) -> Optional[str]:
     raw = handler.headers.get("Cookie")
     if not raw:
         return None
@@ -632,8 +632,29 @@ def _cookie_session(handler: "_UIRequestHandler") -> Optional[str]:
         jar.load(raw)
     except Exception:
         return None
-    morsel = jar.get(_SESSION_COOKIE)
+    morsel = jar.get(name)
     return morsel.value if morsel else None
+
+
+def _cookie_session(handler: "_UIRequestHandler") -> Optional[str]:
+    return _cookie_value(handler, _SESSION_COOKIE)
+
+
+def _view_cookie_header(handler: "_UIRequestHandler", value: str) -> str:
+    from flowtroupe.mobile_approval import VIEW_COOKIE_NAME
+
+    from flowtroupe.mobile_approval import DEFAULT_OPEN_TOKEN_TTL_SECONDS
+
+    parts = [
+        f"{VIEW_COOKIE_NAME}={value}",
+        "Path=/",
+        "HttpOnly",
+        "SameSite=Strict",
+        f"Max-Age={int(DEFAULT_OPEN_TOKEN_TTL_SECONDS)}",
+    ]
+    if _is_https(handler):
+        parts.append("Secure")
+    return "; ".join(parts)
 
 
 def _token_matches(expected: Optional[str], candidate: str) -> bool:
@@ -712,6 +733,9 @@ def _server_init(
     self.https = bool(https)
     self.trust_proxy = bool(trust_proxy)
     self.user_manager = UserManager(ledger)
+    from flowtroupe.mobile_approval import MobileApprovalStore
+
+    self.mobile_approvals = MobileApprovalStore(ledger)
     self.auth_failures: Dict[str, List[float]] = {}
     self.auth_lock = threading.Lock()
     _orig_init(self, server_address, ledger, token=token, include_raw=include_raw)
@@ -949,7 +973,11 @@ def _handle_post(self: "_UIRequestHandler") -> None:
         )
         return
 
-    if not mu and server.ops is None and parsed.path not in ("/api/session", "/api/session/logout"):
+    if not mu and server.ops is None and parsed.path not in (
+        "/api/session",
+        "/api/session/logout",
+        "/api/mobile/open",
+    ):
         self._send_json(
             HTTPStatus.METHOD_NOT_ALLOWED,
             {"error": "Operations are disabled: the UI is in viewer mode. Create an admin user with 'flowtroupe users create --admin <name>' or pass --as/--key-file."},
@@ -959,7 +987,7 @@ def _handle_post(self: "_UIRequestHandler") -> None:
 
     if not _origin_ok(self):
         no_origin = self.headers.get("Origin") is None and self.headers.get("Referer") is None
-        login = parsed.path == "/api/session"
+        login = parsed.path in ("/api/session", "/api/mobile/open")
         csrf_hdr = bool(self.headers.get("X-CSRF-Token"))
         if not (no_origin and (login or csrf_hdr or auth["method"] in ("token", "api_token"))):
             if no_origin and not auth["authenticated"]:
@@ -1100,6 +1128,36 @@ def _handle_post(self: "_UIRequestHandler") -> None:
             server.unlocked_keys[auth["session_hash"]] = key
             server.unlocked_key_users[auth["session_hash"]] = auth["user"]["username"]
         self._send_json(HTTPStatus.OK, {"ok": True, "key_unlocked": True})
+        return
+
+    # --- Mobile open token: viewing only, never a decision ---
+    if parsed.path == "/api/mobile/open":
+        if _auth_blocked(self):
+            self._send_json(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {"error": "Too many failed sign-in attempts. Try again in a minute."},
+                extra={"Retry-After": "60"},
+            )
+            return
+        from flowtroupe.mobile_approval import sanitize_action_id
+
+        action_id = sanitize_action_id(str(body.get("action_id") or ""))
+        raw_open = str(body.get("open") or "")
+        try:
+            view_raw, meta = server.mobile_approvals.consume_open_token(
+                action_id=action_id,
+                raw_token=raw_open,
+                client_ip=_client_ip(self),
+            )
+        except PermissionError:
+            _auth_failed(self)
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Invalid or expired open token."})
+            return
+        self._send_json(
+            HTTPStatus.OK,
+            {"ok": True, "view_only": True, "action_id": meta["action_id"]},
+            extra={"Set-Cookie": _view_cookie_header(self, view_raw)},
+        )
         return
 
     # --- Everything below requires authentication + CSRF (for cookie sessions) ---
@@ -1248,6 +1306,107 @@ def _handle_post(self: "_UIRequestHandler") -> None:
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
         return
 
+    # --- Mobile approve / deny: signed over action_id + payload hash shown ---
+    if parsed.path == "/api/mobile/decide":
+        if _auth_blocked(self):
+            self._send_json(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {"error": "Too many failed attempts. Try again in a minute."},
+                extra={"Retry-After": "60"},
+            )
+            return
+        from flowtroupe.errors import (
+            ContentHashMismatchError,
+            InvalidStateTransitionError,
+            NotFoundError,
+        )
+        from flowtroupe.mobile_approval import sanitize_action_id
+        from flowtroupe.ui_ops import HumanOps, OperationError
+
+        action_id = sanitize_action_id(str(body.get("action_id") or ""))
+        decision = str(body.get("decision") or "").strip().lower()
+        shown_hash = str(body.get("content_hash") or "").strip()
+        if not action_id or decision not in {"approved", "rejected", "approve", "deny"} or not shown_hash:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "action_id, decision, and content_hash are required."},
+            )
+            return
+        op = "approve" if decision in {"approved", "approve"} else "deny"
+        if mu:
+            if auth["method"] != "cookie":
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {"ok": False, "error": "Unauthorized: signed-in approver session required."},
+                )
+                return
+            role = str(auth["role"] or "viewer")
+            if not role_can_op(role, op):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": f"Forbidden: role '{role}' is not permitted to perform '{op}'."},
+                )
+                return
+            if auth["signing_key"] is None:
+                self._send_json(
+                    HTTPStatus.LOCKED,
+                    {
+                        "ok": False,
+                        "error": "Signing key locked after server restart; please re-enter password to unlock.",
+                        "needs_unlock": True,
+                    },
+                )
+                return
+            ops = HumanOps(server.ledger, auth["signing_key"])
+        else:
+            if server.ops is None:
+                self._send_json(
+                    HTTPStatus.METHOD_NOT_ALLOWED,
+                    {"error": "Operations are disabled: the UI is in viewer mode."},
+                )
+                return
+            ops = server.ops
+        current = server.ledger.get_action(action_id)
+        if current is None:
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Action not found"})
+            return
+        if shown_hash != current.content_hash:
+            server.user_manager._record_audit(
+                "approval.mobile_rejected_toctou",
+                username=(auth.get("user") or {}).get("username") if mu else None,
+                client_ip=_client_ip(self),
+                details={"action_id": action_id, "shown_hash": shown_hash},
+            )
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {
+                    "ok": False,
+                    "error": "Payload changed since this page was loaded. Reload and review the new hash.",
+                },
+            )
+            return
+        try:
+            result = ops.run(op, {"action_id": action_id, "content_hash": shown_hash, "reason": str(body.get("reason") or "")})
+        except OperationError as exc:
+            status = HTTPStatus.CONFLICT if "ContentHashMismatch" in str(exc) else exc.status
+            self._send_json(status, {"ok": False, "error": str(exc)})
+            return
+        except ContentHashMismatchError as exc:
+            self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": str(exc)})
+            return
+        except (NotFoundError, InvalidStateTransitionError) as exc:
+            self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": str(exc)})
+            return
+        server.user_manager._record_audit(
+            "approval.mobile_decided",
+            username=(auth.get("user") or {}).get("username") if mu else None,
+            actor_username=(auth.get("user") or {}).get("username") if mu else None,
+            client_ip=_client_ip(self),
+            details={"action_id": action_id, "decision": op, "content_hash": shown_hash},
+        )
+        self._send_json(HTTPStatus.OK, result)
+        return
+
     # --- Operations routes ---
     if not parsed.path.startswith("/api/ops/"):
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
@@ -1374,6 +1533,49 @@ def _handle_read_app(self: "_UIRequestHandler", head_only: bool = False) -> None
             head_only=head_only,
             extra=extra_hdrs,
         )
+        return
+
+    if path == "/m/approve":
+        lang, _locked = _pick_lang(self, qs)
+        from flowtroupe.mobile_approval import sanitize_action_id
+        from flowtroupe.ui_mobile import render_mobile_approval_html
+
+        raw = render_mobile_approval_html(lang, sanitize_action_id(_first_param(qs, "action_id"))).encode("utf-8")
+        self._send_headers(HTTPStatus.OK, "text/html; charset=utf-8", len(raw))
+        if not head_only:
+            self.wfile.write(raw)
+        return
+
+    if path == "/api/mobile/approval":
+        from flowtroupe.mobile_approval import VIEW_COOKIE_NAME, payload_summary_for_action, sanitize_action_id
+
+        action_id = sanitize_action_id(_first_param(qs, "action_id"))
+        if not action_id:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "action_id is required"}, head_only=head_only)
+            return
+        view_ok = False
+        view_cookie = _cookie_value(self, VIEW_COOKIE_NAME)
+        if view_cookie:
+            view_ok = server.mobile_approvals.validate_view_session(view_cookie, action_id) is not None
+        if not auth["authenticated"] and not view_ok:
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"error": "Unauthorized: sign in or open a valid approval link."},
+                head_only=head_only,
+            )
+            return
+        action = ledger.get_action(action_id)
+        if action is None:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Action not found"}, head_only=head_only)
+            return
+        summary = payload_summary_for_action(ledger, action)
+        server.user_manager._record_audit(
+            "approval.mobile_viewed",
+            username=(auth.get("user") or {}).get("username") if auth.get("authenticated") and mu else None,
+            client_ip=_client_ip(self),
+            details={"action_id": action_id, "via": "session" if auth.get("authenticated") else "open_token"},
+        )
+        self._send_json(HTTPStatus.OK, summary, head_only=head_only)
         return
 
     # Serve app shell without auth so the login form renders (contains zero ledger data)
