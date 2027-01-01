@@ -8,6 +8,15 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 
 ## [Unreleased]
 
+### Added
+- Shared `HumanOps` service layer: `AdminMCPServer` now delegates all 11 admin tools to `flowtroupe.ui_ops.HumanOps` so the web console and Admin MCP enforce identical authorization and fail-closed tamper verification rules.
+- CrewAI cross-thread context propagation: added `propagate_context`, `ContextPropagatingExecutor`, and `FlowTroupeCrewAIAdapter.wrap_callable`, with fail-closed blocking (`fail_closed_without_context=True`) when a worker thread invokes a tool without an active FlowTroupe context.
+- Packaged examples inside `flowtroupe.examples` (shipped in both sdist and wheel) runnable from any install via `flowtroupe examples list` and `flowtroupe examples run <01|02|03|all>`.
+- Added `.dockerignore` and OCI metadata labels to `Dockerfile` for clean Glama/container builds.
+
+### Changed
+- Bumped GitHub Actions workflows (`ci.yml` and `release.yml`) to current major versions (`actions/checkout@v7`, `actions/setup-python@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `softprops/action-gh-release@v3`, `pypa/gh-action-pypi-publish@v1.14.3`) to eliminate Node 20 deprecation warnings.
+
 ## [0.5.0] - 2027-01-01
 
 - **Console review fixes** ([#23](https://github.com/xxx0438/flowtroupe/pull/23)): a valid `?token=` on a page URL is now exchanged for a session cookie and redirected (303) to the same URL without the token, so the token does not stay in the address bar or history; the app shell is served without ledger data when not signed in, so the login form works without a URL token. Cookie-authenticated writes that send neither Origin nor Referer are refused unless they carry the CSRF header. Wrong tokens are rate limited (10 per client per minute, `429`), while the correct token still works. Every UI operation verifies the ledger first and is refused with `409 LedgerIntegrityError` when the ledger is tampered and fail-closed is on. Mermaid export also neutralizes newlines, backticks, and pipes in labels.

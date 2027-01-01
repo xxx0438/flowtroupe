@@ -1,9 +1,9 @@
 # Copyright (C) 2027 MachineryAEO.
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Human operations service layer shared by the web UI API.
+"""Human operations service layer shared by the web UI API and AdminMCPServer.
 
-Every write goes through the existing RunLedger methods with the server-side
+Every write goes through the existing RunLedger methods with a registered
 HUMAN signing key, so the ledger's own rules apply unchanged: only a registered
 human can approve, deny, grant or revoke, and every write is a signed event
 attributed to that human. Nothing here bypasses the gate.
@@ -13,10 +13,10 @@ from __future__ import annotations
 
 import threading
 import uuid
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from flowtroupe.auth import SigningKey
-from flowtroupe.errors import LedgerError
+from flowtroupe.auth import Checkpoint, SigningKey
+from flowtroupe.errors import LedgerError, LedgerIntegrityError
 from flowtroupe.ledger import RunLedger
 from flowtroupe.models import ApprovalDecision, InputSourceType, PrincipalKind
 
@@ -61,7 +61,7 @@ def _safe_result(value: Any) -> Any:
     if isinstance(value, dict):
         out = {}
         for k, v in value.items():
-            if k in ("content", "payload", "private_key_pem") and k != "private_key_pem":
+            if k in ("content", "payload"):
                 continue
             if k == "target" and isinstance(v, str):
                 out[k] = mask_target(v)
@@ -74,7 +74,12 @@ def _safe_result(value: Any) -> Any:
 
 
 class HumanOps:
-    """Dispatch table of human operations, signed by one human principal."""
+    """Dispatch table of human operations, signed by one registered human principal.
+
+    Shared by both the web UI HTTP API (via run) and AdminMCPServer (via run_raw
+    and the read helpers) so both surfaces enforce the exact same human-only
+    authorization and fail-closed tamper verification rules.
+    """
 
     OPERATIONS = (
         "approve",
@@ -85,6 +90,7 @@ class HumanOps:
         "revoke_permission",
         "edit_permission",
         "register_principal",
+        "change_principal_kind",
         "create_goal",
         "assign_task",
         "set_budget",
@@ -113,10 +119,24 @@ class HumanOps:
         self.principal_name = principal.name
 
     def _approve(self, body: Dict[str, Any]) -> Any:
-        return self.ledger.record_approval(action_id=_req(body, "action_id"), actor=self.signer, decision=ApprovalDecision.APPROVED, reason=str(body.get("reason") or ""), expires_in_seconds=_opt_int(body, "expires_in_seconds"))
+        return self.ledger.record_approval(
+            action_id=_req(body, "action_id"),
+            actor=self.signer,
+            decision=ApprovalDecision.APPROVED,
+            content_hash=(str(body["content_hash"]) if body.get("content_hash") else None),
+            reason=str(body.get("reason") or ""),
+            expires_in_seconds=_opt_int(body, "expires_in_seconds"),
+        )
 
     def _deny(self, body: Dict[str, Any]) -> Any:
-        return self.ledger.record_approval(action_id=_req(body, "action_id"), actor=self.signer, decision=ApprovalDecision.REJECTED, reason=str(body.get("reason") or ""))
+        return self.ledger.record_approval(
+            action_id=_req(body, "action_id"),
+            actor=self.signer,
+            decision=ApprovalDecision.REJECTED,
+            content_hash=(str(body["content_hash"]) if body.get("content_hash") else None),
+            reason=str(body.get("reason") or ""),
+            expires_in_seconds=_opt_int(body, "expires_in_seconds"),
+        )
 
     def _execute(self, body: Dict[str, Any]) -> Any:
         return self.ledger.execute_action(_req(body, "action_id"), actor=self.signer)
@@ -182,8 +202,21 @@ class HumanOps:
             out["private_key_pem"] = generated.to_pem()
         return out
 
+    def _change_principal_kind(self, body: Dict[str, Any]) -> Any:
+        return self.ledger.change_principal_kind(
+            str(_req(body, "principal_id")),
+            str(_req(body, "new_kind")),
+            actor=self.signer,
+            reason=str(body.get("reason") or ""),
+        )
+
     def _create_goal(self, body: Dict[str, Any]) -> Any:
-        return self.ledger.create_goal(name=str(_req(body, "name")), actor=self.signer, goal_id=(str(body["goal_id"]) if body.get("goal_id") else None), owner=str(body.get("owner") or self.principal_id))
+        return self.ledger.create_goal(
+            name=str(_req(body, "name")),
+            actor=self.signer,
+            goal_id=(str(body["goal_id"]) if body.get("goal_id") else None),
+            owner=str(body.get("owner") or self.principal_id),
+        )
 
     def _assign_task(self, body: Dict[str, Any]) -> Any:
         return self.ledger.assign_task(
@@ -213,7 +246,13 @@ class HumanOps:
     def _record_input(self, body: Dict[str, Any]) -> Any:
         st = InputSourceType.UNTRUSTED if str(body.get("source_type") or "untrusted") == "untrusted" else InputSourceType.TRUSTED
         content = body.get("content")
-        return self.ledger.record_input(task_id=str(_req(body, "task_id")), source_type=st, content=content if content is not None else "", actor=self.signer, source_label=str(body.get("source_label") or "human_marked"))
+        return self.ledger.record_input(
+            task_id=str(_req(body, "task_id")),
+            source_type=st,
+            content=content if content is not None else "",
+            actor=self.signer,
+            source_label=str(body.get("source_label") or "human_marked"),
+        )
 
     def _rollback_memory(self, body: Dict[str, Any]) -> Any:
         return self.ledger.rollback_memory(
@@ -223,10 +262,15 @@ class HumanOps:
             task_id=(str(body["task_id"]) if body.get("task_id") else None),
             goal_id=(str(body["goal_id"]) if body.get("goal_id") else None),
             reason=str(body.get("reason") or ""),
+            metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else None,
         )
 
     def _clear_taint(self, body: Dict[str, Any]) -> Any:
-        return self.ledger.clear_principal_taint(str(_req(body, "principal_id")), reason=str(body.get("reason") or "Cleared from the web UI"), actor=self.signer)
+        return self.ledger.clear_principal_taint(
+            str(_req(body, "principal_id")),
+            reason=str(body.get("reason") or "Cleared from the web UI"),
+            actor=self.signer,
+        )
 
     def _record_outcome(self, body: Dict[str, Any]) -> Any:
         return self.ledger.record_outcome(
@@ -259,18 +303,49 @@ class HumanOps:
             mark_memory_tainted=lst("mark_memory_tainted"),
         )
 
-    def run(self, op: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    def list_permissions(self, *, agent_id: Optional[str] = None, include_inactive: bool = True) -> List[Any]:
+        with self.lock:
+            return self.ledger.list_permissions(agent_id=agent_id, include_inactive=include_inactive)
+
+    def list_pending_approvals(self, *, goal_id: Optional[str] = None) -> List[Any]:
+        with self.lock:
+            return self.ledger.list_pending_approvals(goal_id=goal_id)
+
+    def verify_ledger(self, *, anchor_checkpoint: Optional[Checkpoint] = None) -> Tuple[bool, int, Optional[str]]:
+        with self.lock:
+            return self.ledger.verify_chain(anchor_checkpoint=anchor_checkpoint)
+
+    def _resolve_fn(self, op: str) -> Callable[[Dict[str, Any]], Any]:
         if op not in self.OPERATIONS:
             raise OperationError("Unknown operation: " + op, 404)
-        fn: Callable[[Dict[str, Any]], Any] = getattr(self, {"grant_permission": "_grant", "revoke_permission": "_revoke"}.get(op, "_" + op))
+        return getattr(self, {"grant_permission": "_grant", "revoke_permission": "_revoke"}.get(op, "_" + op))
+
+    def _check_tamper_unlocked(self) -> None:
+        if getattr(self.ledger.policy, "fail_closed_on_tamper", True):
+            ok, _count, reason = self.ledger.verify_chain()
+            if not ok:
+                raise LedgerIntegrityError(
+                    "ledger verification failed; operations are blocked until the ledger is restored (fail closed): "
+                    + str(reason)
+                )
+
+    def run_raw(self, op: str, body: Dict[str, Any]) -> Any:
+        """Execute one human operation under the lock + fail-closed tamper check, returning the raw result."""
+        fn = self._resolve_fn(op)
         with self.lock:
-            if getattr(self.ledger.policy, "fail_closed_on_tamper", True):
-                ok, _count, _reason = self.ledger.verify_chain()
-                if not ok:
-                    raise OperationError(
-                        "LedgerIntegrityError: ledger verification failed; operations are blocked until the ledger is restored (fail closed).",
-                        409,
-                    )
+            self._check_tamper_unlocked()
+            return fn(body if isinstance(body, dict) else {})
+
+    def run(self, op: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        fn = self._resolve_fn(op)
+        with self.lock:
+            try:
+                self._check_tamper_unlocked()
+            except LedgerIntegrityError:
+                raise OperationError(
+                    "LedgerIntegrityError: ledger verification failed; operations are blocked until the ledger is restored (fail closed).",
+                    409,
+                )
             before = self._max_seq()
             try:
                 result = fn(body if isinstance(body, dict) else {})

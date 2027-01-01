@@ -6,8 +6,9 @@
 from __future__ import annotations
 
 import contextvars
-
-from typing import Any, Callable, Mapping, Optional, Sequence
+import functools
+import threading
+from typing import Any, Callable, Mapping, Optional, Sequence, TypeVar
 
 from flowtroupe.adapters.base import AdapterBridge
 from flowtroupe.auth import SigningKey
@@ -15,12 +16,58 @@ from flowtroupe.errors import ApprovalRequiredError
 from flowtroupe.ledger import RunLedger
 from flowtroupe.models import ActionType
 
+_T = TypeVar("_T")
+
 # Adapters activated through the context manager in the current execution context.
 # CrewAI hooks are process-global, so a context-managed adapter only governs tool calls
-# made inside its own `with` block (same thread / copied contextvars context).
+# made inside its own with-block (same thread / copied contextvars context).
 _ACTIVE_SCOPED_ADAPTERS: contextvars.ContextVar[tuple] = contextvars.ContextVar(
     "flowtroupe_crewai_active_adapters", default=()
 )
+
+# Process-wide registry of currently entered context-managed adapters, used to fail
+# closed when a worker thread invokes a tool without a propagated contextvars context.
+_ENTERED_LOCK = threading.RLock()
+_ENTERED_SCOPED_ADAPTERS: list["FlowTroupeCrewAIAdapter"] = []
+
+
+def propagate_context(fn: Callable[..., _T]) -> Callable[..., _T]:
+    """Wrap fn so it runs inside a copy of the caller's current contextvars context.
+
+    Use this when submitting CrewAI work to worker threads (for example
+    executor.submit(propagate_context(fn), *args)) so the active
+    attach_crewai(...) scope carries across thread boundaries.
+    """
+    ctx = contextvars.copy_context()
+
+    @functools.wraps(fn)
+    def _wrapped(*args: Any, **kwargs: Any) -> _T:
+        return ctx.run(fn, *args, **kwargs)
+
+    return _wrapped
+
+
+class ContextPropagatingExecutor:
+    """Thin wrapper around a concurrent.futures.Executor that copies contextvars on submit."""
+
+    def __init__(self, executor: Any) -> None:
+        self._executor = executor
+
+    def submit(self, fn: Callable[..., _T], /, *args: Any, **kwargs: Any) -> Any:
+        return self._executor.submit(propagate_context(fn), *args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._executor, name)
+
+    def __enter__(self) -> "ContextPropagatingExecutor":
+        if hasattr(self._executor, "__enter__"):
+            self._executor.__enter__()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+        if hasattr(self._executor, "__exit__"):
+            return self._executor.__exit__(exc_type, exc, tb)
+        return None
 
 
 class FlowTroupeCrewAIAdapter:
@@ -28,6 +75,17 @@ class FlowTroupeCrewAIAdapter:
 
     Supports use as a context manager (with attach_crewai(...): crew.kickoff()) so global
     CrewAI hooks are cleanly unregistered on exit.
+
+    Cross-thread safety:
+    - Calls made in the same thread or in worker threads wrapped with
+      adapter.wrap_callable(...) / propagate_context(...) /
+      ContextPropagatingExecutor(...) are governed by this adapter.
+    - When fail_closed_without_context=True (the default), a tool call that runs in
+      a worker thread with no active contextvars adapter context while this adapter
+      is entered is blocked (fail closed) rather than running ungated, without
+      misattributing it as executed by this adapter's principal.
+    - Concurrent crews in separate threads that each enter their own attach_crewai(...)
+      block have non-empty contextvars contexts and never cross-talk.
     """
 
     def __init__(
@@ -43,6 +101,7 @@ class FlowTroupeCrewAIAdapter:
         untrusted_tools: Optional[Sequence[str]] = None,
         read_only_tools: Optional[Sequence[str]] = None,
         raise_on_block: bool = False,
+        fail_closed_without_context: bool = True,
     ) -> None:
         self.bridge = AdapterBridge(
             ledger,
@@ -56,18 +115,41 @@ class FlowTroupeCrewAIAdapter:
             read_only_tools=read_only_tools,
         )
         self.raise_on_block = raise_on_block
+        self.fail_closed_without_context = fail_closed_without_context
         self._installed = False
         self._scoped = False
         self._scope_token: Optional[contextvars.Token] = None
+
+    def wrap_callable(self, fn: Callable[..., _T]) -> Callable[..., _T]:
+        """Return a wrapper that runs fn inside the current contextvars context."""
+        return propagate_context(fn)
 
     def _in_scope(self) -> bool:
         if not self._scoped:
             return True
         return any(a is self for a in _ACTIVE_SCOPED_ADAPTERS.get())
 
+    def _is_entered(self) -> bool:
+        with _ENTERED_LOCK:
+            return any(a is self for a in _ENTERED_SCOPED_ADAPTERS)
+
     def before_tool_call(self, context: Any) -> Optional[bool]:
         """CrewAI before_tool_call hook: return False (or raise) to block unapproved side effects."""
         if not self._in_scope():
+            if (
+                self._scoped
+                and self.fail_closed_without_context
+                and not _ACTIVE_SCOPED_ADAPTERS.get()
+                and self._is_entered()
+            ):
+                raw_name = getattr(context, "tool_name", None)
+                tool_name = str(raw_name) if raw_name is not None else ""
+                if self.raise_on_block:
+                    raise ApprovalRequiredError(
+                        f"Blocked CrewAI tool {tool_name!r}: worker thread has no FlowTroupe context "
+                        "(wrap worker callables with propagate_context() or ContextPropagatingExecutor)."
+                    )
+                return False
             return None
         raw_name = getattr(context, "tool_name", None)
         tool_name = str(raw_name) if raw_name is not None else ""
@@ -112,6 +194,9 @@ class FlowTroupeCrewAIAdapter:
     def __enter__(self) -> "FlowTroupeCrewAIAdapter":
         self.install()
         self._scoped = True
+        with _ENTERED_LOCK:
+            if not any(a is self for a in _ENTERED_SCOPED_ADAPTERS):
+                _ENTERED_SCOPED_ADAPTERS.append(self)
         self._scope_token = _ACTIVE_SCOPED_ADAPTERS.set(_ACTIVE_SCOPED_ADAPTERS.get() + (self,))
         return self
 
@@ -124,6 +209,8 @@ class FlowTroupeCrewAIAdapter:
                     tuple(a for a in _ACTIVE_SCOPED_ADAPTERS.get() if a is not self)
                 )
             self._scope_token = None
+        with _ENTERED_LOCK:
+            _ENTERED_SCOPED_ADAPTERS[:] = [a for a in _ENTERED_SCOPED_ADAPTERS if a is not self]
         self._scoped = False
         self.uninstall()
 
@@ -140,6 +227,7 @@ def attach_crewai(
     untrusted_tools: Optional[Sequence[str]] = None,
     read_only_tools: Optional[Sequence[str]] = None,
     raise_on_block: bool = False,
+    fail_closed_without_context: bool = True,
 ) -> FlowTroupeCrewAIAdapter:
     """One-line helper creating a FlowTroupeCrewAIAdapter (use with attach_crewai(...):)."""
     return FlowTroupeCrewAIAdapter(
@@ -153,4 +241,5 @@ def attach_crewai(
         untrusted_tools=untrusted_tools,
         read_only_tools=read_only_tools,
         raise_on_block=raise_on_block,
+        fail_closed_without_context=fail_closed_without_context,
     )
