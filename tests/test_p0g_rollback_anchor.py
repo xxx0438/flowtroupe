@@ -313,7 +313,15 @@ def test_sqlite_and_postgres_anchor_receipts_migrate(tmp_path: Path) -> None:
     dsn = os.environ.get("FLOWTROUPE_TEST_POSTGRES_DSN")
     if not dsn:
         pytest.skip("FLOWTROUPE_TEST_POSTGRES_DSN is not set")
-    with RunLedger(dsn) as ledger:
+    import uuid
+
+    import psycopg
+
+    schema = "ft_anchor_" + uuid.uuid4().hex[:8]
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute(f"CREATE SCHEMA {schema}")
+    schema_db = dsn + ("&" if "?" in dsn else "?") + f"options=-csearch_path%3D{schema}"
+    with RunLedger(schema_db) as ledger:
         row = ledger.storage.conn.execute(
             "SELECT to_regclass('anchor_receipts') AS name"
         ).fetchone()
@@ -333,6 +341,14 @@ def test_sqlite_and_postgres_anchor_receipts_migrate(tmp_path: Path) -> None:
         report = ledger.verify_chain_report()
         assert report["ok"] is True, report
         assert report["code"] == "ok"
+        ledger.storage.conn.execute("DROP TABLE IF EXISTS anchor_receipts")
+        ledger.storage.conn.commit()
+    with RunLedger(schema_db) as migrated:
+        row = migrated.storage.conn.execute(
+            "SELECT to_regclass('anchor_receipts') AS name"
+        ).fetchone()
+        assert row is not None
+        assert row["name"] == "anchor_receipts"
 
 
 def test_classify_verify_failure_codes() -> None:
