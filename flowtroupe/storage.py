@@ -152,6 +152,9 @@ EVENT_ALLOWED_SIGNER_KINDS: Dict[str, frozenset[str]] = {
     "coverage.known_ungoverned": frozenset({"human"}),
     "coverage.adapter_reported": _ALL_REGISTERED_KINDS,
     "coverage.bypass_observed": _ALL_REGISTERED_KINDS,
+    "provenance.node_recorded": _ALL_REGISTERED_KINDS,
+    "provenance.edge_recorded": _ALL_REGISTERED_KINDS,
+    "provenance.batch_recorded": _ALL_REGISTERED_KINDS,
 }
 
 SCHEMA_SQL = """
@@ -575,6 +578,36 @@ CREATE TABLE IF NOT EXISTS coverage_observations (
     observed_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS provenance_nodes (
+    node_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    ref_id TEXT NOT NULL,
+    content_hash TEXT NOT NULL DEFAULT '',
+    trust_level TEXT NOT NULL DEFAULT '',
+    principal_id TEXT NOT NULL DEFAULT '',
+    task_id TEXT,
+    goal_id TEXT,
+    recorded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_prov_nodes_ref ON provenance_nodes (kind, ref_id);
+CREATE INDEX IF NOT EXISTS idx_prov_nodes_task ON provenance_nodes (task_id);
+CREATE INDEX IF NOT EXISTS idx_prov_nodes_principal ON provenance_nodes (principal_id);
+CREATE INDEX IF NOT EXISTS idx_prov_nodes_goal ON provenance_nodes (goal_id);
+
+CREATE TABLE IF NOT EXISTS provenance_edges (
+    edge_id TEXT PRIMARY KEY,
+    src_node_id TEXT NOT NULL,
+    dst_node_id TEXT NOT NULL,
+    influence_type TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    claims_llm_influence INTEGER NOT NULL DEFAULT 0,
+    recorded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_prov_edges_src ON provenance_edges (src_node_id);
+CREATE INDEX IF NOT EXISTS idx_prov_edges_dst ON provenance_edges (dst_node_id);
+CREATE INDEX IF NOT EXISTS idx_prov_edges_type ON provenance_edges (influence_type);
+
 CREATE TRIGGER IF NOT EXISTS trg_user_audit_no_update
 BEFORE UPDATE ON user_audit_log
 BEGIN
@@ -586,11 +619,126 @@ BEFORE DELETE ON user_audit_log
 BEGIN
     SELECT RAISE(ABORT, 'FlowTroupe user_audit_log table is append-only: DELETE is forbidden');
 END;
+
+CREATE TRIGGER IF NOT EXISTS trg_provenance_nodes_no_update
+BEFORE UPDATE ON provenance_nodes
+BEGIN
+    SELECT RAISE(ABORT, 'FlowTroupe provenance_nodes table is append-only: UPDATE is forbidden');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_provenance_nodes_no_delete
+BEFORE DELETE ON provenance_nodes
+BEGIN
+    SELECT RAISE(ABORT, 'FlowTroupe provenance_nodes table is append-only: DELETE is forbidden');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_provenance_edges_no_update
+BEFORE UPDATE ON provenance_edges
+BEGIN
+    SELECT RAISE(ABORT, 'FlowTroupe provenance_edges table is append-only: UPDATE is forbidden');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_provenance_edges_no_delete
+BEFORE DELETE ON provenance_edges
+BEGIN
+    SELECT RAISE(ABORT, 'FlowTroupe provenance_edges table is append-only: DELETE is forbidden');
+END;
 """
 
 
 def sha256_text(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _provenance_tables_diverge(
+    conn: Any,
+    replayed_provenance_nodes: Dict[str, Dict[str, Any]],
+    replayed_provenance_edges: Dict[str, Dict[str, Any]],
+) -> Optional[str]:
+    """Compare materialized provenance tables to the hash-chain replay."""
+    try:
+        node_rows = conn.execute(
+            """
+            SELECT node_id, kind, ref_id, content_hash, trust_level,
+                   principal_id, task_id, goal_id
+            FROM provenance_nodes
+            """
+        ).fetchall()
+    except Exception:
+        if replayed_provenance_nodes:
+            return "State tamper detected: provenance_nodes table is missing"
+        node_rows = []
+    if len(node_rows) != len(replayed_provenance_nodes):
+        return "State tamper detected: provenance_nodes table diverges from hash-chained event log"
+    for row in node_rows:
+        expected = replayed_provenance_nodes.get(row[0])
+        if expected is None:
+            return "State tamper detected: provenance_nodes table diverges from hash-chained event log"
+        if (
+            expected.get("kind") != row[1]
+            or expected.get("ref_id") != row[2]
+            or (expected.get("content_hash") or "") != (row[3] or "")
+            or (expected.get("trust_level") or "") != (row[4] or "")
+            or (expected.get("principal_id") or "") != (row[5] or "")
+            or expected.get("task_id") != row[6]
+            or expected.get("goal_id") != row[7]
+        ):
+            return "State tamper detected: provenance_nodes table diverges from hash-chained event log"
+
+    try:
+        edge_rows = conn.execute(
+            """
+            SELECT edge_id, src_node_id, dst_node_id, influence_type,
+                   evidence, confidence, claims_llm_influence
+            FROM provenance_edges
+            """
+        ).fetchall()
+    except Exception:
+        if replayed_provenance_edges:
+            return "State tamper detected: provenance_edges table is missing"
+        edge_rows = []
+    if len(edge_rows) != len(replayed_provenance_edges):
+        return "State tamper detected: provenance_edges table diverges from hash-chained event log"
+    for row in edge_rows:
+        expected = replayed_provenance_edges.get(row[0])
+        if expected is None:
+            return "State tamper detected: provenance_edges table diverges from hash-chained event log"
+        if (
+            expected.get("src_node_id") != row[1]
+            or expected.get("dst_node_id") != row[2]
+            or expected.get("influence_type") != row[3]
+            or expected.get("evidence") != row[4]
+            or float(expected.get("confidence") or 0.0) != float(row[5] or 0.0)
+            or int(expected.get("claims_llm_influence") or 0) != int(row[6] or 0)
+        ):
+            return "State tamper detected: provenance_edges table diverges from hash-chained event log"
+    return None
+
+
+def _replay_provenance_payload(
+    payload: Dict[str, Any],
+    replayed_provenance_nodes: Dict[str, Dict[str, Any]],
+    replayed_provenance_edges: Dict[str, Dict[str, Any]],
+) -> None:
+    for node in payload.get("nodes") or []:
+        replayed_provenance_nodes[str(node.get("node_id"))] = {
+            "kind": node.get("kind"),
+            "ref_id": node.get("ref_id"),
+            "content_hash": node.get("content_hash") or "",
+            "trust_level": node.get("trust_level") or "",
+            "principal_id": node.get("principal_id") or "",
+            "task_id": node.get("task_id"),
+            "goal_id": node.get("goal_id"),
+        }
+    for edge in payload.get("edges") or []:
+        replayed_provenance_edges[str(edge.get("edge_id"))] = {
+            "src_node_id": edge.get("src_node_id"),
+            "dst_node_id": edge.get("dst_node_id"),
+            "influence_type": edge.get("influence_type"),
+            "evidence": edge.get("evidence"),
+            "confidence": float(edge.get("confidence") or 0.0),
+            "claims_llm_influence": 1 if edge.get("claims_llm_influence") else 0,
+        }
 
 
 def compute_event_signing_bytes(
@@ -830,6 +978,92 @@ class SQLiteStorage:
             )
             """
         )
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS provenance_nodes (
+                node_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                ref_id TEXT NOT NULL,
+                content_hash TEXT NOT NULL DEFAULT '',
+                trust_level TEXT NOT NULL DEFAULT '',
+                principal_id TEXT NOT NULL DEFAULT '',
+                task_id TEXT,
+                goal_id TEXT,
+                recorded_at TEXT NOT NULL
+            )
+            """
+        )
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS provenance_edges (
+                edge_id TEXT PRIMARY KEY,
+                src_node_id TEXT NOT NULL,
+                dst_node_id TEXT NOT NULL,
+                influence_type TEXT NOT NULL,
+                evidence TEXT NOT NULL,
+                confidence REAL NOT NULL,
+                claims_llm_influence INTEGER NOT NULL DEFAULT 0,
+                recorded_at TEXT NOT NULL
+            )
+            """
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_prov_nodes_ref ON provenance_nodes (kind, ref_id)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_prov_nodes_task ON provenance_nodes (task_id)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_prov_nodes_principal ON provenance_nodes (principal_id)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_prov_nodes_goal ON provenance_nodes (goal_id)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_prov_edges_src ON provenance_edges (src_node_id)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_prov_edges_dst ON provenance_edges (dst_node_id)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_prov_edges_type ON provenance_edges (influence_type)"
+        )
+        self.conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_provenance_nodes_no_update
+            BEFORE UPDATE ON provenance_nodes
+            BEGIN
+                SELECT RAISE(ABORT, 'FlowTroupe provenance_nodes table is append-only: UPDATE is forbidden');
+            END
+            """
+        )
+        self.conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_provenance_nodes_no_delete
+            BEFORE DELETE ON provenance_nodes
+            BEGIN
+                SELECT RAISE(ABORT, 'FlowTroupe provenance_nodes table is append-only: DELETE is forbidden');
+            END
+            """
+        )
+        self.conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_provenance_edges_no_update
+            BEFORE UPDATE ON provenance_edges
+            BEGIN
+                SELECT RAISE(ABORT, 'FlowTroupe provenance_edges table is append-only: UPDATE is forbidden');
+            END
+            """
+        )
+        self.conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_provenance_edges_no_delete
+            BEFORE DELETE ON provenance_edges
+            BEGIN
+                SELECT RAISE(ABORT, 'FlowTroupe provenance_edges table is append-only: DELETE is forbidden');
+            END
+            """
+        )
 
     def begin_write(self) -> None:
         if not self.conn.in_transaction:
@@ -1000,6 +1234,8 @@ class SQLiteStorage:
         replayed_memory: Dict[str, Dict[str, Any]] = {}
         replayed_coverage: Dict[str, Dict[str, Any]] = {}
         replayed_observations: Dict[str, Dict[str, Any]] = {}
+        replayed_provenance_nodes: Dict[str, Dict[str, Any]] = {}
+        replayed_provenance_edges: Dict[str, Dict[str, Any]] = {}
         ever_had_human = False
         seq_to_hash: Dict[int, str] = {}
         verified_fps = getattr(self, "_verified_event_fps", None) or {}
@@ -1035,6 +1271,12 @@ class SQLiteStorage:
                 replayed_memory = _clone_replay_map(snapshot["replayed_memory"])
                 replayed_coverage = _clone_replay_map(snapshot.get("replayed_coverage") or {})
                 replayed_observations = _clone_replay_map(snapshot.get("replayed_observations") or {})
+                replayed_provenance_nodes = _clone_replay_map(
+                    snapshot.get("replayed_provenance_nodes") or {}
+                )
+                replayed_provenance_edges = _clone_replay_map(
+                    snapshot.get("replayed_provenance_edges") or {}
+                )
                 ever_had_human = bool(snapshot["ever_had_human"])
                 seq_to_hash = dict(snapshot["seq_to_hash"])
                 expected_prev = snapshot["expected_prev"]
@@ -1466,6 +1708,42 @@ class SQLiteStorage:
                     "principal_id": payload.get("principal_id") or "",
                     "detail": payload.get("detail") or "",
                 }
+            elif etype == "provenance.node_recorded":
+                replayed_provenance_nodes[eid] = {
+                    "kind": payload.get("kind"),
+                    "ref_id": payload.get("ref_id"),
+                    "content_hash": payload.get("content_hash") or "",
+                    "trust_level": payload.get("trust_level") or "",
+                    "principal_id": payload.get("principal_id") or "",
+                    "task_id": payload.get("task_id") or row["task_id"],
+                    "goal_id": payload.get("goal_id") or row["goal_id"],
+                }
+            elif etype == "provenance.edge_recorded":
+                replayed_provenance_edges[eid] = {
+                    "src_node_id": payload.get("src_node_id"),
+                    "dst_node_id": payload.get("dst_node_id"),
+                    "influence_type": payload.get("influence_type"),
+                    "evidence": payload.get("evidence"),
+                    "confidence": float(payload.get("confidence") or 0.0),
+                    "claims_llm_influence": 1 if payload.get("claims_llm_influence") else 0,
+                }
+            elif etype == "provenance.batch_recorded":
+                _replay_provenance_payload(
+                    payload, replayed_provenance_nodes, replayed_provenance_edges
+                )
+
+            if etype in {
+                "task.assigned",
+                "input.recorded",
+                "action.draft_registered",
+                "action.approved",
+                "action.rejected",
+            }:
+                _replay_provenance_payload(
+                    payload.get("provenance") or {},
+                    replayed_provenance_nodes,
+                    replayed_provenance_edges,
+                )
 
             seq_to_hash[seq] = row["event_hash"]
             expected_prev = row["event_hash"]
@@ -1530,6 +1808,8 @@ class SQLiteStorage:
             replayed_memory=replayed_memory,
             replayed_coverage=replayed_coverage,
             replayed_observations=replayed_observations,
+            replayed_provenance_nodes=replayed_provenance_nodes,
+            replayed_provenance_edges=replayed_provenance_edges,
         )
         if err is not None:
             self._verified_event_fps = {}
@@ -1559,6 +1839,8 @@ class SQLiteStorage:
             "replayed_memory": replayed_memory,
             "replayed_coverage": replayed_coverage,
             "replayed_observations": replayed_observations,
+            "replayed_provenance_nodes": replayed_provenance_nodes,
+            "replayed_provenance_edges": replayed_provenance_edges,
         }
         return True, len(rows), None
 
@@ -1711,6 +1993,8 @@ class SQLiteStorage:
         replayed_memory: Dict[str, Dict[str, Any]],
         replayed_coverage: Optional[Dict[str, Dict[str, Any]]] = None,
         replayed_observations: Optional[Dict[str, Dict[str, Any]]] = None,
+        replayed_provenance_nodes: Optional[Dict[str, Dict[str, Any]]] = None,
+        replayed_provenance_edges: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> Optional[str]:
         # Principals (including name, kind, public_key, key_id, tainted)
         db_principals = {
@@ -2090,5 +2374,13 @@ class SQLiteStorage:
                 return "State tamper detected: coverage_observations table is missing"
         if db_observations != replayed_observations:
             return "State tamper detected: coverage_observations table diverges from hash-chained event log"
+
+        replayed_provenance_nodes = replayed_provenance_nodes or {}
+        replayed_provenance_edges = replayed_provenance_edges or {}
+        provenance_err = _provenance_tables_diverge(
+            self.conn, replayed_provenance_nodes, replayed_provenance_edges
+        )
+        if provenance_err:
+            return provenance_err
 
         return None

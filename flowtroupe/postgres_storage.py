@@ -127,6 +127,34 @@ def build_postgres_schema_statements() -> List[str]:
             "ALTER TABLE events ADD COLUMN IF NOT EXISTS actor_id TEXT",
             "ALTER TABLE events ADD COLUMN IF NOT EXISTS key_id TEXT",
             "ALTER TABLE events ADD COLUMN IF NOT EXISTS signature TEXT",
+            """CREATE TABLE IF NOT EXISTS provenance_nodes (
+                node_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                ref_id TEXT NOT NULL,
+                content_hash TEXT NOT NULL DEFAULT '',
+                trust_level TEXT NOT NULL DEFAULT '',
+                principal_id TEXT NOT NULL DEFAULT '',
+                task_id TEXT,
+                goal_id TEXT,
+                recorded_at TEXT NOT NULL
+            )""",
+            "CREATE INDEX IF NOT EXISTS idx_prov_nodes_ref ON provenance_nodes (kind, ref_id)",
+            "CREATE INDEX IF NOT EXISTS idx_prov_nodes_task ON provenance_nodes (task_id)",
+            "CREATE INDEX IF NOT EXISTS idx_prov_nodes_principal ON provenance_nodes (principal_id)",
+            "CREATE INDEX IF NOT EXISTS idx_prov_nodes_goal ON provenance_nodes (goal_id)",
+            """CREATE TABLE IF NOT EXISTS provenance_edges (
+                edge_id TEXT PRIMARY KEY,
+                src_node_id TEXT NOT NULL,
+                dst_node_id TEXT NOT NULL,
+                influence_type TEXT NOT NULL,
+                evidence TEXT NOT NULL,
+                confidence DOUBLE PRECISION NOT NULL,
+                claims_llm_influence INTEGER NOT NULL DEFAULT 0,
+                recorded_at TEXT NOT NULL
+            )""",
+            "CREATE INDEX IF NOT EXISTS idx_prov_edges_src ON provenance_edges (src_node_id)",
+            "CREATE INDEX IF NOT EXISTS idx_prov_edges_dst ON provenance_edges (dst_node_id)",
+            "CREATE INDEX IF NOT EXISTS idx_prov_edges_type ON provenance_edges (influence_type)",
             """CREATE OR REPLACE FUNCTION flowtroupe_forbid_event_mutation()
 RETURNS TRIGGER AS $ft_fn$
 BEGIN
@@ -171,6 +199,14 @@ FOR EACH ROW EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
             """CREATE TRIGGER trg_user_audit_no_truncate
 BEFORE TRUNCATE ON user_audit_log
 FOR EACH STATEMENT EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
+            "DROP TRIGGER IF EXISTS trg_provenance_nodes_no_mutation ON provenance_nodes",
+            """CREATE TRIGGER trg_provenance_nodes_no_mutation
+BEFORE UPDATE OR DELETE ON provenance_nodes
+FOR EACH ROW EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
+            "DROP TRIGGER IF EXISTS trg_provenance_edges_no_mutation ON provenance_edges",
+            """CREATE TRIGGER trg_provenance_edges_no_mutation
+BEFORE UPDATE OR DELETE ON provenance_edges
+FOR EACH ROW EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
         ]
     )
     return stmts

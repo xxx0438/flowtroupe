@@ -70,8 +70,9 @@ class FlowTroupeLangGraphCallback(_BaseCallbackHandler):
         task_id: Optional[str] = None,
         side_effect_tools: Optional[Mapping[str, ActionType | str] | Sequence[str]] = None,
         target_extractor: Optional[Callable[[str, Any], str]] = None,
-        taint_tool_outputs: bool = False,
+        taint_tool_outputs: bool = True,
         untrusted_tools: Optional[Sequence[str]] = None,
+        trusted_tools: Optional[Sequence[str]] = None,
         read_only_tools: Optional[Sequence[str]] = None,
         metrics_config: Optional[Any] = None,
     ) -> None:
@@ -85,6 +86,7 @@ class FlowTroupeLangGraphCallback(_BaseCallbackHandler):
             target_extractor=target_extractor,
             taint_tool_outputs=taint_tool_outputs,
             untrusted_tools=untrusted_tools,
+            trusted_tools=trusted_tools,
             read_only_tools=read_only_tools,
             metrics_config=metrics_config,
         )
@@ -190,8 +192,9 @@ def wrap_langgraph(
     task_id: Optional[str] = None,
     side_effect_tools: Optional[Mapping[str, ActionType | str] | Sequence[str]] = None,
     target_extractor: Optional[Callable[[str, Any], str]] = None,
-    taint_tool_outputs: bool = False,
+    taint_tool_outputs: bool = True,
     untrusted_tools: Optional[Sequence[str]] = None,
+    trusted_tools: Optional[Sequence[str]] = None,
     read_only_tools: Optional[Sequence[str]] = None,
     metrics_config: Optional[Any] = None,
 ) -> FlowTroupeLangGraphCallback:
@@ -205,6 +208,7 @@ def wrap_langgraph(
         target_extractor=target_extractor,
         taint_tool_outputs=taint_tool_outputs,
         untrusted_tools=untrusted_tools,
+        trusted_tools=trusted_tools,
         read_only_tools=read_only_tools,
         metrics_config=metrics_config,
     )
@@ -327,8 +331,9 @@ def wrap_langchain_tools(
     task_id: Optional[str] = None,
     side_effect_tools: Optional[Mapping[str, ActionType | str] | Sequence[str]] = None,
     target_extractor: Optional[Callable[[str, Any], str]] = None,
-    taint_tool_outputs: bool = False,
+    taint_tool_outputs: bool = True,
     untrusted_tools: Optional[Sequence[str]] = None,
+    trusted_tools: Optional[Sequence[str]] = None,
     read_only_tools: Optional[Sequence[str]] = None,
     metrics_config: Optional[Any] = None,
     bridge: Optional[AdapterBridge] = None,
@@ -343,6 +348,7 @@ def wrap_langchain_tools(
         target_extractor=target_extractor,
         taint_tool_outputs=taint_tool_outputs,
         untrusted_tools=untrusted_tools,
+        trusted_tools=trusted_tools,
         read_only_tools=read_only_tools,
         metrics_config=metrics_config,
     )

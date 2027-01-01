@@ -500,7 +500,7 @@ def test_medium_4_mcp_idempotent_hints_accurate() -> None:
     assert by_name["ledger_assign_task"]["annotations"]["idempotentHint"] is False
     assert by_name["ledger_push_otel"]["annotations"]["idempotentHint"] is False
     assert len(AGENT_TOOLS) == 23
-    assert len(ADMIN_TOOLS) == 18
+    assert len(ADMIN_TOOLS) == 20
 
 
 def test_low_1_tests_init_has_agpl_header() -> None:

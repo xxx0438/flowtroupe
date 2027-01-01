@@ -118,8 +118,8 @@ _JS = r"""
   var CFG = window.__FT__ || {};
   var lang = CFG.lang || "en";
   var L = {
-    en: { story: "Story", flow: "Flowchart", approvals: "Approvals", manage: "Manage", coverage: "Coverage", users: "Users", signOut: "Sign out", username: "Username", password: "Password", signInTitle: "Sign in to FlowTroupe", signInSub: "Every action you take is signed with your personal Ed25519 key.", createUser: "Create user", displayName: "Display name", role: "Role", disable: "Disable", enable: "Enable", resetPw: "Reset password", auditLog: "Recent auth & user audit", log: "Technical log", runs: "Runs", summary: "What happened", attention: "Needs attention", byAgent: "By participant", byTask: "By task", byTime: "By time", all: "All", details: "Show technical details", setup: "setup records collapsed", exportJson: "Export JSON", exportJsonl: "Export JSONL", approve: "Approve", deny: "Deny", execute: "Execute", reason: "Reason (optional)", nothing: "Nothing is waiting for approval.", signin: "Enter the access token", signinBtn: "Continue", viewer: "Viewer mode: operations are off. Start the server with --as <human_id> --key-file <pem> to let a human operate.", acting: "Acting as", verified: "Ledger verified", failed: "Ledger verification failed", openLog: "Open in technical log", run: "Run", saved: "Done", langBtn: "中文" },
-    zh: { story: "动态", flow: "流程图", approvals: "审批", manage: "管理", coverage: "覆盖范围", users: "用户管理", signOut: "退出登录", username: "用户名", password: "密码", signInTitle: "登录 FlowTroupe 管理台", signInSub: "您的每一步操作都将使用个人 Ed25519 密钥签名存证。", createUser: "新建用户", displayName: "显示名称", role: "角色", disable: "禁用", enable: "启用", resetPw: "重置密码", auditLog: "近期登录与用户审计", log: "技术日志", runs: "运行", summary: "发生了什么", attention: "需要关注", byAgent: "按参与者", byTask: "按任务", byTime: "按时间", all: "全部", details: "显示技术细节", setup: "条设置记录已折叠", exportJson: "导出 JSON", exportJsonl: "导出 JSONL", approve: "批准", deny: "拒绝", execute: "执行", reason: "理由（可选）", nothing: "目前没有等待审批的动作。", signin: "请输入访问令牌", signinBtn: "继续", viewer: "查看模式：操作已关闭。使用 --as <human_id> --key-file <pem> 启动服务后，人员即可在页面上操作。", acting: "当前操作人", verified: "账本校验通过", failed: "账本校验失败", openLog: "在技术日志中查看", run: "运行", saved: "已完成", langBtn: "EN" }
+    en: { story: "Story", flow: "Flowchart", approvals: "Approvals", manage: "Manage", coverage: "Coverage", provenance: "Provenance", users: "Users", signOut: "Sign out", username: "Username", password: "Password", signInTitle: "Sign in to FlowTroupe", signInSub: "Every action you take is signed with your personal Ed25519 key.", createUser: "Create user", displayName: "Display name", role: "Role", disable: "Disable", enable: "Enable", resetPw: "Reset password", auditLog: "Recent auth & user audit", log: "Technical log", runs: "Runs", summary: "What happened", attention: "Needs attention", byAgent: "By participant", byTask: "By task", byTime: "By time", all: "All", details: "Show technical details", setup: "setup records collapsed", exportJson: "Export JSON", exportJsonl: "Export JSONL", approve: "Approve", deny: "Deny", execute: "Execute", reason: "Reason (optional)", nothing: "Nothing is waiting for approval.", signin: "Enter the access token", signinBtn: "Continue", viewer: "Viewer mode: operations are off. Start the server with --as <human_id> --key-file <pem> to let a human operate.", acting: "Acting as", verified: "Ledger verified", failed: "Ledger verification failed", openLog: "Open in technical log", run: "Run", saved: "Done", langBtn: "中文" },
+    zh: { story: "动态", flow: "流程图", approvals: "审批", manage: "管理", coverage: "覆盖范围", provenance: "溯源", users: "用户管理", signOut: "退出登录", username: "用户名", password: "密码", signInTitle: "登录 FlowTroupe 管理台", signInSub: "您的每一步操作都将使用个人 Ed25519 密钥签名存证。", createUser: "新建用户", displayName: "显示名称", role: "角色", disable: "禁用", enable: "启用", resetPw: "重置密码", auditLog: "近期登录与用户审计", log: "技术日志", runs: "运行", summary: "发生了什么", attention: "需要关注", byAgent: "按参与者", byTask: "按任务", byTime: "按时间", all: "全部", details: "显示技术细节", setup: "条设置记录已折叠", exportJson: "导出 JSON", exportJsonl: "导出 JSONL", approve: "批准", deny: "拒绝", execute: "执行", reason: "理由（可选）", nothing: "目前没有等待审批的动作。", signin: "请输入访问令牌", signinBtn: "继续", viewer: "查看模式：操作已关闭。使用 --as <human_id> --key-file <pem> 启动服务后，人员即可在页面上操作。", acting: "当前操作人", verified: "账本校验通过", failed: "账本校验失败", openLog: "在技术日志中查看", run: "运行", saved: "已完成", langBtn: "EN" }
   };
   function t(k) { return (L[lang] || L.en)[k] || k; }
   var state = { goal: null, view: CFG.view || "story", group: "task", agent: null, csrf: null, mode: null, lastSeq: -1, story: null, expandPhases: [] };
@@ -710,6 +710,46 @@ _JS = r"""
     ["policy_dry_run", { en: "Policy dry-run (no ledger writes)", zh: "策略试运行（不写账本）" }, [["policy_yaml", "textarea"], ["since", "text"]]]
   ];
 
+  function renderProvenance() {
+    var main = document.getElementById("main"); clear(main);
+    var panel = el("section", "panel");
+    panel.appendChild(el("h2", null, t("provenance")));
+    panel.appendChild(el("p", "meta", lang === "zh"
+      ? "此视图只报告已记录的数据流、继承范围污染和未验证的上下文出现。输入出现在上下文中并不证明它影响了模型推理。"
+      : "This view reports recorded data-flow, inherited scope taint, and unverified context presence. An input present in context is not proof that it influenced model reasoning."));
+    var form = el("div", "toolbar");
+    var action = document.createElement("input"); action.placeholder = "action id";
+    var input = document.createElement("input"); input.placeholder = "input id";
+    var agent = document.createElement("input"); agent.placeholder = "agent id";
+    var task = document.createElement("input"); task.placeholder = "task id";
+    var btn = el("button", "btn primary", lang === "zh" ? "查询" : "Trace");
+    form.appendChild(action); form.appendChild(input); form.appendChild(agent); form.appendChild(task); form.appendChild(btn);
+    panel.appendChild(form);
+    var out = el("div");
+    panel.appendChild(out);
+    main.appendChild(panel);
+    function run() {
+      clear(out);
+      return api("/api/provenance" + qs({ action_id: action.value, input_id: input.value, agent_id: agent.value, task_id: task.value })).then(function (graph) {
+        out.appendChild(el("div", "banner info", "claims_llm_influence=false · " + ((graph.answer && graph.answer.human_approvers) || []).join(", ")));
+        var table = el("table", "users-table");
+        var hr = el("tr");
+        ["influence", "evidence", "confidence", "from", "to"].forEach(function (h) { hr.appendChild(el("th", null, h)); });
+        table.appendChild(hr);
+        (graph.edges || []).forEach(function (edge) {
+          var tr = el("tr");
+          [edge.influence_type, edge.evidence, edge.confidence, edge.src_node_id, edge.dst_node_id].forEach(function (v) {
+            tr.appendChild(el("td", null, v));
+          });
+          table.appendChild(tr);
+        });
+        out.appendChild(table);
+      }).catch(function (e) { toast(e.message); });
+    }
+    btn.onclick = run;
+    return run();
+  }
+
   function renderCoverage() {
     var main = document.getElementById("main"); clear(main);
     var panel = el("section", "panel");
@@ -929,6 +969,7 @@ _JS = r"""
       if (state.view === "approvals") return renderApprovals();
       if (state.view === "manage") return renderManage();
       if (state.view === "coverage") return renderCoverage();
+      if (state.view === "provenance") return renderProvenance();
       if (state.view === "users") return renderUsers();
       if (state.view === "log") return renderLog();
       return null;
@@ -979,6 +1020,7 @@ _BODY = """<!DOCTYPE html>
     <button data-view="approvals"></button>
     <button data-view="manage"></button>
     <button data-view="coverage"></button>
+    <button data-view="provenance"></button>
     <button data-view="users" id="nav-users" class="hidden"></button>
     <button data-view="log"></button>
   </nav>
