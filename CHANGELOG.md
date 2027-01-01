@@ -8,6 +8,9 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 
 ## [Unreleased]
 
+- **Shared multi-user / multi-host PostgreSQL ledger (`flowtroupe[postgres]`)**: added `PostgresStorage` (via optional `psycopg[binary]>=3.1` extra; SQLite remains default) using `pg_advisory_xact_lock` for safe concurrent multi-process / multi-host writes with identical Ed25519-signed SHA-256 hash-chain semantics; `RunLedger` and CLI `--db` auto-detect `postgresql://` / `postgres://` DSNs.
+- **Fail-closed tamper response**: `RunLedger.execute_action` verifies ledger chain/signature integrity before allowing gate execution; when tampering is detected, it records a signed `ledger.tamper_detected` audit event and halts with `LedgerIntegrityError` (`Policy.fail_closed_on_tamper=True` by default; configurable).
+
 - **Read-only local web timeline (`flowtroupe ui`)**: self-contained local HTTP server (zero external CDN, binds `127.0.0.1` by default, optional `--token` / `$FLOWTROUPE_UI_TOKEN`, strict read-only `GET`/`HEAD` with `405` on mutations) showing runs, causal tree, per-event signature/chain verification, taint, draft vs real status, cost rollups, permission denials, and read-only counterfactual replay; added `RunLedger.list_goals()`.
 
 - **One-line framework adapters**: Added optional extras `flowtroupe[langgraph]`, `flowtroupe[crewai]`, `flowtroupe[openai-agents]`, and `flowtroupe[autogen]` (`flowtroupe.adapters`) sharing `AdapterBridge` to record steps, handoffs, tool results, and gate side-effecting tool calls through `RunLedger`.

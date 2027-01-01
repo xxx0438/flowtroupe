@@ -82,6 +82,7 @@ EVENT_ALLOWED_SIGNER_KINDS: Dict[str, frozenset[str]] = {
     "memory.read": _ALL_REGISTERED_KINDS,
     "memory.rolled_back": _ALL_REGISTERED_KINDS,
     "principal.tainted": _ALL_REGISTERED_KINDS,
+    "ledger.tamper_detected": _ALL_REGISTERED_KINDS,
 }
 
 SCHEMA_SQL = """
