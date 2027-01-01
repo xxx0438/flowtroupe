@@ -8,6 +8,9 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
 
 ## [Unreleased]
 
+### Added
+- Individual and Corporate Contributor License Agreements, CLA assistant workflow, and community files (`CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, issue and pull request templates, CODEOWNERS, Dependabot).
+
 ## [0.9.1] - 2027-01-02
 
 ### Changed

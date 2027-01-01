@@ -1,0 +1,83 @@
+# Contributing to FlowTroupe
+
+Thank you for considering a contribution. FlowTroupe is licensed
+AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu. The owner plans dual
+licensing (AGPL for the community plus a commercial license), so inbound
+contributions must be covered by a Contributor License Agreement.
+
+By participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+Report security issues privately as described in [SECURITY.md](SECURITY.md).
+Do not open a public issue for a vulnerability.
+
+## Contributor License Agreement
+
+Before a pull request can be merged, every contributor who is not on the
+allowlist must sign the CLA.
+
+- Individuals: read [docs/legal/ICLA.md](docs/legal/ICLA.md), then comment
+  on the pull request:
+
+  ```
+  I have read the CLA Document and I hereby sign the CLA
+  ```
+
+- Companies and other legal entities: complete
+  [docs/legal/CCLA.md](docs/legal/CCLA.md) and send it to
+  liuyizhi774@gmail.com. Designated employees still sign the ICLA on the
+  pull request unless a recorded corporate authorization already covers
+  them.
+
+You keep copyright in your contribution. The CLA grants Yizhi Liu a
+license that includes the right to sublicense and relicense, including
+under proprietary or commercial terms.
+
+The CLA check runs on `pull_request_target` and `issue_comment`. That
+workflow never checks out or runs pull-request code. Signatures are stored
+on the `cla-signatures` branch.
+
+The repository owner `xxx0438` and automation bots (Dependabot, GitHub
+Actions, and Cursor agents when they are identifiable) are allowlisted.
+
+**Not legal advice; have counsel review the CLA documents before relying
+on them.**
+
+## Development setup
+
+```bash
+git clone https://github.com/xxx0438/flowtroupe.git
+cd flowtroupe
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -e '.[dev,postgres]'
+```
+
+Python 3.11, 3.12, and 3.13 are supported. PostgreSQL tests need
+`FLOWTROUPE_TEST_POSTGRES_DSN` (CI uses
+`postgresql://flowtroupe:flowtroupe@127.0.0.1:5432/flowtroupe`).
+
+## Tests
+
+```bash
+python -m pytest -W error --cov=flowtroupe --cov-report=term-missing
+```
+
+Coverage must stay at or above 90%. CI runs the same suite on 3.11–3.13.
+
+## Pull request order
+
+1. Update the code **and** the matching documentation (README English and
+   中文, CHANGELOG, and any affected examples or legal files).
+2. Add or update tests, then run `pytest -W error` until it is green.
+3. Open the pull request with the checklist in the pull request template.
+
+Keep pull requests focused. Do not commit secrets, private keys, or real
+personal data. Examples must stay fictional.
+
+## What to include in a change
+
+- Tests for new behavior and for security-sensitive paths.
+- README tool lists and counts if MCP tools change.
+- CHANGELOG notes under `[Unreleased]` or the version being prepared.
+- SPDX headers: `# Copyright (C) 2027 Yizhi Liu.` and
+  `# SPDX-License-Identifier: AGPL-3.0-only`.
