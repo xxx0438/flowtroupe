@@ -16,7 +16,7 @@ import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from flowtroupe import __version__
 from flowtroupe.ledger import RunLedger
@@ -476,6 +476,7 @@ class _UIRequestHandler(BaseHTTPRequestHandler):
                 head_only=head_only,
             )
             return
+        _note_bad_token(self)
         parsed = urlparse(self.path)
         qs = parse_qs(parsed.query)
 
@@ -587,15 +588,19 @@ def _origin_ok(handler: "_UIRequestHandler") -> bool:
     if origin is None:
         ref = handler.headers.get("Referer")
         if ref is None:
-            return True
+            # Browsers always send Origin on POST; a write with neither Origin nor Referer is refused.
+            return False
         origin = ref
+    origin = origin.strip()
+    if origin.lower() == "null":
+        return False
     try:
         parsed = urlparse(origin)
     except ValueError:
         return False
-    if parsed.scheme not in ("http", "https"):
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return False
-    return (parsed.netloc or "").lower() == host
+    return parsed.netloc.lower() == host
 
 
 def _cookie_session(handler: "_UIRequestHandler") -> Optional[str]:
@@ -675,10 +680,44 @@ def _server_init(
     self.lang = lang if lang in ("zh", "en") else None
     self.sessions: Dict[str, str] = {}
     self.generated_token = generated_token
+    self.auth_failures: Dict[str, List[float]] = {}
+    self.auth_lock = threading.Lock()
     _orig_init(self, server_address, ledger, token=token, include_raw=include_raw)
 
 
 UIServer.__init__ = _server_init  # type: ignore[method-assign]
+
+
+_AUTH_FAIL_LIMIT = 10
+_AUTH_FAIL_WINDOW = 60.0
+
+
+def _client_ip(handler: "_UIRequestHandler") -> str:
+    try:
+        return str(handler.client_address[0])
+    except Exception:
+        return "?"
+
+
+def _auth_blocked(handler: "_UIRequestHandler") -> bool:
+    """True when this client sent too many wrong tokens in the last minute."""
+    import time
+
+    server = handler.server
+    ip = _client_ip(handler)
+    now = time.monotonic()
+    with server.auth_lock:
+        fails = [t for t in server.auth_failures.get(ip, []) if now - t < _AUTH_FAIL_WINDOW]
+        server.auth_failures[ip] = fails
+        return len(fails) >= _AUTH_FAIL_LIMIT
+
+
+def _auth_failed(handler: "_UIRequestHandler") -> None:
+    import time
+
+    server = handler.server
+    with server.auth_lock:
+        server.auth_failures.setdefault(_client_ip(handler), []).append(time.monotonic())
 
 
 def _read_json_body(handler: "_UIRequestHandler") -> Dict[str, Any]:
@@ -697,6 +736,20 @@ def _read_json_body(handler: "_UIRequestHandler") -> Dict[str, Any]:
     return data
 
 
+def _note_bad_token(handler: "_UIRequestHandler") -> None:
+    """Count one failed token guess per request (called once, before routing)."""
+    server = handler.server
+    if not server.token:
+        return
+    try:
+        qs = parse_qs(urlparse(handler.path).query)
+    except ValueError:
+        return
+    presented = _header_token(handler, qs)
+    if presented and not _token_matches(server.token, presented):
+        _auth_failed(handler)
+
+
 def _auth_state(handler: "_UIRequestHandler", qs: Dict[str, List[str]]) -> Tuple[bool, Optional[str], str]:
     """Return (authenticated, session_id_if_cookie_auth, method)."""
     server = handler.server
@@ -704,7 +757,8 @@ def _auth_state(handler: "_UIRequestHandler", qs: Dict[str, List[str]]) -> Tuple
     if sid and sid in server.sessions:
         return True, sid, "cookie"
     if server.token:
-        if _token_matches(server.token, _header_token(handler, qs)):
+        presented = _header_token(handler, qs)
+        if presented and _token_matches(server.token, presented):
             return True, None, "token"
         return False, None, "none"
     if sid:
@@ -717,8 +771,12 @@ def _handle_post(self: "_UIRequestHandler") -> None:
     if not self._host_allowed():
         self._send_json(HTTPStatus.MISDIRECTED_REQUEST, {"error": "Rejected: Host header is not a loopback name (DNS-rebinding protection)."})
         return
+    _note_bad_token(self)
     parsed = urlparse(self.path)
     qs = parse_qs(parsed.query)
+    if server.token and _auth_blocked(self) and urlparse(self.path).path != "/api/session" and not _auth_state(self, parse_qs(urlparse(self.path).query))[0]:
+        self._send_json(HTTPStatus.TOO_MANY_REQUESTS, {"error": "Too many failed sign-in attempts. Try again in a minute."}, extra={"Retry-After": "60"})
+        return
     if server.ops is None and parsed.path != "/api/session":
         self._send_json(
             HTTPStatus.METHOD_NOT_ALLOWED,
@@ -727,8 +785,20 @@ def _handle_post(self: "_UIRequestHandler") -> None:
         )
         return
     if not _origin_ok(self):
-        self._send_json(HTTPStatus.FORBIDDEN, {"error": "Rejected: cross-site request (Origin does not match Host)."})
-        return
+        # Non-browser clients (curl, scripts) send no Origin. They may write only with the
+        # token itself; a cookie session without Origin or Referer is refused.
+        no_origin = self.headers.get("Origin") is None and self.headers.get("Referer") is None
+        # Signing in posts the token itself, so a missing Origin is fine there too.
+        login = parsed.path == "/api/session"
+        # A cookie session without Origin is accepted only when it carries the CSRF header:
+        # a cross-site form cannot set custom headers, and no CORS headers are sent.
+        csrf_hdr = bool(self.headers.get("X-CSRF-Token"))
+        if not (no_origin and (login or csrf_hdr or _auth_state(self, qs)[2] == "token")):
+            if no_origin and not _auth_state(self, qs)[0]:
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: valid token or session required."})
+                return
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": "Rejected: cross-site request (Origin does not match Host)."})
+            return
     ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
     if ctype != "application/json":
         self._send_json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "Content-Type must be application/json."})
@@ -743,10 +813,14 @@ def _handle_post(self: "_UIRequestHandler") -> None:
         return
 
     if parsed.path == "/api/session":
+        if _auth_blocked(self) and not (server.token and _token_matches(server.token, str(body.get("token") or ""))):
+            self._send_json(HTTPStatus.TOO_MANY_REQUESTS, {"error": "Too many failed sign-in attempts. Try again in a minute."}, extra={"Retry-After": "60"})
+            return
         if not server.token:
             self._send_json(HTTPStatus.OK, {"ok": True, "mode": "write" if server.ops else "viewer"})
             return
         if not _token_matches(server.token, str(body.get("token") or "")):
+            _auth_failed(self)
             self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: invalid token."})
             return
         sid = _secrets.token_urlsafe(32)
@@ -858,6 +932,17 @@ def _handle_read_app(self: "_UIRequestHandler", *, head_only: bool) -> None:
         )
         return
 
+    # The app shell (HTML/JS/CSS only, no ledger data) is served without auth so a
+    # person can sign in with the login form instead of putting the token in the URL.
+    if path in _APP_VIEWS and not _auth_state(self, qs)[0]:
+        lang, locked = _pick_lang(self, qs)
+        from flowtroupe.ui_web import render_app_html
+
+        raw = render_app_html(lang, _APP_VIEWS[path], locked).encode("utf-8")
+        self._send_headers(HTTPStatus.OK, "text/html; charset=utf-8", len(raw))
+        if not head_only:
+            self.wfile.write(raw)
+        return
     if not self._check_auth(qs) and not _auth_state(self, qs)[0]:
         self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized: valid token required."}, head_only=head_only, extra={"WWW-Authenticate": "Bearer"})
         return
@@ -869,15 +954,35 @@ def _handle_read_app(self: "_UIRequestHandler", *, head_only: bool) -> None:
         lang, locked = _pick_lang(self, qs)
         from flowtroupe.ui_web import render_app_html
 
+        qtoken = _first_param(qs, "token")
+        if server.token and qtoken and _token_matches(server.token, qtoken):
+            # Exchange the URL token for a session cookie, then redirect so the token
+            # does not stay in the address bar, browser history, or logs of later requests.
+            sid = _secrets.token_urlsafe(32)
+            csrf = _secrets.token_urlsafe(32)
+            with server._ledger_lock:
+                if len(server.sessions) > 200:
+                    server.sessions.clear()
+                server.sessions[sid] = csrf
+            rest = [(k, v) for k, vals in parse_qs(parsed.query, keep_blank_values=True).items() if k != "token" for v in vals]
+            location = path + (("?" + urlencode(rest)) if rest else "")
+            self.send_response(HTTPStatus.SEE_OTHER)
+            self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            for k, v in _SECURITY_HEADERS:
+                self.send_header(k, v)
+            self.send_header("Set-Cookie", _SESSION_COOKIE + "=" + sid + "; Path=/; HttpOnly; SameSite=Strict")
+            self.end_headers()
+            return
+        if qtoken and server.token:
+            if _auth_blocked(self):
+                self._send_json(HTTPStatus.TOO_MANY_REQUESTS, {"error": "Too many failed sign-in attempts. Try again in a minute."}, extra={"Retry-After": "60"})
+                return
+            _auth_failed(self)
+
         html = render_app_html(lang, _APP_VIEWS[path], locked)
         raw = html.encode("utf-8")
-        extra = None
-        # A valid ?token= on the page URL starts a session so the browser can call the API.
-        if server.token and _first_param(qs, "token") and _token_matches(server.token, _first_param(qs, "token") or "") and not (_cookie_session(self) in server.sessions):
-            sid = _secrets.token_urlsafe(32)
-            server.sessions[sid] = _secrets.token_urlsafe(32)
-            extra = {"Set-Cookie": _SESSION_COOKIE + "=" + sid + "; Path=/; HttpOnly; SameSite=Strict"}
-        self._send_headers(HTTPStatus.OK, "text/html; charset=utf-8", len(raw), extra=extra)
+        self._send_headers(HTTPStatus.OK, "text/html; charset=utf-8", len(raw))
         if not head_only:
             self.wfile.write(raw)
         return

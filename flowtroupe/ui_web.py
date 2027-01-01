@@ -28,7 +28,7 @@ button.btn { font:inherit; border:1px solid var(--border); background:var(--pane
 button.btn:hover { border-color:var(--accent); }
 button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
 button.danger { color:var(--danger); border-color:var(--danger); }
-.layout { display:grid; grid-template-columns:290px 1fr; gap:24px; padding:24px 28px 60px; max-width:1500px; margin:0 auto; }
+.layout { display:grid; grid-template-columns:290px minmax(0, 1fr); gap:24px; padding:24px 28px 60px; max-width:1500px; margin:0 auto; }
 aside h3, .panel h3 { margin:0 0 10px; font-size:12px; text-transform:uppercase; letter-spacing:.07em; color:var(--muted); }
 .run { padding:12px 14px; border:1px solid var(--border); background:var(--panel); border-radius:12px; margin-bottom:8px; cursor:pointer; }
 .run.active { border-color:var(--accent); background:var(--accent-soft); }
@@ -59,7 +59,10 @@ aside h3, .panel h3 { margin:0 0 10px; font-size:12px; text-transform:uppercase;
 .ev summary { cursor:pointer; font-size:12.5px; color:var(--accent); }
 pre { font-family:var(--mono); font-size:12px; background:var(--panel2); padding:10px; border-radius:8px; overflow:auto; white-space:pre-wrap; word-break:break-all; }
 .setup { font-size:13.5px; color:var(--muted); padding:6px 12px; }
-.flowwrap { overflow-x:auto; border:1px solid var(--border); border-radius:12px; background:var(--panel); }
+.layout > * { min-width:0; }
+.flowwrap { overflow:auto; max-width:100%; max-height:78vh; }
+.flowwrap svg { display:block; }
+.zoombar button { min-width:36px; } border:1px solid var(--border); border-radius:12px; background:var(--panel); }
 .ops-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:16px; }
 .ops-grid form { display:flex; flex-direction:column; gap:8px; }
 .ops-grid label { font-size:13px; color:var(--muted); display:flex; flex-direction:column; gap:3px; }
@@ -153,7 +156,7 @@ _JS = r"""
       runs.forEach(function (r) {
         var c = el("div", "run" + (r.goal_id === state.goal ? " active" : ""));
         c.appendChild(el("div", "t", r.name));
-        var bits = [r.task_count + (lang === "zh" ? " 个任务" : " tasks")];
+        var bits = [r.task_count + (lang === "zh" ? " 个任务" : (r.task_count === 1 ? " task" : " tasks"))];
         if (r.blocked_executions) bits.push(r.blocked_executions + (lang === "zh" ? " 个被拦截" : " blocked"));
         c.appendChild(el("div", "m", bits.join(" · ")));
         c.addEventListener("click", function () { state.goal = r.goal_id; state.agent = null; refresh(true); });
@@ -275,6 +278,29 @@ _JS = r"""
         a.href = "/api/flow" + qs({ goal_id: state.goal, lang: lang, format: f, download: 1 });
         tb.appendChild(a);
       });
+      var zb = el("span", "zoombar");
+      var zoom = 1;
+      function applyZoom(svg) {
+        if (!svg) return;
+        var base = parseFloat(svg.getAttribute("data-w") || svg.getAttribute("width") || "0");
+        if (!svg.getAttribute("data-w") && base) svg.setAttribute("data-w", String(base));
+        base = parseFloat(svg.getAttribute("data-w") || "0");
+        if (base) { svg.setAttribute("width", String(Math.round(base * zoom))); svg.removeAttribute("height"); svg.style.height = "auto"; }
+      }
+      function zoomBtn(label, title, fn) {
+        var b = el("button", "chip", label); b.type = "button"; b.title = title;
+        b.addEventListener("click", function () { fn(); applyZoom(wrap.querySelector("svg")); });
+        zb.appendChild(b);
+      }
+      zoomBtn("−", lang === "zh" ? "缩小" : "Zoom out", function () { zoom = Math.max(0.25, zoom - 0.25); });
+      zoomBtn("+", lang === "zh" ? "放大" : "Zoom in", function () { zoom = Math.min(3, zoom + 0.25); });
+      zoomBtn(lang === "zh" ? "适应宽度" : "Fit width", lang === "zh" ? "适应宽度" : "Fit width", function () {
+        var svg = wrap.querySelector("svg"); if (!svg) return;
+        var base = parseFloat(svg.getAttribute("data-w") || svg.getAttribute("width") || "0");
+        if (base) { if (!svg.getAttribute("data-w")) svg.setAttribute("data-w", String(base)); zoom = Math.max(0.1, (wrap.clientWidth - 4) / base); }
+      });
+      zoomBtn("100%", lang === "zh" ? "原始大小" : "Actual size", function () { zoom = 1; });
+      tb.appendChild(zb);
       panel.appendChild(tb);
       var wrap = el("div", "flowwrap");
       panel.appendChild(wrap);
@@ -286,6 +312,12 @@ _JS = r"""
         var doc = new DOMParser().parseFromString(svgText, "image/svg+xml");
         var node = document.importNode(doc.documentElement, true);
         wrap.appendChild(node);
+        if (node.getAttribute("width")) node.setAttribute("data-w", node.getAttribute("width"));
+        var nat = parseFloat(node.getAttribute("data-w") || "0");
+        if (nat && nat > wrap.clientWidth - 4) {
+          zoom = Math.max(0.1, (wrap.clientWidth - 4) / nat);
+          applyZoom(node);
+        }
         node.querySelectorAll("[data-step]").forEach(function (g) {
           g.style.cursor = "pointer";
           g.addEventListener("click", function () {

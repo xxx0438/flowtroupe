@@ -58,6 +58,20 @@ def _call(url: str, method: str = "GET", headers: Optional[Dict[str, str]] = Non
         return e.code, dict(e.headers), e.read()
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def _call_noredirect(url: str) -> Tuple[int, Dict[str, str], bytes]:
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(url, timeout=5) as resp:
+            return resp.status, dict(resp.headers), resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read()
+
+
 class _Server:
     def __init__(self, ledger: RunLedger, **kw: Any) -> None:
         self.server = build_ui_server(ledger, host=kw.pop("host", "127.0.0.1"), port=0, **kw)
@@ -172,8 +186,15 @@ def test_ops_api_security_and_approval_flow() -> None:
         assert _call(base + "/api/health")[0] == 401
         assert _call(base + "/api/health", headers={"Authorization": "Bearer tok-123"})[0] == 200
         # pages and views
-        for path in ("/", "/flow", "/approvals", "/manage", "/log", "/log/classic"):
-            assert _call(base + path + "?token=tok-123")[0] == 200
+        for path in ("/", "/flow", "/approvals", "/manage", "/log"):
+            # A valid ?token= is exchanged for a session cookie and redirected to the same path without the token.
+            st, hdrs, _ = _call_noredirect(base + path + "?token=tok-123")
+            assert st == 303 and hdrs.get("Location") == path and "ft_session=" in hdrs.get("Set-Cookie", "")
+            assert _call(base + path, headers={"Authorization": "Bearer tok-123"})[0] == 200
+        assert _call(base + "/log/classic", headers={"Authorization": "Bearer tok-123"})[0] == 200
+        # The shell is served without auth so the login form can be used; data APIs stay gated.
+        assert _call(base + "/")[0] == 200
+        assert _call(base + "/api/story")[0] == 401
         assert _call(base + "/?lang=zh", headers={"Authorization": "Bearer tok-123"})[2].decode().startswith("<!DOCTYPE html>\n<html lang=\"zh\">")
         # login
         st, hdrs, raw = _call(base + "/api/session", "POST", body={"token": "wrong"})
@@ -402,9 +423,12 @@ def test_ui_session_via_query_token_and_lang_header() -> None:
     ids = _seed(ledger)
     srv = _Server(ledger, signer=ids["human"], token="tok", lang="zh")
     try:
-        st, hdrs, raw = _call(srv.base + "/?token=tok")
-        assert st == 200 and "Set-Cookie" in hdrs
-        assert b'<html lang="zh">' in raw
+        st, hdrs, raw = _call_noredirect(srv.base + "/?token=tok&lang=zh")
+        assert st == 303 and "Set-Cookie" in hdrs
+        assert hdrs.get("Location") == "/?lang=zh"
+        cookie = hdrs["Set-Cookie"].split(";")[0]
+        st, _, raw = _call(srv.base + hdrs["Location"], headers={"Cookie": cookie})
+        assert st == 200 and b'<html lang="zh">' in raw
         st, hdrs, raw = _call(srv.base + "/api/session?token=tok")
         assert st == 200
         st, _, raw = _call(srv.base + "/api/session", headers={"Accept-Language": "zh-CN"})
