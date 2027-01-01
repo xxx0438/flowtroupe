@@ -8,6 +8,8 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 
 ## [Unreleased]
 
+- **Read-only local web timeline (`flowtroupe ui`)**: self-contained local HTTP server (zero external CDN, binds `127.0.0.1` by default, optional `--token` / `$FLOWTROUPE_UI_TOKEN`, strict read-only `GET`/`HEAD` with `405` on mutations) showing runs, causal tree, per-event signature/chain verification, taint, draft vs real status, cost rollups, permission denials, and read-only counterfactual replay; added `RunLedger.list_goals()`.
+
 - **One-line framework adapters**: Added optional extras `flowtroupe[langgraph]`, `flowtroupe[crewai]`, `flowtroupe[openai-agents]`, and `flowtroupe[autogen]` (`flowtroupe.adapters`) sharing `AdapterBridge` to record steps, handoffs, tool results, and gate side-effecting tool calls through `RunLedger`.
 
 ## [0.4.5] - 2027-01-01
