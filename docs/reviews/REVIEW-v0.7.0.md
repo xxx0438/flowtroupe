@@ -1,6 +1,6 @@
 # FlowTroupe v0.7.0 challenge review
 
-**Subject:** FlowTroupe (AGPL-3.0-only, Copyright MachineryAEO)  
+**Subject:** FlowTroupe (AGPL-3.0-only, Copyright Yizhi Liu)  
 **Reviewed commit:** `d809139` (`main`, PR #32)  
 **Last tagged release:** v0.5.0 (v0.6.0 and v0.7.0 remain untagged)  
 **Review type:** adversarial security review of metrics, run export, MCP client config, and the static demo, plus independent verification  

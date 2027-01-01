@@ -4,9 +4,14 @@ All notable changes to FlowTroupe are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/). Dates are the merge dates in UTC+8.
 
-FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
+FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
 
 ## [Unreleased]
+
+## [0.9.1] - 2027-01-02
+
+### Changed
+- Copyright holder changed to Yizhi Liu; license unchanged AGPL-3.0-only.
 
 ## [0.9.0] - 2027-01-01
 
@@ -282,7 +287,8 @@ Pull request: [#1](https://github.com/xxx0438/flowtroupe/pull/1)
   OpenTelemetry OTLP/JSON export.
 - MCP stdio server, Click CLI, and a fictional multi-agent demo.
 
-[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/xxx0438/flowtroupe/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/xxx0438/flowtroupe/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/xxx0438/flowtroupe/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/xxx0438/flowtroupe/compare/v0.6.0...v0.7.0

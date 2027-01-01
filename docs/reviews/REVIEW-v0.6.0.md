@@ -1,6 +1,6 @@
 # FlowTroupe v0.6.0 challenge review
 
-**Subject:** FlowTroupe (AGPL-3.0-only, Copyright MachineryAEO)  
+**Subject:** FlowTroupe (AGPL-3.0-only, Copyright Yizhi Liu)  
 **Reviewed commit:** `366dc25` (`main`, includes PRs #25–#29)  
 **Last tagged release:** v0.5.0  
 **Review type:** adversarial security review of the new multi-user console, plus independent verification  

@@ -1,4 +1,4 @@
-# Copyright (C) 2027 MachineryAEO.
+# Copyright (C) 2027 Yizhi Liu.
 # SPDX-License-Identifier: AGPL-3.0-only
 
 """Unit tests for v0.5.0 one-line framework adapters (LangGraph, CrewAI, OpenAI Agents, AutoGen)."""

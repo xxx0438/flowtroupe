@@ -1,4 +1,4 @@
-# Copyright (C) 2027 MachineryAEO.
+# Copyright (C) 2027 Yizhi Liu.
 # SPDX-License-Identifier: AGPL-3.0-only
 
 """v0.4.5 regressions for counterfactual hypotheses, write authorization, and deep-chain caching."""
@@ -310,6 +310,6 @@ def test_deep_task_chain_build_and_counterfactual_performance() -> None:
 def test_changelog_compare_links() -> None:
     text = (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
     base = "https://github.com/xxx0438/flowtroupe/compare/"
-    assert f"[Unreleased]: {base}v0.9.0...HEAD" in text
-    for previous, version in (("0.4.2", "0.4.3"), ("0.4.3", "0.4.4"), ("0.4.4", "0.4.5"), ("0.4.5", "0.5.0"), ("0.5.0", "0.6.0"), ("0.6.0", "0.7.0"), ("0.7.0", "0.8.0"), ("0.8.0", "0.9.0")):
+    assert f"[Unreleased]: {base}v0.9.1...HEAD" in text
+    for previous, version in (("0.4.2", "0.4.3"), ("0.4.3", "0.4.4"), ("0.4.4", "0.4.5"), ("0.4.5", "0.5.0"), ("0.5.0", "0.6.0"), ("0.6.0", "0.7.0"), ("0.7.0", "0.8.0"), ("0.8.0", "0.9.0"), ("0.9.0", "0.9.1")):
         assert f"[{version}]: {base}v{previous}...v{version}" in text

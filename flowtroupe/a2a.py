@@ -1,4 +1,4 @@
-# Copyright (C) 2027 MachineryAEO.
+# Copyright (C) 2027 Yizhi Liu.
 # SPDX-License-Identifier: AGPL-3.0-only
 
 """A2A (Agent2Agent) 1.0 HTTP transport adapter for FlowTroupe with Ed25519 replay protection."""
