@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import json
 import secrets
+import time
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Set, Tuple
 
 from flowtroupe.auth import SigningKey
 from flowtroupe.errors import ApprovalRequiredError
 from flowtroupe.ledger import RunLedger
+from flowtroupe.metrics import MetricsConfig, extract_token_usage, load_metrics_config
 from flowtroupe.models import Action, ActionType, InputSourceType, Task, TaskStatus
 
 # Placeholder names adapters substitute when a framework does not surface the tool name.
@@ -107,10 +109,13 @@ class AdapterBridge:
         taint_tool_outputs: bool = False,
         untrusted_tools: Optional[Sequence[str]] = None,
         read_only_tools: Optional[Sequence[str]] = None,
+        metrics_config: Optional[MetricsConfig] = None,
     ) -> None:
         self.ledger = ledger
         self.actor = actor
         self.goal_id = goal_id
+        self.metrics_config = metrics_config if metrics_config is not None else load_metrics_config()
+        self._step_started_at: Dict[str, float] = {}
         # None => fail-closed default: every tool call is gated unless it is named in
         # read_only_tools. An explicit side_effect_tools list narrows gating to those names
         # (plus unknown/missing tool names, which are always gated).
@@ -264,4 +269,54 @@ class AdapterBridge:
             source=f"adapter:{tool_name}",
             labels={"tool": tool_name, "error": is_error},
             actor=self.actor,
+        )
+
+    def mark_step_start(self, step_name: str) -> None:
+        self._step_started_at[str(step_name)] = time.monotonic()
+
+    def elapsed_ms(self, step_name: str) -> Optional[int]:
+        started = self._step_started_at.pop(str(step_name), None)
+        if started is None:
+            return None
+        return max(0, int(round((time.monotonic() - started) * 1000.0)))
+
+    def record_usage(
+        self,
+        payload: Any = None,
+        *,
+        step_name: str = "",
+        duration_ms: Optional[int] = None,
+        task_id: Optional[str] = None,
+        source: str = "adapter",
+    ) -> None:
+        """Record duration and any token usage the framework actually exposed.
+
+        Missing token fields stay unknown. Cost is filled only when tokens, model,
+        and a configured price are all present, or when the payload includes cost.
+        """
+        usage = extract_token_usage(payload) if payload is not None else {}
+        cost = None
+        if isinstance(payload, Mapping) and payload.get("cost_usd") is not None:
+            try:
+                cost = float(payload.get("cost_usd"))
+            except (TypeError, ValueError):
+                cost = None
+        if (
+            duration_ms is None
+            and not usage
+            and cost is None
+        ):
+            return
+        tid = task_id or self.ensure_task(title=step_name or "framework-run")
+        self.ledger.record_step_metrics(
+            task_id=tid,
+            actor=self.actor,
+            step_name=step_name,
+            duration_ms=duration_ms,
+            input_tokens=usage.get("input_tokens"),
+            output_tokens=usage.get("output_tokens"),
+            cost_usd=cost,
+            model=usage.get("model"),
+            source=source,
+            metrics_config=self.metrics_config,
         )

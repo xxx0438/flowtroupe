@@ -892,6 +892,92 @@ def ui_cmd(
             server.server_close()
 
 
+@main.command("export")
+@click.argument("run")
+@click.option("--format", "fmt", type=click.Choice(["html", "pdf"]), default="html", show_default=True)
+@click.option("--lang", type=click.Choice(["en", "zh"]), default="en", show_default=True)
+@click.option("-o", "--output", default=None, help="Write to this file instead of stdout (required for PDF).")
+@click.pass_context
+def export_cmd(ctx: click.Context, run: str, fmt: str, lang: str, output: Optional[str]) -> None:
+    """Export one run as a self-contained HTML audit report or PDF."""
+    from flowtroupe.export_run import PDF_EXTRA_HINT, PdfExportUnavailable, export_run
+
+    goal_id = None if run in {"all", "*"} else run
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        try:
+            raw = export_run(ledger, goal_id=goal_id, fmt=fmt, lang=lang)
+        except PdfExportUnavailable as exc:
+            raise click.ClickException(str(exc) or PDF_EXTRA_HINT) from exc
+    if fmt == "pdf" and not output:
+        raise click.ClickException("PDF export requires -o/--output because the report is binary.")
+    if output:
+        Path(output).write_bytes(raw)
+        click.echo(f"Wrote {fmt} audit report to {output}")
+    else:
+        sys.stdout.buffer.write(raw)
+
+
+@main.command("mcp-config")
+@click.option("--client", type=click.Choice(["claude-desktop", "cursor", "vscode", "windsurf", "generic"]), required=True)
+@click.option("--install", is_flag=True, default=False, help="Write the merged config. Default is dry-run (print only).")
+@click.option("--agent-principal-id", default="agent_lead", show_default=True)
+@click.option("--agent-key-file", default="./agent_lead.pem", show_default=True)
+@click.option("--admin-principal-id", default="human_ops", show_default=True)
+@click.option("--admin-key-file", default="./human_ops.pem", show_default=True)
+@click.option("--config-path", default=None, help="Override the client config file path.")
+@click.pass_context
+def mcp_config_cmd(
+    ctx: click.Context,
+    client: str,
+    install: bool,
+    agent_principal_id: str,
+    agent_key_file: str,
+    admin_principal_id: str,
+    admin_key_file: str,
+    config_path: Optional[str],
+) -> None:
+    """Print or merge MCP client config for the agent and admin servers (dry-run by default)."""
+    from flowtroupe.mcp_config import render_mcp_config
+
+    try:
+        text, written, backup = render_mcp_config(
+            client=client,
+            agent_principal_id=agent_principal_id,
+            agent_key_file=agent_key_file,
+            admin_principal_id=admin_principal_id,
+            admin_key_file=admin_key_file,
+            db=str(ctx.obj["db"]),
+            install=install,
+            config_path=config_path,
+        )
+    except (ValueError, OSError, json.JSONDecodeError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if not install:
+        click.echo("# dry-run: no files written. Re-run with --install to write.", err=True)
+        if backup:
+            click.echo(f"# would back up existing config to {backup}", err=True)
+    else:
+        if backup:
+            click.echo(f"Backed up existing config to {backup}", err=True)
+        click.echo(f"Wrote MCP config to {written}", err=True)
+    click.echo(text, nl=False)
+
+
+@main.command("metrics")
+@click.option("--goal", "goal_id", default=None, help="Goal id to summarize (default: the whole ledger).")
+@click.option("--lang", type=click.Choice(["en", "zh"]), default="en", show_default=True)
+@click.option("--metrics-config", "metrics_config_path", envvar="FLOWTROUPE_METRICS_CONFIG", default=None, help="Optional YAML/JSON cost-per-model table.")
+@click.pass_context
+def metrics_cmd(ctx: click.Context, goal_id: Optional[str], lang: str, metrics_config_path: Optional[str]) -> None:
+    """Show per-agent duration, token usage, and cost. Missing values stay unknown."""
+    from flowtroupe.metrics import build_run_metrics, load_metrics_config
+
+    cfg = load_metrics_config(metrics_config_path) if metrics_config_path else load_metrics_config()
+    with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"]) as ledger:
+        payload = build_run_metrics(ledger, goal_id=goal_id, lang=lang, metrics_config=cfg)
+    click.echo(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+
+
 @main.command("flow")
 @click.option("--goal", "goal_id", default=None, help="Goal id to draw (default: the whole ledger).")
 @click.option("--format", "fmt", type=click.Choice(["svg", "mermaid", "json"]), default="svg", show_default=True)

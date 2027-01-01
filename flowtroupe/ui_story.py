@@ -283,6 +283,22 @@ def describe_event(ev: Dict[str, Any], ctx: _Ctx, lang: str = "en") -> str:
         if zh:
             return actor + " 为" + ("「" + gname + "」" if gname else "目标") + "设置预算 $" + str(amt)
         return actor + " set a budget of $" + str(amt) + (" for “" + gname + "”" if gname else "")
+    if etype == "metrics.recorded":
+        from flowtroupe.metrics import format_metrics_line
+
+        line = format_metrics_line(
+            {
+                "duration_ms": p.get("duration_ms"),
+                "input_tokens": p.get("input_tokens"),
+                "output_tokens": p.get("output_tokens"),
+                "cost_usd": p.get("cost_usd"),
+            },
+            lang,
+        )
+        step = _text(p.get("step_name") or "")
+        if zh:
+            return actor + " 记录了步骤指标" + (("「" + step + "」") if step else "") + "：" + line
+        return actor + " recorded step metrics" + ((" for “" + step + "”") if step else "") + ": " + line
     if etype == "cost.recorded":
         cost = p.get("cost_usd")
         it, ot = p.get("input_tokens"), p.get("output_tokens")
@@ -498,6 +514,12 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
     actions = [a for a in ctx.actions.values() if goal_id is None or a.task_id in task_ids]
     costs = [c for c in ledger.list_costs() if goal_id is None or c.task_id in task_ids]
     total_cost = round(sum(c.cost_usd for c in costs), 6)
+    from flowtroupe.metrics import build_run_metrics, format_metrics_line
+
+    run_metrics = build_run_metrics(ledger, goal_id=goal_id, lang=lang)
+    metrics_cost = (run_metrics.get("run") or {}).get("cost_usd")
+    if metrics_cost is not None:
+        total_cost = round(float(metrics_cost), 6)
     budget = ledger.get_goal_budget(goal_id) if goal_id else None
     max_cost = None
     if budget is not None:
@@ -544,7 +566,7 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
         sentences.append("，".join(parts) + "。")
         if tainted_inputs:
             sentences.append("记录了 " + str(len(tainted_inputs)) + " 条不可信输入，相关动作需要人工确认。")
-        if not costs and total_cost == 0:
+        if metrics_cost is None and not costs and total_cost == 0:
             cost_s = "没有记录成本"
         else:
             cost_s = "总成本 $" + _money(total_cost)
@@ -553,6 +575,7 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
         if max_cost is not None and total_cost > float(max_cost):
             cost_s += "（已超出预算）"
         sentences.append(cost_s + "。")
+        sentences.append("运行指标：" + format_metrics_line(run_metrics.get("run") or {}, lang) + "。")
         if not ok:
             sentences.append("账本校验失败：" + str(err))
     else:
@@ -569,7 +592,7 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
         sentences.append(", ".join(parts) + ".")
         if tainted_inputs:
             sentences.append(str(len(tainted_inputs)) + " untrusted input" + ("" if len(tainted_inputs) == 1 else "s") + " recorded; actions that used " + ("it" if len(tainted_inputs) == 1 else "them") + " need a human check.")
-        if not costs and total_cost == 0:
+        if metrics_cost is None and not costs and total_cost == 0:
             cost_s = "No cost recorded"
         else:
             cost_s = "Total cost $" + _money(total_cost)
@@ -578,6 +601,7 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
         if max_cost is not None and total_cost > float(max_cost):
             cost_s += " (over budget)"
         sentences.append(cost_s + ".")
+        sentences.append("Run metrics: " + format_metrics_line(run_metrics.get("run") or {}, lang) + ".")
         if not ok:
             sentences.append("Ledger verification failed: " + str(err))
 
@@ -604,6 +628,7 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
         "events": items,
         "counts": {"events": len(items), "blocked": len(blocked), "executed": len(executed), "pending": len(pending)},
         "cost": {"total_usd": total_cost, "budget_usd": max_cost},
+        "metrics": run_metrics,
     }
 
 

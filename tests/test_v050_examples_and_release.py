@@ -1,7 +1,7 @@
 # Copyright (C) 2027 MachineryAEO.
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Tests for v0.6.0 realistic fictional examples and version consistency."""
+"""Tests for realistic fictional examples and version consistency."""
 
 from __future__ import annotations
 
@@ -49,10 +49,10 @@ def test_example_03_research_handoff_memory_rollback(tmp_path: Path) -> None:
 
 
 def test_version_050_consistent_across_manifests() -> None:
-    assert __version__ == "0.6.0"
-    assert mcp_version == "0.6.0"
+    assert __version__ == "0.7.0"
+    assert mcp_version == "0.7.0"
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "0.6.0"' in pyproject
+    assert 'version = "0.7.0"' in pyproject
     server = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
-    assert server["version"] == "0.6.0"
-    assert server["packages"][0]["version"] == "0.6.0"
+    assert server["version"] == "0.7.0"
+    assert server["packages"][0]["version"] == "0.7.0"

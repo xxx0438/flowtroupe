@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from xml.sax.saxutils import escape as _xml_escape
 
 from flowtroupe.ledger import RunLedger
+from flowtroupe.metrics import build_run_metrics, format_metrics_line, metrics_for_principal, metrics_for_task
 from flowtroupe.ui_story import _Ctx, describe_event
 
 SETUP_TYPES = frozenset({"principal.registered", "budget.updated", "goal.budget_set", "checkpoint.created"})
@@ -103,6 +104,53 @@ def _count_phrase(done_n: int, blocked_n: int, tainted_n: int, tamper_n: int, la
     return ", ".join(parts) if parts else "routine steps"
 
 
+def _phase_metrics_from_group(grp: List[Dict[str, Any]], lang: str) -> Dict[str, Any]:
+    """Roll up known step metrics inside a phase; missing fields stay unknown."""
+    duration = None
+    inp = None
+    out = None
+    cost = None
+    partial = False
+    saw = False
+    seen_tasks: Set[str] = set()
+    for st in grp:
+        tid = str(st.get("task_id") or "")
+        if tid and tid in seen_tasks:
+            continue
+        if tid:
+            seen_tasks.add(tid)
+        m = st.get("metrics") or {}
+        if not m:
+            continue
+        saw = True
+        if m.get("duration_ms") is None:
+            partial = True
+        else:
+            duration = int(m["duration_ms"]) if duration is None else duration + int(m["duration_ms"])
+        if m.get("input_tokens") is None and m.get("output_tokens") is None:
+            partial = True
+        else:
+            if m.get("input_tokens") is not None:
+                inp = int(m["input_tokens"]) if inp is None else inp + int(m["input_tokens"])
+            if m.get("output_tokens") is not None:
+                out = int(m["output_tokens"]) if out is None else out + int(m["output_tokens"])
+        if m.get("cost_usd") is None:
+            partial = True
+        else:
+            cost = float(m["cost_usd"]) if cost is None else round(cost + float(m["cost_usd"]), 8)
+        if m.get("partial"):
+            partial = True
+    packed = {
+        "duration_ms": duration,
+        "input_tokens": inp,
+        "output_tokens": out,
+        "cost_usd": cost,
+        "partial": bool(partial and saw),
+    }
+    packed["label"] = format_metrics_line(packed, lang)
+    return packed
+
+
 def _lane_summaries_for_group(
     grp: List[Dict[str, Any]],
     lanes: List[Dict[str, Any]],
@@ -130,11 +178,20 @@ def _lane_summaries_for_group(
             label = "其他参与者" if lang == "zh" else "Other participants"
         counts = _count_phrase(done_n, blocked_n, tainted_n, tamper_n, lang)
         n = len(items)
+        lane_metrics = None
+        if lane and lane.get("metrics"):
+            lane_metrics = lane.get("metrics")
+        elif items:
+            lane_metrics = items[0].get("metrics")
+        metrics_suffix = ""
+        if lane_metrics:
+            metrics_suffix = " · " + format_metrics_line(lane_metrics, lang)
         if lang == "zh":
             text = f"{label}：{counts}" if (done_n or blocked_n or tainted_n or tamper_n) else f"{label}：{n} 步"
         else:
             step_word = "step" if n == 1 else "steps"
             text = f"{label}: {counts}" if (done_n or blocked_n or tainted_n or tamper_n) else f"{label}: {n} {step_word}"
+        text = text + metrics_suffix
         out.append(
             {
                 "lane": lid,
@@ -145,6 +202,7 @@ def _lane_summaries_for_group(
                 "tainted": tainted_n,
                 "tamper": tamper_n,
                 "text": text,
+                "metrics": lane_metrics,
             }
         )
     return out
@@ -262,13 +320,15 @@ def _group_into_phases(
         seq_range = f"#{seq_min}–#{seq_max}" if seq_min is not None and seq_max is not None else ""
         lane_summaries = _lane_summaries_for_group(grp, lane_list, lang)
         detail_str = _count_phrase(done_n, blocked_n, tainted_n, tamper_n, lang)
+        phase_metrics = _phase_metrics_from_group(grp, lang)
 
         if lang == "zh":
             header = f"阶段 {idx} · {len(grp)} 步：{detail_str}"
         else:
             header = f"Phase {idx} · {len(grp)} steps: {detail_str}"
         lane_lines = [str(item["text"]) for item in lane_summaries]
-        text = header + (("\n" + "\n".join(lane_lines)) if lane_lines else "")
+        metrics_line = format_metrics_line(phase_metrics, lang)
+        text = header + "\n" + metrics_line + (("\n" + "\n".join(lane_lines)) if lane_lines else "")
 
         sample_texts = [str(s.get("text") or "") for s in grp[:3] if s.get("text")]
         tooltip = text + ("\n• " + "\n• ".join(sample_texts) if sample_texts else "")
@@ -290,6 +350,7 @@ def _group_into_phases(
                 "markers": markers,
                 "lane_summaries": lane_summaries,
                 "child_steps": children,
+                "metrics": phase_metrics,
             }
         )
         phases_meta.append(
@@ -305,6 +366,7 @@ def _group_into_phases(
                 "lane_summaries": lane_summaries,
                 "child_steps": children,
                 "text": header,
+                "metrics": phase_metrics,
             }
         )
 
@@ -381,6 +443,7 @@ def build_flow_model(
     lang = "zh" if str(lang).lower().startswith("zh") else "en"
     ctx = _Ctx(ledger, include_raw)
     all_principal_ids = list(ctx.principals.keys())
+    run_metrics = build_run_metrics(ledger, goal_id=goal_id, lang=lang)
 
     tl = build_timeline_payload(ledger, goal_id=goal_id, include_raw=include_raw).get("timeline", [])
     flags = {item.get("event_id"): item for item in tl}
@@ -438,6 +501,7 @@ def build_flow_model(
             "number": number,
             "label": _lane_label(number, kind, info.get("name") or pid, lang),
             "color": _stable_principal_color(pid, all_principal_ids),
+            "metrics": metrics_for_principal(run_metrics, pid),
         }
         lanes.append(lane)
         lane_of[pid] = lane
@@ -531,6 +595,7 @@ def build_flow_model(
                 "occurred_at": ev.get("occurred_at"),
                 "task_id": ev.get("task_id"),
                 "markers": markers,
+                "metrics": metrics_for_task(run_metrics, ev.get("task_id")),
             }
         )
         if etype == "task.assigned":
@@ -591,6 +656,7 @@ def build_flow_model(
         "expanded_phases": sorted(expand_ids) if summarized else [],
         "min_readable_font_px": MIN_READABLE_FONT_PX,
         "read_only": True,
+        "metrics": run_metrics,
     }
 
 
@@ -751,7 +817,11 @@ def render_svg(model: Dict[str, Any]) -> str:
 
     lane_label_lines: List[List[str]] = []
     for i, ln in enumerate(lanes):
-        ll = _wrap(str(ln["label"]), 28, max_lines=None)
+        label = str(ln["label"])
+        metrics = ln.get("metrics") or {}
+        if metrics.get("label"):
+            label = label + "\n" + str(metrics.get("label"))
+        ll = _wrap(label, 28, max_lines=None)
         lane_label_lines.append(ll)
         lane_heights[i] = max(lane_heights[i], len(ll) * 18 + 32)
 
@@ -1048,7 +1118,11 @@ def render_mermaid(model: Dict[str, Any]) -> str:
     for st in shared:
         lines.append("  " + st["id"] + '(["' + _mermaid_text(st["text"]) + '"])')
     for ln in lanes:
-        lines.append('  subgraph lane_' + _mermaid_text(ln["id"]) + '["' + _mermaid_text(ln["label"]) + '"]')
+        lane_title = str(ln["label"])
+        metrics_label = (ln.get("metrics") or {}).get("label")
+        if metrics_label:
+            lane_title = lane_title + " | " + str(metrics_label)
+        lines.append('  subgraph lane_' + _mermaid_text(ln["id"]) + '["' + _mermaid_text(lane_title) + '"]')
         for st in by_lane.get(ln["id"], []):
             label = _mermaid_text(st["text"])
             if st.get("kind") == "blocked":

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flowtroupe"
-version = "0.6.0"
-description = "Cryptographically signed execution ledger, permission gate, and multi-user RBAC console for multi-agent workflows (MCP + A2A + LangGraph/CrewAI/AutoGen/OpenAI Agents)."
+version = "0.7.0"
+description = "Cryptographically signed execution ledger, permission gate, per-agent metrics, run audit export, and multi-user RBAC console for multi-agent workflows (MCP + A2A + LangGraph/CrewAI/AutoGen/OpenAI Agents)."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "AGPL-3.0-only"
@@ -55,6 +55,7 @@ crewai = ["crewai>=0.80"]
 openai-agents = ["openai-agents>=0.1"]
 autogen = ["autogen-core>=0.4"]
 postgres = ["psycopg[binary]>=3.1"]
+pdf = ["reportlab>=4.0"]
 dev = ["pytest>=8.0", "pytest-cov>=5.0", "hypothesis>=6.0"]
 
 [project.scripts]

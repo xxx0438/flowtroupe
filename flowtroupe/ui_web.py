@@ -95,6 +95,9 @@ pre { font-family:var(--mono); font-size:12px; background:var(--panel2); padding
 .audit-row .what { font-size:14.5px; }
 .audit-row.failed { background:var(--danger-bg); border-color:color-mix(in srgb, var(--danger) 40%, var(--border)); }
 .audit-row.failed .when, .audit-row.failed .what { color:var(--danger); }
+.metrics-table { width:100%; border-collapse:collapse; font-size:13.5px; margin-top:12px; }
+.metrics-table th, .metrics-table td { text-align:left; padding:8px; border-bottom:1px solid var(--border); }
+.metrics-unknown { color:var(--muted); font-style:italic; }
 .ops-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:16px; }
 .ops-grid form { display:flex; flex-direction:column; gap:8px; }
 .ops-grid label { font-size:13px; color:var(--muted); display:flex; flex-direction:column; gap:3px; }
@@ -369,6 +372,40 @@ _JS = r"""
     return row;
   }
 
+  function metricCell(value, kind) {
+    if (value === null || value === undefined || value === "") {
+      return el("td", "metrics-unknown", lang === "zh" ? "未知" : "unknown");
+    }
+    if (kind === "cost") return el("td", null, "$" + Number(value).toFixed(4));
+    if (kind === "duration") {
+      var ms = Number(value);
+      if (ms < 1000) return el("td", null, ms + " ms");
+      return el("td", null, (ms / 1000).toFixed(1) + " s");
+    }
+    return el("td", null, String(value));
+  }
+  function metricsPanel(metrics) {
+    var box = el("section", "panel");
+    box.appendChild(el("h3", null, lang === "zh" ? "各参与者耗时、token 与成本" : "Duration, tokens, and cost by participant"));
+    var run = metrics.run || {};
+    box.appendChild(el("p", "meta", run.label || (lang === "zh" ? "未知" : "unknown")));
+    var table = el("table", "metrics-table");
+    var head = el("tr");
+    [(lang === "zh" ? "参与者" : "Participant"), (lang === "zh" ? "耗时" : "Duration"), (lang === "zh" ? "输入 tokens" : "Input tokens"), (lang === "zh" ? "输出 tokens" : "Output tokens"), (lang === "zh" ? "成本" : "Cost")].forEach(function (h) { head.appendChild(el("th", null, h)); });
+    table.appendChild(head);
+    (metrics.agents || []).forEach(function (a) {
+      var tr = el("tr");
+      tr.appendChild(el("td", null, a.name || a.principal_id || ""));
+      tr.appendChild(metricCell(a.duration_ms, "duration"));
+      tr.appendChild(metricCell(a.input_tokens, "tokens"));
+      tr.appendChild(metricCell(a.output_tokens, "tokens"));
+      tr.appendChild(metricCell(a.cost_usd, "cost"));
+      table.appendChild(tr);
+    });
+    box.appendChild(table);
+    return box;
+  }
+
   function renderStory(story) {
     var main = document.getElementById("main"); clear(main);
     var colors = {};
@@ -381,6 +418,10 @@ _JS = r"""
     (story.summary || []).forEach(function (s) { card.appendChild(el("p", null, s)); });
     var integ = story.integrity || {};
     card.appendChild(el("div", "banner " + (integ.ok ? "ok" : "bad"), (integ.ok ? "✓ " + t("verified") : "✕ " + t("failed")) + " · " + integ.events + (lang === "zh" ? " 条事件" : " events")));
+    var exp = el("div", "toolbar");
+    var eh = el("a", "chip", lang === "zh" ? "导出审计报告 HTML" : "Export audit HTML"); eh.href = "/api/run-export" + qs({ goal_id: state.goal, format: "html", lang: lang });
+    var ep = el("a", "chip", lang === "zh" ? "导出审计报告 PDF" : "Export audit PDF"); ep.href = "/api/run-export" + qs({ goal_id: state.goal, format: "pdf", lang: lang });
+    exp.appendChild(eh); exp.appendChild(ep); card.appendChild(exp);
     if (state.mode !== "write") card.appendChild(el("div", "banner info", t("viewer")));
     if ((story.attention || []).length) {
       var att = el("div", "attention");
@@ -389,6 +430,7 @@ _JS = r"""
       card.appendChild(att);
     }
     main.appendChild(card);
+    if (story.metrics) main.appendChild(metricsPanel(story.metrics));
 
     var panel = el("section", "panel");
     var tb = el("div", "toolbar");
@@ -483,6 +525,7 @@ _JS = r"""
       }
       tb.appendChild(zb);
       panel.appendChild(tb);
+      if (model.metrics) panel.appendChild(metricsPanel(model.metrics));
       panel.appendChild(el("p", "flow-hint", lang === "zh"
         ? "默认按可读大小显示，可在图内左右滑动。点击阶段可展开其中的步骤。"
         : "Shown at a readable size. Scroll sideways inside the chart. Click a phase to expand its steps."));
@@ -523,6 +566,7 @@ _JS = r"""
           if (ph.blocked) title += lang === "zh" ? " · 已拦截 " + ph.blocked : " · " + ph.blocked + " blocked";
           btn.appendChild(el("div", "ph-title", title + (ph.expanded ? (lang === "zh" ? " · 已展开" : " · expanded") : "")));
           var lanes = (ph.lane_summaries || []).map(function (x) { return x.text; }).join(lang === "zh" ? "；" : "; ");
+          if (ph.metrics && ph.metrics.label) lanes = (lanes ? lanes + (lang === "zh" ? "；" : "; ") : "") + ph.metrics.label;
           if (lanes) btn.appendChild(el("div", "ph-lanes", lanes));
           btn.addEventListener("click", function () { togglePhase(ph.id); });
           plist.appendChild(btn);
@@ -715,7 +759,9 @@ _JS = r"""
       var tb = el("div", "toolbar");
       var a1 = el("a", "chip", t("exportJson")); a1.href = "/api/export" + qs({ goal_id: state.goal, format: "json" });
       var a2 = el("a", "chip", t("exportJsonl")); a2.href = "/api/export" + qs({ goal_id: state.goal, format: "jsonl" });
-      tb.appendChild(a1); tb.appendChild(a2);
+      var a3 = el("a", "chip", lang === "zh" ? "导出审计报告 HTML" : "Export audit HTML"); a3.href = "/api/run-export" + qs({ goal_id: state.goal, format: "html", lang: lang });
+      var a4 = el("a", "chip", lang === "zh" ? "导出审计报告 PDF" : "Export audit PDF"); a4.href = "/api/run-export" + qs({ goal_id: state.goal, format: "pdf", lang: lang });
+      tb.appendChild(a1); tb.appendChild(a2); tb.appendChild(a3); tb.appendChild(a4);
       panel.appendChild(tb);
       var table = el("table");
       var head = el("tr");

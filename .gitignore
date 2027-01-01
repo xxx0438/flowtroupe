@@ -16,3 +16,6 @@ build/
 *.sqlite3-shm
 .DS_Store
 .coverage
+site/data/_demo.db
+site/data/_demo.db-wal
+site/data/_demo.db-shm

@@ -97,6 +97,7 @@ EVENT_ALLOWED_SIGNER_KINDS: Dict[str, frozenset[str]] = {
     "execution.imported": _ALL_REGISTERED_KINDS,
     "outcome.recorded": _ALL_REGISTERED_KINDS,
     "cost.recorded": _ALL_REGISTERED_KINDS,
+    "metrics.recorded": _ALL_REGISTERED_KINDS,
     "input.recorded": _ALL_REGISTERED_KINDS,
     "credential.used": _ALL_REGISTERED_KINDS,
     "memory.written": _ALL_REGISTERED_KINDS,
@@ -327,6 +328,25 @@ CREATE TABLE IF NOT EXISTS usage_costs (
 CREATE INDEX IF NOT EXISTS idx_costs_goal ON usage_costs (goal_id);
 CREATE INDEX IF NOT EXISTS idx_costs_task ON usage_costs (task_id);
 CREATE INDEX IF NOT EXISTS idx_costs_principal ON usage_costs (principal_id);
+
+CREATE TABLE IF NOT EXISTS step_metrics (
+    metrics_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    goal_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    step_name TEXT NOT NULL DEFAULT '',
+    duration_ms INTEGER,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    cost_usd REAL,
+    model TEXT,
+    source TEXT NOT NULL,
+    metadata_json TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_step_metrics_goal ON step_metrics (goal_id);
+CREATE INDEX IF NOT EXISTS idx_step_metrics_task ON step_metrics (task_id);
+CREATE INDEX IF NOT EXISTS idx_step_metrics_principal ON step_metrics (principal_id);
 
 CREATE TABLE IF NOT EXISTS goal_budgets (
     goal_id TEXT PRIMARY KEY,
@@ -772,6 +792,7 @@ class SQLiteStorage:
         replayed_decisions: Dict[str, Dict[str, Any]] = {}
         replayed_outcomes: Dict[str, Dict[str, Any]] = {}
         replayed_costs: Dict[str, Dict[str, Any]] = {}
+        replayed_metrics: Dict[str, Dict[str, Any]] = {}
         replayed_budgets: Dict[str, Dict[str, Any]] = {}
         replayed_inputs: Dict[str, Dict[str, Any]] = {}
         replayed_credentials: Dict[str, Dict[str, Any]] = {}
@@ -1063,6 +1084,19 @@ class SQLiteStorage:
                     "cost_usd": float(payload.get("cost_usd", 0.0)),
                     "source": payload.get("source"),
                 }
+            elif etype == "metrics.recorded":
+                replayed_metrics[eid] = {
+                    "task_id": row["task_id"],
+                    "goal_id": row["goal_id"],
+                    "principal_id": payload.get("principal_id"),
+                    "step_name": payload.get("step_name") or "",
+                    "duration_ms": None if payload.get("duration_ms") is None else int(payload.get("duration_ms")),
+                    "input_tokens": None if payload.get("input_tokens") is None else int(payload.get("input_tokens")),
+                    "output_tokens": None if payload.get("output_tokens") is None else int(payload.get("output_tokens")),
+                    "cost_usd": None if payload.get("cost_usd") is None else float(payload.get("cost_usd")),
+                    "model": payload.get("model"),
+                    "source": payload.get("source"),
+                }
             elif etype == "budget.updated":
                 replayed_budgets[eid] = {
                     "max_cost_usd": float(payload.get("max_cost_usd", 0.0)),
@@ -1146,6 +1180,7 @@ class SQLiteStorage:
             replayed_decisions=replayed_decisions,
             replayed_outcomes=replayed_outcomes,
             replayed_costs=replayed_costs,
+            replayed_metrics=replayed_metrics,
             replayed_budgets=replayed_budgets,
             replayed_inputs=replayed_inputs,
             replayed_credentials=replayed_credentials,
@@ -1208,6 +1243,7 @@ class SQLiteStorage:
         replayed_decisions: Dict[str, Dict[str, Any]],
         replayed_outcomes: Dict[str, Dict[str, Any]],
         replayed_costs: Dict[str, Dict[str, Any]],
+        replayed_metrics: Dict[str, Dict[str, Any]],
         replayed_budgets: Dict[str, Dict[str, Any]],
         replayed_inputs: Dict[str, Dict[str, Any]],
         replayed_credentials: Dict[str, Dict[str, Any]],
@@ -1409,6 +1445,31 @@ class SQLiteStorage:
         }
         if db_costs != replayed_costs:
             return "State tamper detected: usage_costs table diverges from hash-chained event log"
+
+        # Step metrics (optional NULLs stay NULL; never coerced to zero)
+        db_metrics = {
+            r["metrics_id"]: {
+                "task_id": r["task_id"],
+                "goal_id": r["goal_id"],
+                "principal_id": r["principal_id"],
+                "step_name": r["step_name"] or "",
+                "duration_ms": None if r["duration_ms"] is None else int(r["duration_ms"]),
+                "input_tokens": None if r["input_tokens"] is None else int(r["input_tokens"]),
+                "output_tokens": None if r["output_tokens"] is None else int(r["output_tokens"]),
+                "cost_usd": None if r["cost_usd"] is None else float(r["cost_usd"]),
+                "model": r["model"],
+                "source": r["source"],
+            }
+            for r in self.conn.execute(
+                """
+                SELECT metrics_id, task_id, goal_id, principal_id, step_name,
+                       duration_ms, input_tokens, output_tokens, cost_usd, model, source
+                FROM step_metrics
+                """
+            ).fetchall()
+        }
+        if db_metrics != replayed_metrics:
+            return "State tamper detected: step_metrics table diverges from hash-chained event log"
 
         # Goal budgets
         db_budgets = {
