@@ -514,6 +514,12 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
     actions = [a for a in ctx.actions.values() if goal_id is None or a.task_id in task_ids]
     costs = [c for c in ledger.list_costs() if goal_id is None or c.task_id in task_ids]
     total_cost = round(sum(c.cost_usd for c in costs), 6)
+    from flowtroupe.metrics import build_run_metrics, format_metrics_line
+
+    run_metrics = build_run_metrics(ledger, goal_id=goal_id, lang=lang)
+    metrics_cost = (run_metrics.get("run") or {}).get("cost_usd")
+    if metrics_cost is not None:
+        total_cost = round(float(metrics_cost), 6)
     budget = ledger.get_goal_budget(goal_id) if goal_id else None
     max_cost = None
     if budget is not None:
@@ -560,7 +566,7 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
         sentences.append("，".join(parts) + "。")
         if tainted_inputs:
             sentences.append("记录了 " + str(len(tainted_inputs)) + " 条不可信输入，相关动作需要人工确认。")
-        if not costs and total_cost == 0:
+        if metrics_cost is None and not costs and total_cost == 0:
             cost_s = "没有记录成本"
         else:
             cost_s = "总成本 $" + _money(total_cost)
@@ -569,9 +575,6 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
         if max_cost is not None and total_cost > float(max_cost):
             cost_s += "（已超出预算）"
         sentences.append(cost_s + "。")
-        from flowtroupe.metrics import build_run_metrics, format_metrics_line
-
-        run_metrics = build_run_metrics(ledger, goal_id=goal_id, lang=lang)
         sentences.append("运行指标：" + format_metrics_line(run_metrics.get("run") or {}, lang) + "。")
         if not ok:
             sentences.append("账本校验失败：" + str(err))
@@ -589,7 +592,7 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
         sentences.append(", ".join(parts) + ".")
         if tainted_inputs:
             sentences.append(str(len(tainted_inputs)) + " untrusted input" + ("" if len(tainted_inputs) == 1 else "s") + " recorded; actions that used " + ("it" if len(tainted_inputs) == 1 else "them") + " need a human check.")
-        if not costs and total_cost == 0:
+        if metrics_cost is None and not costs and total_cost == 0:
             cost_s = "No cost recorded"
         else:
             cost_s = "Total cost $" + _money(total_cost)
@@ -598,9 +601,6 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
         if max_cost is not None and total_cost > float(max_cost):
             cost_s += " (over budget)"
         sentences.append(cost_s + ".")
-        from flowtroupe.metrics import build_run_metrics, format_metrics_line
-
-        run_metrics = build_run_metrics(ledger, goal_id=goal_id, lang=lang)
         sentences.append("Run metrics: " + format_metrics_line(run_metrics.get("run") or {}, lang) + ".")
         if not ok:
             sentences.append("Ledger verification failed: " + str(err))

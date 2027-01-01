@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 from flowtroupe.flowchart import build_flow_model, render_svg
 from flowtroupe.ledger import RunLedger
 from flowtroupe.metrics import build_run_metrics, format_metrics_line, unknown_label
-from flowtroupe.ui import build_timeline_payload
+from flowtroupe.ui import _mask_target, build_timeline_payload
 from flowtroupe.ui_story import build_story_payload
 
 PDF_EXTRA_HINT = (
@@ -71,7 +71,7 @@ def collect_run_report(
                 {
                     "action_id": action.action_id,
                     "action_type": action.action_type.value if hasattr(action.action_type, "value") else str(action.action_type),
-                    "target": action.target,
+                    "target": _mask_target(action.target) or "",
                     "decision": appr.decision.value if hasattr(appr.decision, "value") else str(appr.decision),
                     "approver_id": appr.approver_id,
                     "approver_name": signer.name if signer is not None else appr.approver_id,
@@ -136,7 +136,7 @@ def render_run_html(report: Dict[str, Any]) -> str:
     parts.append("<h2>" + ("摘要" if zh else "Summary") + "</h2><div class=\"card\">")
     for sentence in (report.get("story") or {}).get("summary") or []:
         parts.append("<p>" + _e(sentence) + "</p>")
-    parts.append("<p>" + _e(format_metrics_line(run_m, lang)) + "</p></div>")
+    parts.append("</div>")
 
     parts.append("<h2>" + ("指标" if zh else "Metrics") + "</h2>")
     parts.append("<table><thead><tr>")
@@ -265,7 +265,6 @@ def render_run_pdf(report: Dict[str, Any]) -> bytes:
     for sentence in (report.get("story") or {}).get("summary") or []:
         _line(str(sentence))
     metrics = report.get("metrics") or {}
-    _line(format_metrics_line(metrics.get("run") or {}, lang))
     _line("")
     _line("指标" if zh else "Metrics", size=13, gap=18)
     for agent in metrics.get("agents") or []:

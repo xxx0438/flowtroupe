@@ -190,6 +190,8 @@ def test_flowchart_story_and_cli_include_metrics(tmp_path: Path) -> None:
         assert '"metrics"' in js
         story = build_story_payload(ledger, goal_id=goal_id, lang="en")
         assert "Run metrics:" in " ".join(story["summary"])
+        assert "No cost recorded" not in " ".join(story["summary"])
+        assert "Total cost $0.0012" in " ".join(story["summary"])
         assert story["metrics"]["run"]["cost_usd"] == 0.0012
         zh_story = build_story_payload(ledger, goal_id=goal_id, lang="zh")
         assert "运行指标：" in " ".join(zh_story["summary"])
@@ -223,6 +225,7 @@ def test_html_export_escapes_content_and_includes_audit_sections(tmp_path: Path)
         assert "Approvals" in html
         assert "Timeline" in html
         assert "Metrics" in html
+        assert html.count("Run metrics:") == 1
         raw = export_run(ledger, fmt="html", lang="zh")
         assert "账本校验通过".encode("utf-8") in raw
     finally:
@@ -296,6 +299,8 @@ def test_console_export_allows_viewer_and_refuses_anonymous(tmp_path: Path) -> N
             assert resp.status == 200
             assert "FlowTroupe" in body
             assert "Ledger chain verified" in body or "账本校验通过" in body
+            assert "partners@northstar.example" not in body
+            assert "[REDACTED]@northstar.example" in body
         story_req = urllib.request.Request(
             base + "/api/story?goal_id=" + info["goal_id"],
             headers={"Cookie": cookie},
@@ -878,6 +883,9 @@ def test_demo_console_js_parses_svg_without_innerhtml() -> None:
     js = (ROOT / "site" / "console.js").read_text(encoding="utf-8")
     assert "DOMParser" in js
     assert "innerHTML" not in js
+    assert "flowtroupe-demo-lang" in js
+    index_html = (ROOT / "site" / "index.html").read_text(encoding="utf-8")
+    assert "console.html?lang=" in index_html
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "https://xxx0438.github.io/flowtroupe/" in readme
     assert "与仅做追踪的工具如何区分" in readme

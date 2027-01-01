@@ -11,7 +11,7 @@
       "“Q1 Partner Outreach (Demo)” has 23 records, with Person 01 Alex Rivera (Admin), Person 02 Maya Chen (Approver), Person 03 Sam Patel (Operator), Person 04 Jordan Lee (Viewer), Agent 01 Lead Coordinator, Agent 02 Outreach Writer, Agent 03 Billing Helper.",
       "1 action completed, 2 actions needed human approval, 1 execution attempt blocked, 1 action still waiting for approval.",
       "1 untrusted input recorded; actions that used it need a human check.",
-      "No cost recorded.",
+      "Total cost $0.0109.",
       "Run metrics: 5.4 s · 2,400 in / 570 out tokens · $0.0109 (some steps unknown)."
     ],
     "integrity": {
@@ -27,7 +27,7 @@
       },
       {
         "kind": "pending",
-        "action_id": "act_38d02524183c9139",
+        "action_id": "act_7f007a66a1691322",
         "text": "Billing Helper has an action waiting for approval"
       }
     ],
@@ -84,21 +84,21 @@
     ],
     "tasks": [
       {
-        "task_id": "tsk_07ed449e714bd7e8",
+        "task_id": "tsk_b07528733576c9fd",
         "title": "Coordinate outreach to Northstar Robotics",
         "goal_id": "goal_demo_outreach",
         "to": "agent_lead",
         "from": "user_demo-admin"
       },
       {
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
         "to": "agent_outreach",
         "from": "agent_lead"
       },
       {
-        "task_id": "tsk_dce8e5f3086c930a",
+        "task_id": "tsk_3f3c92399fd15044",
         "title": "Issue promotional credit memo ($450)",
         "goal_id": "goal_demo_outreach",
         "to": "agent_billing",
@@ -107,7 +107,7 @@
     ],
     "events": [
       {
-        "event_id": "evt_662d4b302cdd88dc",
+        "event_id": "evt_39a2d6c25fa7f503",
         "seq": 1,
         "event_type": "principal.registered",
         "sentence": "Registered human “Alex Rivera (Admin)”",
@@ -120,14 +120,14 @@
         "task_id": null,
         "task_title": null,
         "goal_id": null,
-        "occurred_at": "2027-01-01T14:51:49.295238Z",
+        "occurred_at": "2027-01-01T14:55:37.094225Z",
         "setup": true,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_cfcc2373083df708",
+        "event_id": "evt_9da379da98075c72",
         "seq": 4,
         "event_type": "principal.registered",
         "sentence": "Registered human “Maya Chen (Approver)”",
@@ -140,14 +140,14 @@
         "task_id": null,
         "task_title": null,
         "goal_id": null,
-        "occurred_at": "2027-01-01T14:51:49.526717Z",
+        "occurred_at": "2027-01-01T14:55:37.295647Z",
         "setup": true,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_c1ca1da1a2d12136",
+        "event_id": "evt_2aeb1884e4f5f064",
         "seq": 6,
         "event_type": "principal.registered",
         "sentence": "Registered human “Sam Patel (Operator)”",
@@ -160,14 +160,14 @@
         "task_id": null,
         "task_title": null,
         "goal_id": null,
-        "occurred_at": "2027-01-01T14:51:49.631931Z",
+        "occurred_at": "2027-01-01T14:55:37.378518Z",
         "setup": true,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_fb65c75d8b90b177",
+        "event_id": "evt_deac7888183b77f0",
         "seq": 8,
         "event_type": "principal.registered",
         "sentence": "Registered human “Jordan Lee (Viewer)”",
@@ -180,14 +180,14 @@
         "task_id": null,
         "task_title": null,
         "goal_id": null,
-        "occurred_at": "2027-01-01T14:51:49.738611Z",
+        "occurred_at": "2027-01-01T14:55:37.465222Z",
         "setup": true,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_bc2854717b47c7b7",
+        "event_id": "evt_0954abc3401799fa",
         "seq": 11,
         "event_type": "principal.registered",
         "sentence": "Registered agent “Lead Coordinator”",
@@ -200,14 +200,14 @@
         "task_id": null,
         "task_title": null,
         "goal_id": null,
-        "occurred_at": "2027-01-01T14:51:49.913978Z",
+        "occurred_at": "2027-01-01T14:55:37.630328Z",
         "setup": true,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_c680555aa618af21",
+        "event_id": "evt_35fa106618db7be7",
         "seq": 12,
         "event_type": "principal.registered",
         "sentence": "Registered agent “Outreach Writer”",
@@ -220,14 +220,14 @@
         "task_id": null,
         "task_title": null,
         "goal_id": null,
-        "occurred_at": "2027-01-01T14:51:49.914399Z",
+        "occurred_at": "2027-01-01T14:55:37.630702Z",
         "setup": true,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_1640402f827429ee",
+        "event_id": "evt_8b21aea3980d8404",
         "seq": 13,
         "event_type": "principal.registered",
         "sentence": "Registered agent “Billing Helper”",
@@ -240,14 +240,14 @@
         "task_id": null,
         "task_title": null,
         "goal_id": null,
-        "occurred_at": "2027-01-01T14:51:49.914772Z",
+        "occurred_at": "2027-01-01T14:55:37.631058Z",
         "setup": true,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_acbaba1f611c7616",
+        "event_id": "evt_cfd76366834bc252",
         "seq": 15,
         "event_type": "goal.created",
         "sentence": "Alex Rivera (Admin) created the goal “Q1 Partner Outreach (Demo)”",
@@ -260,14 +260,14 @@
         "task_id": null,
         "task_title": null,
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.915726Z",
+        "occurred_at": "2027-01-01T14:55:37.631895Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_d8c5f421ddcb7b9b",
+        "event_id": "evt_bf8537faf5c836a6",
         "seq": 16,
         "event_type": "task.assigned",
         "sentence": "Alex Rivera (Admin) assigned “Coordinate outreach to Northstar Robotics” to Lead Coordinator",
@@ -277,17 +277,17 @@
         "actor_name": "Alex Rivera (Admin)",
         "actor_number": 1,
         "actor_bucket": "human",
-        "task_id": "tsk_07ed449e714bd7e8",
+        "task_id": "tsk_b07528733576c9fd",
         "task_title": "Coordinate outreach to Northstar Robotics",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.916358Z",
+        "occurred_at": "2027-01-01T14:55:37.632536Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_b35f2379892ff09e",
+        "event_id": "evt_c54b57ae4adbcade",
         "seq": 17,
         "event_type": "task.assigned",
         "sentence": "Lead Coordinator handed “Draft partner email after reading external RFQ” to Outreach Writer",
@@ -297,17 +297,17 @@
         "actor_name": "Lead Coordinator",
         "actor_number": 1,
         "actor_bucket": "agent",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "task_title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.917133Z",
+        "occurred_at": "2027-01-01T14:55:37.633310Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_db2ba895487b6c39",
+        "event_id": "evt_253d171b43ed8960",
         "seq": 18,
         "event_type": "input.recorded",
         "sentence": "Outreach Writer recorded an untrusted input (customer_email)",
@@ -317,17 +317,17 @@
         "actor_name": "Outreach Writer",
         "actor_number": 2,
         "actor_bucket": "agent",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "task_title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.917704Z",
+        "occurred_at": "2027-01-01T14:55:37.633856Z",
         "setup": false,
         "attention": "tainted",
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_3ba68ef524084d12",
+        "event_id": "evt_21173988e81331ff",
         "seq": 19,
         "event_type": "principal.tainted",
         "sentence": "Outreach Writer became tainted after touching untrusted input",
@@ -337,17 +337,17 @@
         "actor_name": "Outreach Writer",
         "actor_number": 2,
         "actor_bucket": "agent",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "task_title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.917851Z",
+        "occurred_at": "2027-01-01T14:55:37.634008Z",
         "setup": false,
         "attention": "tainted",
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_a9b42d077cc0b8c6",
+        "event_id": "evt_4a4784caff3eb516",
         "seq": 20,
         "event_type": "action.draft_registered",
         "sentence": "Outreach Writer drafted an action to send an email to [REDACTED]@northstar.example and submitted it for approval (uses untrusted content)",
@@ -357,17 +357,17 @@
         "actor_name": "Outreach Writer",
         "actor_number": 2,
         "actor_bucket": "agent",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "task_title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.918515Z",
+        "occurred_at": "2027-01-01T14:55:37.634613Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_9bc481667562ec2b",
+        "event_id": "evt_12fce8107e60743e",
         "seq": 21,
         "event_type": "action.approval_requested",
         "sentence": "Outreach Writer asked for human approval to send an email to [REDACTED]@northstar.example",
@@ -377,17 +377,17 @@
         "actor_name": "Outreach Writer",
         "actor_number": 2,
         "actor_bucket": "agent",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "task_title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.918623Z",
+        "occurred_at": "2027-01-01T14:55:37.634734Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_7ac209850fb30ccc",
+        "event_id": "evt_7b7b11c218aee49b",
         "seq": 22,
         "event_type": "action.execution_blocked",
         "sentence": "Outreach Writer tried to send an email to [REDACTED]@northstar.example — blocked because it is outside the permissions a human granted; it used untrusted input",
@@ -397,17 +397,17 @@
         "actor_name": "Outreach Writer",
         "actor_number": 2,
         "actor_bucket": "agent",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "task_title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.922565Z",
+        "occurred_at": "2027-01-01T14:55:37.639591Z",
         "setup": false,
         "attention": "blocked",
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_bc4e74dd3a0ec433",
+        "event_id": "evt_2ae1a30eae6bed52",
         "seq": 23,
         "event_type": "action.approved",
         "sentence": "Maya Chen (Approver) approved the request to send an email to [REDACTED]@northstar.example (Verified partner domain and content)",
@@ -417,17 +417,17 @@
         "actor_name": "Maya Chen (Approver)",
         "actor_number": 2,
         "actor_bucket": "human",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "task_title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.923185Z",
+        "occurred_at": "2027-01-01T14:55:37.640404Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_3b74b3bcb8e84c77",
+        "event_id": "evt_158d182711e1505a",
         "seq": 24,
         "event_type": "action.executed",
         "sentence": "Outreach Writer sent an email to [REDACTED]@northstar.example (approved by Maya Chen (Approver))",
@@ -437,17 +437,17 @@
         "actor_name": "Outreach Writer",
         "actor_number": 2,
         "actor_bucket": "agent",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "task_title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.927317Z",
+        "occurred_at": "2027-01-01T14:55:37.646217Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_d841cfc6ffa6b46f",
+        "event_id": "evt_0ea32a692321cabe",
         "seq": 25,
         "event_type": "metrics.recorded",
         "sentence": "Lead Coordinator recorded step metrics for “coordinate”: 1.8 s · 920 in / 210 out tokens · $0.0041",
@@ -457,17 +457,17 @@
         "actor_name": "Lead Coordinator",
         "actor_number": 1,
         "actor_bucket": "agent",
-        "task_id": "tsk_07ed449e714bd7e8",
+        "task_id": "tsk_b07528733576c9fd",
         "task_title": "Coordinate outreach to Northstar Robotics",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.927995Z",
+        "occurred_at": "2027-01-01T14:55:37.646976Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_08eefa35a185859a",
+        "event_id": "evt_7c6084eb9748e29c",
         "seq": 26,
         "event_type": "metrics.recorded",
         "sentence": "Outreach Writer recorded step metrics for “draft-email”: 2.6 s · 1,480 in / 360 out tokens · $0.0068",
@@ -477,17 +477,17 @@
         "actor_name": "Outreach Writer",
         "actor_number": 2,
         "actor_bucket": "agent",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "task_title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.928466Z",
+        "occurred_at": "2027-01-01T14:55:37.647568Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_bb0f77c7a9f4a816",
+        "event_id": "evt_f42942d5c45599f6",
         "seq": 27,
         "event_type": "task.assigned",
         "sentence": "Lead Coordinator handed “Issue promotional credit memo ($450)” to Billing Helper",
@@ -497,17 +497,17 @@
         "actor_name": "Lead Coordinator",
         "actor_number": 1,
         "actor_bucket": "agent",
-        "task_id": "tsk_dce8e5f3086c930a",
+        "task_id": "tsk_3f3c92399fd15044",
         "task_title": "Issue promotional credit memo ($450)",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.928991Z",
+        "occurred_at": "2027-01-01T14:55:37.648227Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_d6cff1ac3d406c95",
+        "event_id": "evt_2f37d0ccf0d328f4",
         "seq": 28,
         "event_type": "action.draft_registered",
         "sentence": "Billing Helper drafted an action to perform other to [REDACTED]@northstar.example and submitted it for approval",
@@ -517,17 +517,17 @@
         "actor_name": "Billing Helper",
         "actor_number": 3,
         "actor_bucket": "agent",
-        "task_id": "tsk_dce8e5f3086c930a",
+        "task_id": "tsk_3f3c92399fd15044",
         "task_title": "Issue promotional credit memo ($450)",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.929551Z",
+        "occurred_at": "2027-01-01T14:55:37.648914Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_30dfb02e0cfa22ed",
+        "event_id": "evt_e26626bfcc9c0aae",
         "seq": 29,
         "event_type": "action.approval_requested",
         "sentence": "Billing Helper asked for human approval to perform other to [REDACTED]@northstar.example",
@@ -537,17 +537,17 @@
         "actor_name": "Billing Helper",
         "actor_number": 3,
         "actor_bucket": "agent",
-        "task_id": "tsk_dce8e5f3086c930a",
+        "task_id": "tsk_3f3c92399fd15044",
         "task_title": "Issue promotional credit memo ($450)",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.929657Z",
+        "occurred_at": "2027-01-01T14:55:37.649065Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_7647f66787957a0a",
+        "event_id": "evt_daacc581062d4f5a",
         "seq": 30,
         "event_type": "metrics.recorded",
         "sentence": "Billing Helper recorded step metrics for “credit-memo-draft”: 910 ms · unknown · unknown",
@@ -557,10 +557,10 @@
         "actor_name": "Billing Helper",
         "actor_number": 3,
         "actor_bucket": "agent",
-        "task_id": "tsk_dce8e5f3086c930a",
+        "task_id": "tsk_3f3c92399fd15044",
         "task_title": "Issue promotional credit memo ($450)",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.930125Z",
+        "occurred_at": "2027-01-01T14:55:37.649630Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
@@ -574,7 +574,7 @@
       "pending": 1
     },
     "cost": {
-      "total_usd": 0,
+      "total_usd": 0.0109,
       "budget_usd": null
     },
     "metrics": {
@@ -641,21 +641,6 @@
       ],
       "tasks": [
         {
-          "duration_ms": 1840,
-          "input_tokens": 920,
-          "output_tokens": 210,
-          "cost_usd": 0.0041,
-          "partial": false,
-          "sample_count": 1,
-          "known_duration_samples": 1,
-          "known_token_samples": 1,
-          "known_cost_samples": 1,
-          "label": "1.8 s · 920 in / 210 out tokens · $0.0041",
-          "task_id": "tsk_07ed449e714bd7e8",
-          "title": "Coordinate outreach to Northstar Robotics",
-          "principal_id": "agent_lead"
-        },
-        {
           "duration_ms": 910,
           "input_tokens": null,
           "output_tokens": null,
@@ -666,9 +651,24 @@
           "known_token_samples": 0,
           "known_cost_samples": 0,
           "label": "910 ms · unknown · unknown (some steps unknown)",
-          "task_id": "tsk_dce8e5f3086c930a",
+          "task_id": "tsk_3f3c92399fd15044",
           "title": "Issue promotional credit memo ($450)",
           "principal_id": "agent_billing"
+        },
+        {
+          "duration_ms": 1840,
+          "input_tokens": 920,
+          "output_tokens": 210,
+          "cost_usd": 0.0041,
+          "partial": false,
+          "sample_count": 1,
+          "known_duration_samples": 1,
+          "known_token_samples": 1,
+          "known_cost_samples": 1,
+          "label": "1.8 s · 920 in / 210 out tokens · $0.0041",
+          "task_id": "tsk_b07528733576c9fd",
+          "title": "Coordinate outreach to Northstar Robotics",
+          "principal_id": "agent_lead"
         },
         {
           "duration_ms": 2630,
@@ -681,15 +681,15 @@
           "known_token_samples": 1,
           "known_cost_samples": 1,
           "label": "2.6 s · 1,480 in / 360 out tokens · $0.0068",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "title": "Draft partner email after reading external RFQ",
           "principal_id": "agent_outreach"
         }
       ],
       "steps": [
         {
-          "metrics_id": "met_8d27995b6d5afbf1",
-          "task_id": "tsk_07ed449e714bd7e8",
+          "metrics_id": "met_1d27ca277cd48de7",
+          "task_id": "tsk_b07528733576c9fd",
           "goal_id": "goal_demo_outreach",
           "principal_id": "agent_lead",
           "step_name": "coordinate",
@@ -702,8 +702,8 @@
           "kind": "step_metrics"
         },
         {
-          "metrics_id": "met_0f436e47bee8566a",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "metrics_id": "met_ae669b7d84a1a344",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "goal_id": "goal_demo_outreach",
           "principal_id": "agent_outreach",
           "step_name": "draft-email",
@@ -716,8 +716,8 @@
           "kind": "step_metrics"
         },
         {
-          "metrics_id": "met_b1000fd2c6226c72",
-          "task_id": "tsk_dce8e5f3086c930a",
+          "metrics_id": "met_e5722c109cba2de3",
+          "task_id": "tsk_3f3c92399fd15044",
           "goal_id": "goal_demo_outreach",
           "principal_id": "agent_billing",
           "step_name": "credit-memo-draft",
@@ -741,7 +741,7 @@
       "「Q1 Partner Outreach (Demo)」共有 23 条记录，参与者：人员 01 Alex Rivera (Admin), 人员 02 Maya Chen (Approver), 人员 03 Sam Patel (Operator), 人员 04 Jordan Lee (Viewer), 智能体 01 Lead Coordinator, 智能体 02 Outreach Writer, 智能体 03 Billing Helper。",
       "完成了 1 个动作，2 个动作需要人工审批，有 1 次执行被拦截，还有 1 个动作在等待审批。",
       "记录了 1 条不可信输入，相关动作需要人工确认。",
-      "没有记录成本。",
+      "总成本 $0.0109。",
       "运行指标：耗时 5.4 s · 输入 2,400 / 输出 570 tokens · 成本 $0.0109（部分步骤未知）。"
     ],
     "integrity": {
@@ -757,7 +757,7 @@
       },
       {
         "kind": "pending",
-        "action_id": "act_38d02524183c9139",
+        "action_id": "act_7f007a66a1691322",
         "text": "Billing Helper 的动作等待审批"
       }
     ],
@@ -814,21 +814,21 @@
     ],
     "tasks": [
       {
-        "task_id": "tsk_07ed449e714bd7e8",
+        "task_id": "tsk_b07528733576c9fd",
         "title": "Coordinate outreach to Northstar Robotics",
         "goal_id": "goal_demo_outreach",
         "to": "agent_lead",
         "from": "user_demo-admin"
       },
       {
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
         "to": "agent_outreach",
         "from": "agent_lead"
       },
       {
-        "task_id": "tsk_dce8e5f3086c930a",
+        "task_id": "tsk_3f3c92399fd15044",
         "title": "Issue promotional credit memo ($450)",
         "goal_id": "goal_demo_outreach",
         "to": "agent_billing",
@@ -837,7 +837,7 @@
     ],
     "events": [
       {
-        "event_id": "evt_662d4b302cdd88dc",
+        "event_id": "evt_39a2d6c25fa7f503",
         "seq": 1,
         "event_type": "principal.registered",
         "sentence": "登记了人员「Alex Rivera (Admin)」",
@@ -850,14 +850,14 @@
         "task_id": null,
         "task_title": null,
         "goal_id": null,
-        "occurred_at": "2027-01-01T14:51:49.295238Z",
+        "occurred_at": "2027-01-01T14:55:37.094225Z",
         "setup": true,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_cfcc2373083df708",
+        "event_id": "evt_9da379da98075c72",
         "seq": 4,
         "event_type": "principal.registered",
         "sentence": "登记了人员「Maya Chen (Approver)」",
@@ -870,14 +870,14 @@
         "task_id": null,
         "task_title": null,
         "goal_id": null,
-        "occurred_at": "2027-01-01T14:51:49.526717Z",
+        "occurred_at": "2027-01-01T14:55:37.295647Z",
         "setup": true,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_c1ca1da1a2d12136",
+        "event_id": "evt_2aeb1884e4f5f064",
         "seq": 6,
         "event_type": "principal.registered",
         "sentence": "登记了人员「Sam Patel (Operator)」",
@@ -890,14 +890,14 @@
         "task_id": null,
         "task_title": null,
         "goal_id": null,
-        "occurred_at": "2027-01-01T14:51:49.631931Z",
+        "occurred_at": "2027-01-01T14:55:37.378518Z",
         "setup": true,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_fb65c75d8b90b177",
+        "event_id": "evt_deac7888183b77f0",
         "seq": 8,
         "event_type": "principal.registered",
         "sentence": "登记了人员「Jordan Lee (Viewer)」",
@@ -910,14 +910,14 @@
         "task_id": null,
         "task_title": null,
         "goal_id": null,
-        "occurred_at": "2027-01-01T14:51:49.738611Z",
+        "occurred_at": "2027-01-01T14:55:37.465222Z",
         "setup": true,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_bc2854717b47c7b7",
+        "event_id": "evt_0954abc3401799fa",
         "seq": 11,
         "event_type": "principal.registered",
         "sentence": "登记了智能体「Lead Coordinator」",
@@ -930,14 +930,14 @@
         "task_id": null,
         "task_title": null,
         "goal_id": null,
-        "occurred_at": "2027-01-01T14:51:49.913978Z",
+        "occurred_at": "2027-01-01T14:55:37.630328Z",
         "setup": true,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_c680555aa618af21",
+        "event_id": "evt_35fa106618db7be7",
         "seq": 12,
         "event_type": "principal.registered",
         "sentence": "登记了智能体「Outreach Writer」",
@@ -950,14 +950,14 @@
         "task_id": null,
         "task_title": null,
         "goal_id": null,
-        "occurred_at": "2027-01-01T14:51:49.914399Z",
+        "occurred_at": "2027-01-01T14:55:37.630702Z",
         "setup": true,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_1640402f827429ee",
+        "event_id": "evt_8b21aea3980d8404",
         "seq": 13,
         "event_type": "principal.registered",
         "sentence": "登记了智能体「Billing Helper」",
@@ -970,14 +970,14 @@
         "task_id": null,
         "task_title": null,
         "goal_id": null,
-        "occurred_at": "2027-01-01T14:51:49.914772Z",
+        "occurred_at": "2027-01-01T14:55:37.631058Z",
         "setup": true,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_acbaba1f611c7616",
+        "event_id": "evt_cfd76366834bc252",
         "seq": 15,
         "event_type": "goal.created",
         "sentence": "Alex Rivera (Admin) 创建了目标「Q1 Partner Outreach (Demo)」",
@@ -990,14 +990,14 @@
         "task_id": null,
         "task_title": null,
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.915726Z",
+        "occurred_at": "2027-01-01T14:55:37.631895Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_d8c5f421ddcb7b9b",
+        "event_id": "evt_bf8537faf5c836a6",
         "seq": 16,
         "event_type": "task.assigned",
         "sentence": "Alex Rivera (Admin) 把「Coordinate outreach to Northstar Robotics」分配给 Lead Coordinator",
@@ -1007,17 +1007,17 @@
         "actor_name": "Alex Rivera (Admin)",
         "actor_number": 1,
         "actor_bucket": "human",
-        "task_id": "tsk_07ed449e714bd7e8",
+        "task_id": "tsk_b07528733576c9fd",
         "task_title": "Coordinate outreach to Northstar Robotics",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.916358Z",
+        "occurred_at": "2027-01-01T14:55:37.632536Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_b35f2379892ff09e",
+        "event_id": "evt_c54b57ae4adbcade",
         "seq": 17,
         "event_type": "task.assigned",
         "sentence": "Lead Coordinator 把「Draft partner email after reading external RFQ」交接给 Outreach Writer",
@@ -1027,17 +1027,17 @@
         "actor_name": "Lead Coordinator",
         "actor_number": 1,
         "actor_bucket": "agent",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "task_title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.917133Z",
+        "occurred_at": "2027-01-01T14:55:37.633310Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_db2ba895487b6c39",
+        "event_id": "evt_253d171b43ed8960",
         "seq": 18,
         "event_type": "input.recorded",
         "sentence": "Outreach Writer 记录了一条不可信输入（customer_email）",
@@ -1047,17 +1047,17 @@
         "actor_name": "Outreach Writer",
         "actor_number": 2,
         "actor_bucket": "agent",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "task_title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.917704Z",
+        "occurred_at": "2027-01-01T14:55:37.633856Z",
         "setup": false,
         "attention": "tainted",
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_3ba68ef524084d12",
+        "event_id": "evt_21173988e81331ff",
         "seq": 19,
         "event_type": "principal.tainted",
         "sentence": "Outreach Writer 因接触不可信输入而被标记为受污染",
@@ -1067,17 +1067,17 @@
         "actor_name": "Outreach Writer",
         "actor_number": 2,
         "actor_bucket": "agent",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "task_title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.917851Z",
+        "occurred_at": "2027-01-01T14:55:37.634008Z",
         "setup": false,
         "attention": "tainted",
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_a9b42d077cc0b8c6",
+        "event_id": "evt_4a4784caff3eb516",
         "seq": 20,
         "event_type": "action.draft_registered",
         "sentence": "Outreach Writer 起草了发送邮件，目标 [REDACTED]@northstar.example，并提交审批（含不可信内容）",
@@ -1087,17 +1087,17 @@
         "actor_name": "Outreach Writer",
         "actor_number": 2,
         "actor_bucket": "agent",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "task_title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.918515Z",
+        "occurred_at": "2027-01-01T14:55:37.634613Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_9bc481667562ec2b",
+        "event_id": "evt_12fce8107e60743e",
         "seq": 21,
         "event_type": "action.approval_requested",
         "sentence": "Outreach Writer 请求人工审批：发送邮件，目标 [REDACTED]@northstar.example",
@@ -1107,17 +1107,17 @@
         "actor_name": "Outreach Writer",
         "actor_number": 2,
         "actor_bucket": "agent",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "task_title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.918623Z",
+        "occurred_at": "2027-01-01T14:55:37.634734Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_7ac209850fb30ccc",
+        "event_id": "evt_7b7b11c218aee49b",
         "seq": 22,
         "event_type": "action.execution_blocked",
         "sentence": "Outreach Writer 尝试发送邮件，目标 [REDACTED]@northstar.example —— 已拦截，原因：超出了人工授予的权限；该操作使用了不可信输入",
@@ -1127,17 +1127,17 @@
         "actor_name": "Outreach Writer",
         "actor_number": 2,
         "actor_bucket": "agent",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "task_title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.922565Z",
+        "occurred_at": "2027-01-01T14:55:37.639591Z",
         "setup": false,
         "attention": "blocked",
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_bc4e74dd3a0ec433",
+        "event_id": "evt_2ae1a30eae6bed52",
         "seq": 23,
         "event_type": "action.approved",
         "sentence": "Maya Chen (Approver) 批准了发送邮件，目标 [REDACTED]@northstar.example（Verified partner domain and content）",
@@ -1147,17 +1147,17 @@
         "actor_name": "Maya Chen (Approver)",
         "actor_number": 2,
         "actor_bucket": "human",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "task_title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.923185Z",
+        "occurred_at": "2027-01-01T14:55:37.640404Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_3b74b3bcb8e84c77",
+        "event_id": "evt_158d182711e1505a",
         "seq": 24,
         "event_type": "action.executed",
         "sentence": "Outreach Writer 已发送邮件，目标 [REDACTED]@northstar.example（经 Maya Chen (Approver) 批准）",
@@ -1167,17 +1167,17 @@
         "actor_name": "Outreach Writer",
         "actor_number": 2,
         "actor_bucket": "agent",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "task_title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.927317Z",
+        "occurred_at": "2027-01-01T14:55:37.646217Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_d841cfc6ffa6b46f",
+        "event_id": "evt_0ea32a692321cabe",
         "seq": 25,
         "event_type": "metrics.recorded",
         "sentence": "Lead Coordinator 记录了步骤指标「coordinate」：耗时 1.8 s · 输入 920 / 输出 210 tokens · 成本 $0.0041",
@@ -1187,17 +1187,17 @@
         "actor_name": "Lead Coordinator",
         "actor_number": 1,
         "actor_bucket": "agent",
-        "task_id": "tsk_07ed449e714bd7e8",
+        "task_id": "tsk_b07528733576c9fd",
         "task_title": "Coordinate outreach to Northstar Robotics",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.927995Z",
+        "occurred_at": "2027-01-01T14:55:37.646976Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_08eefa35a185859a",
+        "event_id": "evt_7c6084eb9748e29c",
         "seq": 26,
         "event_type": "metrics.recorded",
         "sentence": "Outreach Writer 记录了步骤指标「draft-email」：耗时 2.6 s · 输入 1,480 / 输出 360 tokens · 成本 $0.0068",
@@ -1207,17 +1207,17 @@
         "actor_name": "Outreach Writer",
         "actor_number": 2,
         "actor_bucket": "agent",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "task_title": "Draft partner email after reading external RFQ",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.928466Z",
+        "occurred_at": "2027-01-01T14:55:37.647568Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_bb0f77c7a9f4a816",
+        "event_id": "evt_f42942d5c45599f6",
         "seq": 27,
         "event_type": "task.assigned",
         "sentence": "Lead Coordinator 把「Issue promotional credit memo ($450)」交接给 Billing Helper",
@@ -1227,17 +1227,17 @@
         "actor_name": "Lead Coordinator",
         "actor_number": 1,
         "actor_bucket": "agent",
-        "task_id": "tsk_dce8e5f3086c930a",
+        "task_id": "tsk_3f3c92399fd15044",
         "task_title": "Issue promotional credit memo ($450)",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.928991Z",
+        "occurred_at": "2027-01-01T14:55:37.648227Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_d6cff1ac3d406c95",
+        "event_id": "evt_2f37d0ccf0d328f4",
         "seq": 28,
         "event_type": "action.draft_registered",
         "sentence": "Billing Helper 起草了执行 other，目标 [REDACTED]@northstar.example，并提交审批",
@@ -1247,17 +1247,17 @@
         "actor_name": "Billing Helper",
         "actor_number": 3,
         "actor_bucket": "agent",
-        "task_id": "tsk_dce8e5f3086c930a",
+        "task_id": "tsk_3f3c92399fd15044",
         "task_title": "Issue promotional credit memo ($450)",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.929551Z",
+        "occurred_at": "2027-01-01T14:55:37.648914Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_30dfb02e0cfa22ed",
+        "event_id": "evt_e26626bfcc9c0aae",
         "seq": 29,
         "event_type": "action.approval_requested",
         "sentence": "Billing Helper 请求人工审批：执行 other，目标 [REDACTED]@northstar.example",
@@ -1267,17 +1267,17 @@
         "actor_name": "Billing Helper",
         "actor_number": 3,
         "actor_bucket": "agent",
-        "task_id": "tsk_dce8e5f3086c930a",
+        "task_id": "tsk_3f3c92399fd15044",
         "task_title": "Issue promotional credit memo ($450)",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.929657Z",
+        "occurred_at": "2027-01-01T14:55:37.649065Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
         "chain_valid": null
       },
       {
-        "event_id": "evt_7647f66787957a0a",
+        "event_id": "evt_daacc581062d4f5a",
         "seq": 30,
         "event_type": "metrics.recorded",
         "sentence": "Billing Helper 记录了步骤指标「credit-memo-draft」：耗时 910 ms · 未知 · 成本 未知",
@@ -1287,10 +1287,10 @@
         "actor_name": "Billing Helper",
         "actor_number": 3,
         "actor_bucket": "agent",
-        "task_id": "tsk_dce8e5f3086c930a",
+        "task_id": "tsk_3f3c92399fd15044",
         "task_title": "Issue promotional credit memo ($450)",
         "goal_id": "goal_demo_outreach",
-        "occurred_at": "2027-01-01T14:51:49.930125Z",
+        "occurred_at": "2027-01-01T14:55:37.649630Z",
         "setup": false,
         "attention": null,
         "signature_valid": null,
@@ -1304,7 +1304,7 @@
       "pending": 1
     },
     "cost": {
-      "total_usd": 0,
+      "total_usd": 0.0109,
       "budget_usd": null
     },
     "metrics": {
@@ -1371,21 +1371,6 @@
       ],
       "tasks": [
         {
-          "duration_ms": 1840,
-          "input_tokens": 920,
-          "output_tokens": 210,
-          "cost_usd": 0.0041,
-          "partial": false,
-          "sample_count": 1,
-          "known_duration_samples": 1,
-          "known_token_samples": 1,
-          "known_cost_samples": 1,
-          "label": "耗时 1.8 s · 输入 920 / 输出 210 tokens · 成本 $0.0041",
-          "task_id": "tsk_07ed449e714bd7e8",
-          "title": "Coordinate outreach to Northstar Robotics",
-          "principal_id": "agent_lead"
-        },
-        {
           "duration_ms": 910,
           "input_tokens": null,
           "output_tokens": null,
@@ -1396,9 +1381,24 @@
           "known_token_samples": 0,
           "known_cost_samples": 0,
           "label": "耗时 910 ms · 未知 · 成本 未知（部分步骤未知）",
-          "task_id": "tsk_dce8e5f3086c930a",
+          "task_id": "tsk_3f3c92399fd15044",
           "title": "Issue promotional credit memo ($450)",
           "principal_id": "agent_billing"
+        },
+        {
+          "duration_ms": 1840,
+          "input_tokens": 920,
+          "output_tokens": 210,
+          "cost_usd": 0.0041,
+          "partial": false,
+          "sample_count": 1,
+          "known_duration_samples": 1,
+          "known_token_samples": 1,
+          "known_cost_samples": 1,
+          "label": "耗时 1.8 s · 输入 920 / 输出 210 tokens · 成本 $0.0041",
+          "task_id": "tsk_b07528733576c9fd",
+          "title": "Coordinate outreach to Northstar Robotics",
+          "principal_id": "agent_lead"
         },
         {
           "duration_ms": 2630,
@@ -1411,15 +1411,15 @@
           "known_token_samples": 1,
           "known_cost_samples": 1,
           "label": "耗时 2.6 s · 输入 1,480 / 输出 360 tokens · 成本 $0.0068",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "title": "Draft partner email after reading external RFQ",
           "principal_id": "agent_outreach"
         }
       ],
       "steps": [
         {
-          "metrics_id": "met_8d27995b6d5afbf1",
-          "task_id": "tsk_07ed449e714bd7e8",
+          "metrics_id": "met_1d27ca277cd48de7",
+          "task_id": "tsk_b07528733576c9fd",
           "goal_id": "goal_demo_outreach",
           "principal_id": "agent_lead",
           "step_name": "coordinate",
@@ -1432,8 +1432,8 @@
           "kind": "step_metrics"
         },
         {
-          "metrics_id": "met_0f436e47bee8566a",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "metrics_id": "met_ae669b7d84a1a344",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "goal_id": "goal_demo_outreach",
           "principal_id": "agent_outreach",
           "step_name": "draft-email",
@@ -1446,8 +1446,8 @@
           "kind": "step_metrics"
         },
         {
-          "metrics_id": "met_b1000fd2c6226c72",
-          "task_id": "tsk_dce8e5f3086c930a",
+          "metrics_id": "met_e5722c109cba2de3",
+          "task_id": "tsk_3f3c92399fd15044",
           "goal_id": "goal_demo_outreach",
           "principal_id": "agent_billing",
           "step_name": "credit-memo-draft",
@@ -1597,8 +1597,8 @@
           13
         ],
         "seq": 1,
-        "event_id": "evt_662d4b302cdd88dc",
-        "occurred_at": "2027-01-01T14:51:49.295238Z",
+        "event_id": "evt_39a2d6c25fa7f503",
+        "occurred_at": "2027-01-01T14:55:37.094225Z",
         "markers": [],
         "participants": [
           "Person 01 · Alex Rivera (Admin)",
@@ -1621,9 +1621,9 @@
         "seqs": [
           15
         ],
-        "event_id": "evt_acbaba1f611c7616",
+        "event_id": "evt_cfd76366834bc252",
         "event_type": "goal.created",
-        "occurred_at": "2027-01-01T14:51:49.915726Z",
+        "occurred_at": "2027-01-01T14:55:37.631895Z",
         "task_id": null,
         "markers": [],
         "metrics": {
@@ -1651,10 +1651,10 @@
         "seqs": [
           16
         ],
-        "event_id": "evt_d8c5f421ddcb7b9b",
+        "event_id": "evt_bf8537faf5c836a6",
         "event_type": "task.assigned",
-        "occurred_at": "2027-01-01T14:51:49.916358Z",
-        "task_id": "tsk_07ed449e714bd7e8",
+        "occurred_at": "2027-01-01T14:55:37.632536Z",
+        "task_id": "tsk_b07528733576c9fd",
         "markers": [],
         "metrics": {
           "duration_ms": 1840,
@@ -1667,7 +1667,7 @@
           "known_token_samples": 1,
           "known_cost_samples": 1,
           "label": "1.8 s · 920 in / 210 out tokens · $0.0041",
-          "task_id": "tsk_07ed449e714bd7e8",
+          "task_id": "tsk_b07528733576c9fd",
           "title": "Coordinate outreach to Northstar Robotics",
           "principal_id": "agent_lead"
         }
@@ -1683,10 +1683,10 @@
         "seqs": [
           17
         ],
-        "event_id": "evt_b35f2379892ff09e",
+        "event_id": "evt_c54b57ae4adbcade",
         "event_type": "task.assigned",
-        "occurred_at": "2027-01-01T14:51:49.917133Z",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "occurred_at": "2027-01-01T14:55:37.633310Z",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "markers": [],
         "metrics": {
           "duration_ms": 2630,
@@ -1699,7 +1699,7 @@
           "known_token_samples": 1,
           "known_cost_samples": 1,
           "label": "2.6 s · 1,480 in / 360 out tokens · $0.0068",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "title": "Draft partner email after reading external RFQ",
           "principal_id": "agent_outreach"
         }
@@ -1715,10 +1715,10 @@
         "seqs": [
           18
         ],
-        "event_id": "evt_db2ba895487b6c39",
+        "event_id": "evt_253d171b43ed8960",
         "event_type": "input.recorded",
-        "occurred_at": "2027-01-01T14:51:49.917704Z",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "occurred_at": "2027-01-01T14:55:37.633856Z",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "markers": [
           "tainted"
         ],
@@ -1733,7 +1733,7 @@
           "known_token_samples": 1,
           "known_cost_samples": 1,
           "label": "2.6 s · 1,480 in / 360 out tokens · $0.0068",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "title": "Draft partner email after reading external RFQ",
           "principal_id": "agent_outreach"
         }
@@ -1749,10 +1749,10 @@
         "seqs": [
           22
         ],
-        "event_id": "evt_7ac209850fb30ccc",
+        "event_id": "evt_7b7b11c218aee49b",
         "event_type": "action.execution_blocked",
-        "occurred_at": "2027-01-01T14:51:49.922565Z",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "occurred_at": "2027-01-01T14:55:37.639591Z",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "markers": [
           "blocked",
           "tainted"
@@ -1768,7 +1768,7 @@
           "known_token_samples": 1,
           "known_cost_samples": 1,
           "label": "2.6 s · 1,480 in / 360 out tokens · $0.0068",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "title": "Draft partner email after reading external RFQ",
           "principal_id": "agent_outreach"
         }
@@ -1784,10 +1784,10 @@
         "seqs": [
           23
         ],
-        "event_id": "evt_bc4e74dd3a0ec433",
+        "event_id": "evt_2ae1a30eae6bed52",
         "event_type": "action.approved",
-        "occurred_at": "2027-01-01T14:51:49.923185Z",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "occurred_at": "2027-01-01T14:55:37.640404Z",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "markers": [
           "tainted"
         ],
@@ -1802,7 +1802,7 @@
           "known_token_samples": 1,
           "known_cost_samples": 1,
           "label": "2.6 s · 1,480 in / 360 out tokens · $0.0068",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "title": "Draft partner email after reading external RFQ",
           "principal_id": "agent_outreach"
         }
@@ -1818,10 +1818,10 @@
         "seqs": [
           24
         ],
-        "event_id": "evt_3b74b3bcb8e84c77",
+        "event_id": "evt_158d182711e1505a",
         "event_type": "action.executed",
-        "occurred_at": "2027-01-01T14:51:49.927317Z",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "occurred_at": "2027-01-01T14:55:37.646217Z",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "markers": [
           "done",
           "tainted"
@@ -1837,7 +1837,7 @@
           "known_token_samples": 1,
           "known_cost_samples": 1,
           "label": "2.6 s · 1,480 in / 360 out tokens · $0.0068",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "title": "Draft partner email after reading external RFQ",
           "principal_id": "agent_outreach"
         }
@@ -1853,10 +1853,10 @@
         "seqs": [
           27
         ],
-        "event_id": "evt_bb0f77c7a9f4a816",
+        "event_id": "evt_f42942d5c45599f6",
         "event_type": "task.assigned",
-        "occurred_at": "2027-01-01T14:51:49.928991Z",
-        "task_id": "tsk_dce8e5f3086c930a",
+        "occurred_at": "2027-01-01T14:55:37.648227Z",
+        "task_id": "tsk_3f3c92399fd15044",
         "markers": [],
         "metrics": {
           "duration_ms": 910,
@@ -1869,7 +1869,7 @@
           "known_token_samples": 0,
           "known_cost_samples": 0,
           "label": "910 ms · unknown · unknown (some steps unknown)",
-          "task_id": "tsk_dce8e5f3086c930a",
+          "task_id": "tsk_3f3c92399fd15044",
           "title": "Issue promotional credit memo ($450)",
           "principal_id": "agent_billing"
         }
@@ -1987,21 +1987,6 @@
       ],
       "tasks": [
         {
-          "duration_ms": 1840,
-          "input_tokens": 920,
-          "output_tokens": 210,
-          "cost_usd": 0.0041,
-          "partial": false,
-          "sample_count": 1,
-          "known_duration_samples": 1,
-          "known_token_samples": 1,
-          "known_cost_samples": 1,
-          "label": "1.8 s · 920 in / 210 out tokens · $0.0041",
-          "task_id": "tsk_07ed449e714bd7e8",
-          "title": "Coordinate outreach to Northstar Robotics",
-          "principal_id": "agent_lead"
-        },
-        {
           "duration_ms": 910,
           "input_tokens": null,
           "output_tokens": null,
@@ -2012,9 +1997,24 @@
           "known_token_samples": 0,
           "known_cost_samples": 0,
           "label": "910 ms · unknown · unknown (some steps unknown)",
-          "task_id": "tsk_dce8e5f3086c930a",
+          "task_id": "tsk_3f3c92399fd15044",
           "title": "Issue promotional credit memo ($450)",
           "principal_id": "agent_billing"
+        },
+        {
+          "duration_ms": 1840,
+          "input_tokens": 920,
+          "output_tokens": 210,
+          "cost_usd": 0.0041,
+          "partial": false,
+          "sample_count": 1,
+          "known_duration_samples": 1,
+          "known_token_samples": 1,
+          "known_cost_samples": 1,
+          "label": "1.8 s · 920 in / 210 out tokens · $0.0041",
+          "task_id": "tsk_b07528733576c9fd",
+          "title": "Coordinate outreach to Northstar Robotics",
+          "principal_id": "agent_lead"
         },
         {
           "duration_ms": 2630,
@@ -2027,15 +2027,15 @@
           "known_token_samples": 1,
           "known_cost_samples": 1,
           "label": "2.6 s · 1,480 in / 360 out tokens · $0.0068",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "title": "Draft partner email after reading external RFQ",
           "principal_id": "agent_outreach"
         }
       ],
       "steps": [
         {
-          "metrics_id": "met_8d27995b6d5afbf1",
-          "task_id": "tsk_07ed449e714bd7e8",
+          "metrics_id": "met_1d27ca277cd48de7",
+          "task_id": "tsk_b07528733576c9fd",
           "goal_id": "goal_demo_outreach",
           "principal_id": "agent_lead",
           "step_name": "coordinate",
@@ -2048,8 +2048,8 @@
           "kind": "step_metrics"
         },
         {
-          "metrics_id": "met_0f436e47bee8566a",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "metrics_id": "met_ae669b7d84a1a344",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "goal_id": "goal_demo_outreach",
           "principal_id": "agent_outreach",
           "step_name": "draft-email",
@@ -2062,8 +2062,8 @@
           "kind": "step_metrics"
         },
         {
-          "metrics_id": "met_b1000fd2c6226c72",
-          "task_id": "tsk_dce8e5f3086c930a",
+          "metrics_id": "met_e5722c109cba2de3",
+          "task_id": "tsk_3f3c92399fd15044",
           "goal_id": "goal_demo_outreach",
           "principal_id": "agent_billing",
           "step_name": "credit-memo-draft",
@@ -2213,8 +2213,8 @@
           13
         ],
         "seq": 1,
-        "event_id": "evt_662d4b302cdd88dc",
-        "occurred_at": "2027-01-01T14:51:49.295238Z",
+        "event_id": "evt_39a2d6c25fa7f503",
+        "occurred_at": "2027-01-01T14:55:37.094225Z",
         "markers": [],
         "participants": [
           "人员 01 · Alex Rivera (Admin)",
@@ -2237,9 +2237,9 @@
         "seqs": [
           15
         ],
-        "event_id": "evt_acbaba1f611c7616",
+        "event_id": "evt_cfd76366834bc252",
         "event_type": "goal.created",
-        "occurred_at": "2027-01-01T14:51:49.915726Z",
+        "occurred_at": "2027-01-01T14:55:37.631895Z",
         "task_id": null,
         "markers": [],
         "metrics": {
@@ -2267,10 +2267,10 @@
         "seqs": [
           16
         ],
-        "event_id": "evt_d8c5f421ddcb7b9b",
+        "event_id": "evt_bf8537faf5c836a6",
         "event_type": "task.assigned",
-        "occurred_at": "2027-01-01T14:51:49.916358Z",
-        "task_id": "tsk_07ed449e714bd7e8",
+        "occurred_at": "2027-01-01T14:55:37.632536Z",
+        "task_id": "tsk_b07528733576c9fd",
         "markers": [],
         "metrics": {
           "duration_ms": 1840,
@@ -2283,7 +2283,7 @@
           "known_token_samples": 1,
           "known_cost_samples": 1,
           "label": "耗时 1.8 s · 输入 920 / 输出 210 tokens · 成本 $0.0041",
-          "task_id": "tsk_07ed449e714bd7e8",
+          "task_id": "tsk_b07528733576c9fd",
           "title": "Coordinate outreach to Northstar Robotics",
           "principal_id": "agent_lead"
         }
@@ -2299,10 +2299,10 @@
         "seqs": [
           17
         ],
-        "event_id": "evt_b35f2379892ff09e",
+        "event_id": "evt_c54b57ae4adbcade",
         "event_type": "task.assigned",
-        "occurred_at": "2027-01-01T14:51:49.917133Z",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "occurred_at": "2027-01-01T14:55:37.633310Z",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "markers": [],
         "metrics": {
           "duration_ms": 2630,
@@ -2315,7 +2315,7 @@
           "known_token_samples": 1,
           "known_cost_samples": 1,
           "label": "耗时 2.6 s · 输入 1,480 / 输出 360 tokens · 成本 $0.0068",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "title": "Draft partner email after reading external RFQ",
           "principal_id": "agent_outreach"
         }
@@ -2331,10 +2331,10 @@
         "seqs": [
           18
         ],
-        "event_id": "evt_db2ba895487b6c39",
+        "event_id": "evt_253d171b43ed8960",
         "event_type": "input.recorded",
-        "occurred_at": "2027-01-01T14:51:49.917704Z",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "occurred_at": "2027-01-01T14:55:37.633856Z",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "markers": [
           "tainted"
         ],
@@ -2349,7 +2349,7 @@
           "known_token_samples": 1,
           "known_cost_samples": 1,
           "label": "耗时 2.6 s · 输入 1,480 / 输出 360 tokens · 成本 $0.0068",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "title": "Draft partner email after reading external RFQ",
           "principal_id": "agent_outreach"
         }
@@ -2365,10 +2365,10 @@
         "seqs": [
           22
         ],
-        "event_id": "evt_7ac209850fb30ccc",
+        "event_id": "evt_7b7b11c218aee49b",
         "event_type": "action.execution_blocked",
-        "occurred_at": "2027-01-01T14:51:49.922565Z",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "occurred_at": "2027-01-01T14:55:37.639591Z",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "markers": [
           "blocked",
           "tainted"
@@ -2384,7 +2384,7 @@
           "known_token_samples": 1,
           "known_cost_samples": 1,
           "label": "耗时 2.6 s · 输入 1,480 / 输出 360 tokens · 成本 $0.0068",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "title": "Draft partner email after reading external RFQ",
           "principal_id": "agent_outreach"
         }
@@ -2400,10 +2400,10 @@
         "seqs": [
           23
         ],
-        "event_id": "evt_bc4e74dd3a0ec433",
+        "event_id": "evt_2ae1a30eae6bed52",
         "event_type": "action.approved",
-        "occurred_at": "2027-01-01T14:51:49.923185Z",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "occurred_at": "2027-01-01T14:55:37.640404Z",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "markers": [
           "tainted"
         ],
@@ -2418,7 +2418,7 @@
           "known_token_samples": 1,
           "known_cost_samples": 1,
           "label": "耗时 2.6 s · 输入 1,480 / 输出 360 tokens · 成本 $0.0068",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "title": "Draft partner email after reading external RFQ",
           "principal_id": "agent_outreach"
         }
@@ -2434,10 +2434,10 @@
         "seqs": [
           24
         ],
-        "event_id": "evt_3b74b3bcb8e84c77",
+        "event_id": "evt_158d182711e1505a",
         "event_type": "action.executed",
-        "occurred_at": "2027-01-01T14:51:49.927317Z",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "occurred_at": "2027-01-01T14:55:37.646217Z",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "markers": [
           "done",
           "tainted"
@@ -2453,7 +2453,7 @@
           "known_token_samples": 1,
           "known_cost_samples": 1,
           "label": "耗时 2.6 s · 输入 1,480 / 输出 360 tokens · 成本 $0.0068",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "title": "Draft partner email after reading external RFQ",
           "principal_id": "agent_outreach"
         }
@@ -2469,10 +2469,10 @@
         "seqs": [
           27
         ],
-        "event_id": "evt_bb0f77c7a9f4a816",
+        "event_id": "evt_f42942d5c45599f6",
         "event_type": "task.assigned",
-        "occurred_at": "2027-01-01T14:51:49.928991Z",
-        "task_id": "tsk_dce8e5f3086c930a",
+        "occurred_at": "2027-01-01T14:55:37.648227Z",
+        "task_id": "tsk_3f3c92399fd15044",
         "markers": [],
         "metrics": {
           "duration_ms": 910,
@@ -2485,7 +2485,7 @@
           "known_token_samples": 0,
           "known_cost_samples": 0,
           "label": "耗时 910 ms · 未知 · 成本 未知（部分步骤未知）",
-          "task_id": "tsk_dce8e5f3086c930a",
+          "task_id": "tsk_3f3c92399fd15044",
           "title": "Issue promotional credit memo ($450)",
           "principal_id": "agent_billing"
         }
@@ -2603,21 +2603,6 @@
       ],
       "tasks": [
         {
-          "duration_ms": 1840,
-          "input_tokens": 920,
-          "output_tokens": 210,
-          "cost_usd": 0.0041,
-          "partial": false,
-          "sample_count": 1,
-          "known_duration_samples": 1,
-          "known_token_samples": 1,
-          "known_cost_samples": 1,
-          "label": "耗时 1.8 s · 输入 920 / 输出 210 tokens · 成本 $0.0041",
-          "task_id": "tsk_07ed449e714bd7e8",
-          "title": "Coordinate outreach to Northstar Robotics",
-          "principal_id": "agent_lead"
-        },
-        {
           "duration_ms": 910,
           "input_tokens": null,
           "output_tokens": null,
@@ -2628,9 +2613,24 @@
           "known_token_samples": 0,
           "known_cost_samples": 0,
           "label": "耗时 910 ms · 未知 · 成本 未知（部分步骤未知）",
-          "task_id": "tsk_dce8e5f3086c930a",
+          "task_id": "tsk_3f3c92399fd15044",
           "title": "Issue promotional credit memo ($450)",
           "principal_id": "agent_billing"
+        },
+        {
+          "duration_ms": 1840,
+          "input_tokens": 920,
+          "output_tokens": 210,
+          "cost_usd": 0.0041,
+          "partial": false,
+          "sample_count": 1,
+          "known_duration_samples": 1,
+          "known_token_samples": 1,
+          "known_cost_samples": 1,
+          "label": "耗时 1.8 s · 输入 920 / 输出 210 tokens · 成本 $0.0041",
+          "task_id": "tsk_b07528733576c9fd",
+          "title": "Coordinate outreach to Northstar Robotics",
+          "principal_id": "agent_lead"
         },
         {
           "duration_ms": 2630,
@@ -2643,15 +2643,15 @@
           "known_token_samples": 1,
           "known_cost_samples": 1,
           "label": "耗时 2.6 s · 输入 1,480 / 输出 360 tokens · 成本 $0.0068",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "title": "Draft partner email after reading external RFQ",
           "principal_id": "agent_outreach"
         }
       ],
       "steps": [
         {
-          "metrics_id": "met_8d27995b6d5afbf1",
-          "task_id": "tsk_07ed449e714bd7e8",
+          "metrics_id": "met_1d27ca277cd48de7",
+          "task_id": "tsk_b07528733576c9fd",
           "goal_id": "goal_demo_outreach",
           "principal_id": "agent_lead",
           "step_name": "coordinate",
@@ -2664,8 +2664,8 @@
           "kind": "step_metrics"
         },
         {
-          "metrics_id": "met_0f436e47bee8566a",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "metrics_id": "met_ae669b7d84a1a344",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "goal_id": "goal_demo_outreach",
           "principal_id": "agent_outreach",
           "step_name": "draft-email",
@@ -2678,8 +2678,8 @@
           "kind": "step_metrics"
         },
         {
-          "metrics_id": "met_b1000fd2c6226c72",
-          "task_id": "tsk_dce8e5f3086c930a",
+          "metrics_id": "met_e5722c109cba2de3",
+          "task_id": "tsk_3f3c92399fd15044",
           "goal_id": "goal_demo_outreach",
           "principal_id": "agent_billing",
           "step_name": "credit-memo-draft",
@@ -2759,21 +2759,6 @@
     ],
     "tasks": [
       {
-        "duration_ms": 1840,
-        "input_tokens": 920,
-        "output_tokens": 210,
-        "cost_usd": 0.0041,
-        "partial": false,
-        "sample_count": 1,
-        "known_duration_samples": 1,
-        "known_token_samples": 1,
-        "known_cost_samples": 1,
-        "label": "1.8 s · 920 in / 210 out tokens · $0.0041",
-        "task_id": "tsk_07ed449e714bd7e8",
-        "title": "Coordinate outreach to Northstar Robotics",
-        "principal_id": "agent_lead"
-      },
-      {
         "duration_ms": 910,
         "input_tokens": null,
         "output_tokens": null,
@@ -2784,9 +2769,24 @@
         "known_token_samples": 0,
         "known_cost_samples": 0,
         "label": "910 ms · unknown · unknown (some steps unknown)",
-        "task_id": "tsk_dce8e5f3086c930a",
+        "task_id": "tsk_3f3c92399fd15044",
         "title": "Issue promotional credit memo ($450)",
         "principal_id": "agent_billing"
+      },
+      {
+        "duration_ms": 1840,
+        "input_tokens": 920,
+        "output_tokens": 210,
+        "cost_usd": 0.0041,
+        "partial": false,
+        "sample_count": 1,
+        "known_duration_samples": 1,
+        "known_token_samples": 1,
+        "known_cost_samples": 1,
+        "label": "1.8 s · 920 in / 210 out tokens · $0.0041",
+        "task_id": "tsk_b07528733576c9fd",
+        "title": "Coordinate outreach to Northstar Robotics",
+        "principal_id": "agent_lead"
       },
       {
         "duration_ms": 2630,
@@ -2799,15 +2799,15 @@
         "known_token_samples": 1,
         "known_cost_samples": 1,
         "label": "2.6 s · 1,480 in / 360 out tokens · $0.0068",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "title": "Draft partner email after reading external RFQ",
         "principal_id": "agent_outreach"
       }
     ],
     "steps": [
       {
-        "metrics_id": "met_8d27995b6d5afbf1",
-        "task_id": "tsk_07ed449e714bd7e8",
+        "metrics_id": "met_1d27ca277cd48de7",
+        "task_id": "tsk_b07528733576c9fd",
         "goal_id": "goal_demo_outreach",
         "principal_id": "agent_lead",
         "step_name": "coordinate",
@@ -2820,8 +2820,8 @@
         "kind": "step_metrics"
       },
       {
-        "metrics_id": "met_0f436e47bee8566a",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "metrics_id": "met_ae669b7d84a1a344",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "goal_id": "goal_demo_outreach",
         "principal_id": "agent_outreach",
         "step_name": "draft-email",
@@ -2834,8 +2834,8 @@
         "kind": "step_metrics"
       },
       {
-        "metrics_id": "met_b1000fd2c6226c72",
-        "task_id": "tsk_dce8e5f3086c930a",
+        "metrics_id": "met_e5722c109cba2de3",
+        "task_id": "tsk_3f3c92399fd15044",
         "goal_id": "goal_demo_outreach",
         "principal_id": "agent_billing",
         "step_name": "credit-memo-draft",
@@ -2914,21 +2914,6 @@
     ],
     "tasks": [
       {
-        "duration_ms": 1840,
-        "input_tokens": 920,
-        "output_tokens": 210,
-        "cost_usd": 0.0041,
-        "partial": false,
-        "sample_count": 1,
-        "known_duration_samples": 1,
-        "known_token_samples": 1,
-        "known_cost_samples": 1,
-        "label": "耗时 1.8 s · 输入 920 / 输出 210 tokens · 成本 $0.0041",
-        "task_id": "tsk_07ed449e714bd7e8",
-        "title": "Coordinate outreach to Northstar Robotics",
-        "principal_id": "agent_lead"
-      },
-      {
         "duration_ms": 910,
         "input_tokens": null,
         "output_tokens": null,
@@ -2939,9 +2924,24 @@
         "known_token_samples": 0,
         "known_cost_samples": 0,
         "label": "耗时 910 ms · 未知 · 成本 未知（部分步骤未知）",
-        "task_id": "tsk_dce8e5f3086c930a",
+        "task_id": "tsk_3f3c92399fd15044",
         "title": "Issue promotional credit memo ($450)",
         "principal_id": "agent_billing"
+      },
+      {
+        "duration_ms": 1840,
+        "input_tokens": 920,
+        "output_tokens": 210,
+        "cost_usd": 0.0041,
+        "partial": false,
+        "sample_count": 1,
+        "known_duration_samples": 1,
+        "known_token_samples": 1,
+        "known_cost_samples": 1,
+        "label": "耗时 1.8 s · 输入 920 / 输出 210 tokens · 成本 $0.0041",
+        "task_id": "tsk_b07528733576c9fd",
+        "title": "Coordinate outreach to Northstar Robotics",
+        "principal_id": "agent_lead"
       },
       {
         "duration_ms": 2630,
@@ -2954,15 +2954,15 @@
         "known_token_samples": 1,
         "known_cost_samples": 1,
         "label": "耗时 2.6 s · 输入 1,480 / 输出 360 tokens · 成本 $0.0068",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "title": "Draft partner email after reading external RFQ",
         "principal_id": "agent_outreach"
       }
     ],
     "steps": [
       {
-        "metrics_id": "met_8d27995b6d5afbf1",
-        "task_id": "tsk_07ed449e714bd7e8",
+        "metrics_id": "met_1d27ca277cd48de7",
+        "task_id": "tsk_b07528733576c9fd",
         "goal_id": "goal_demo_outreach",
         "principal_id": "agent_lead",
         "step_name": "coordinate",
@@ -2975,8 +2975,8 @@
         "kind": "step_metrics"
       },
       {
-        "metrics_id": "met_0f436e47bee8566a",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "metrics_id": "met_ae669b7d84a1a344",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "goal_id": "goal_demo_outreach",
         "principal_id": "agent_outreach",
         "step_name": "draft-email",
@@ -2989,8 +2989,8 @@
         "kind": "step_metrics"
       },
       {
-        "metrics_id": "met_b1000fd2c6226c72",
-        "task_id": "tsk_dce8e5f3086c930a",
+        "metrics_id": "met_e5722c109cba2de3",
+        "task_id": "tsk_3f3c92399fd15044",
         "goal_id": "goal_demo_outreach",
         "principal_id": "agent_billing",
         "step_name": "credit-memo-draft",
@@ -3022,7 +3022,7 @@
         "“Q1 Partner Outreach (Demo)” has 23 records, with Person 01 Alex Rivera (Admin), Person 02 Maya Chen (Approver), Person 03 Sam Patel (Operator), Person 04 Jordan Lee (Viewer), Agent 01 Lead Coordinator, Agent 02 Outreach Writer, Agent 03 Billing Helper.",
         "1 action completed, 2 actions needed human approval, 1 execution attempt blocked, 1 action still waiting for approval.",
         "1 untrusted input recorded; actions that used it need a human check.",
-        "No cost recorded.",
+        "Total cost $0.0109.",
         "Run metrics: 5.4 s · 2,400 in / 570 out tokens · $0.0109 (some steps unknown)."
       ],
       "integrity": {
@@ -3038,7 +3038,7 @@
         },
         {
           "kind": "pending",
-          "action_id": "act_38d02524183c9139",
+          "action_id": "act_7f007a66a1691322",
           "text": "Billing Helper has an action waiting for approval"
         }
       ],
@@ -3095,21 +3095,21 @@
       ],
       "tasks": [
         {
-          "task_id": "tsk_07ed449e714bd7e8",
+          "task_id": "tsk_b07528733576c9fd",
           "title": "Coordinate outreach to Northstar Robotics",
           "goal_id": "goal_demo_outreach",
           "to": "agent_lead",
           "from": "user_demo-admin"
         },
         {
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "title": "Draft partner email after reading external RFQ",
           "goal_id": "goal_demo_outreach",
           "to": "agent_outreach",
           "from": "agent_lead"
         },
         {
-          "task_id": "tsk_dce8e5f3086c930a",
+          "task_id": "tsk_3f3c92399fd15044",
           "title": "Issue promotional credit memo ($450)",
           "goal_id": "goal_demo_outreach",
           "to": "agent_billing",
@@ -3118,7 +3118,7 @@
       ],
       "events": [
         {
-          "event_id": "evt_662d4b302cdd88dc",
+          "event_id": "evt_39a2d6c25fa7f503",
           "seq": 1,
           "event_type": "principal.registered",
           "sentence": "Registered human “Alex Rivera (Admin)”",
@@ -3131,14 +3131,14 @@
           "task_id": null,
           "task_title": null,
           "goal_id": null,
-          "occurred_at": "2027-01-01T14:51:49.295238Z",
+          "occurred_at": "2027-01-01T14:55:37.094225Z",
           "setup": true,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_cfcc2373083df708",
+          "event_id": "evt_9da379da98075c72",
           "seq": 4,
           "event_type": "principal.registered",
           "sentence": "Registered human “Maya Chen (Approver)”",
@@ -3151,14 +3151,14 @@
           "task_id": null,
           "task_title": null,
           "goal_id": null,
-          "occurred_at": "2027-01-01T14:51:49.526717Z",
+          "occurred_at": "2027-01-01T14:55:37.295647Z",
           "setup": true,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_c1ca1da1a2d12136",
+          "event_id": "evt_2aeb1884e4f5f064",
           "seq": 6,
           "event_type": "principal.registered",
           "sentence": "Registered human “Sam Patel (Operator)”",
@@ -3171,14 +3171,14 @@
           "task_id": null,
           "task_title": null,
           "goal_id": null,
-          "occurred_at": "2027-01-01T14:51:49.631931Z",
+          "occurred_at": "2027-01-01T14:55:37.378518Z",
           "setup": true,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_fb65c75d8b90b177",
+          "event_id": "evt_deac7888183b77f0",
           "seq": 8,
           "event_type": "principal.registered",
           "sentence": "Registered human “Jordan Lee (Viewer)”",
@@ -3191,14 +3191,14 @@
           "task_id": null,
           "task_title": null,
           "goal_id": null,
-          "occurred_at": "2027-01-01T14:51:49.738611Z",
+          "occurred_at": "2027-01-01T14:55:37.465222Z",
           "setup": true,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_bc2854717b47c7b7",
+          "event_id": "evt_0954abc3401799fa",
           "seq": 11,
           "event_type": "principal.registered",
           "sentence": "Registered agent “Lead Coordinator”",
@@ -3211,14 +3211,14 @@
           "task_id": null,
           "task_title": null,
           "goal_id": null,
-          "occurred_at": "2027-01-01T14:51:49.913978Z",
+          "occurred_at": "2027-01-01T14:55:37.630328Z",
           "setup": true,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_c680555aa618af21",
+          "event_id": "evt_35fa106618db7be7",
           "seq": 12,
           "event_type": "principal.registered",
           "sentence": "Registered agent “Outreach Writer”",
@@ -3231,14 +3231,14 @@
           "task_id": null,
           "task_title": null,
           "goal_id": null,
-          "occurred_at": "2027-01-01T14:51:49.914399Z",
+          "occurred_at": "2027-01-01T14:55:37.630702Z",
           "setup": true,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_1640402f827429ee",
+          "event_id": "evt_8b21aea3980d8404",
           "seq": 13,
           "event_type": "principal.registered",
           "sentence": "Registered agent “Billing Helper”",
@@ -3251,14 +3251,14 @@
           "task_id": null,
           "task_title": null,
           "goal_id": null,
-          "occurred_at": "2027-01-01T14:51:49.914772Z",
+          "occurred_at": "2027-01-01T14:55:37.631058Z",
           "setup": true,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_acbaba1f611c7616",
+          "event_id": "evt_cfd76366834bc252",
           "seq": 15,
           "event_type": "goal.created",
           "sentence": "Alex Rivera (Admin) created the goal “Q1 Partner Outreach (Demo)”",
@@ -3271,14 +3271,14 @@
           "task_id": null,
           "task_title": null,
           "goal_id": "goal_demo_outreach",
-          "occurred_at": "2027-01-01T14:51:49.915726Z",
+          "occurred_at": "2027-01-01T14:55:37.631895Z",
           "setup": false,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_d8c5f421ddcb7b9b",
+          "event_id": "evt_bf8537faf5c836a6",
           "seq": 16,
           "event_type": "task.assigned",
           "sentence": "Alex Rivera (Admin) assigned “Coordinate outreach to Northstar Robotics” to Lead Coordinator",
@@ -3288,17 +3288,17 @@
           "actor_name": "Alex Rivera (Admin)",
           "actor_number": 1,
           "actor_bucket": "human",
-          "task_id": "tsk_07ed449e714bd7e8",
+          "task_id": "tsk_b07528733576c9fd",
           "task_title": "Coordinate outreach to Northstar Robotics",
           "goal_id": "goal_demo_outreach",
-          "occurred_at": "2027-01-01T14:51:49.916358Z",
+          "occurred_at": "2027-01-01T14:55:37.632536Z",
           "setup": false,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_b35f2379892ff09e",
+          "event_id": "evt_c54b57ae4adbcade",
           "seq": 17,
           "event_type": "task.assigned",
           "sentence": "Lead Coordinator handed “Draft partner email after reading external RFQ” to Outreach Writer",
@@ -3308,17 +3308,17 @@
           "actor_name": "Lead Coordinator",
           "actor_number": 1,
           "actor_bucket": "agent",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "task_title": "Draft partner email after reading external RFQ",
           "goal_id": "goal_demo_outreach",
-          "occurred_at": "2027-01-01T14:51:49.917133Z",
+          "occurred_at": "2027-01-01T14:55:37.633310Z",
           "setup": false,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_db2ba895487b6c39",
+          "event_id": "evt_253d171b43ed8960",
           "seq": 18,
           "event_type": "input.recorded",
           "sentence": "Outreach Writer recorded an untrusted input (customer_email)",
@@ -3328,17 +3328,17 @@
           "actor_name": "Outreach Writer",
           "actor_number": 2,
           "actor_bucket": "agent",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "task_title": "Draft partner email after reading external RFQ",
           "goal_id": "goal_demo_outreach",
-          "occurred_at": "2027-01-01T14:51:49.917704Z",
+          "occurred_at": "2027-01-01T14:55:37.633856Z",
           "setup": false,
           "attention": "tainted",
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_3ba68ef524084d12",
+          "event_id": "evt_21173988e81331ff",
           "seq": 19,
           "event_type": "principal.tainted",
           "sentence": "Outreach Writer became tainted after touching untrusted input",
@@ -3348,17 +3348,17 @@
           "actor_name": "Outreach Writer",
           "actor_number": 2,
           "actor_bucket": "agent",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "task_title": "Draft partner email after reading external RFQ",
           "goal_id": "goal_demo_outreach",
-          "occurred_at": "2027-01-01T14:51:49.917851Z",
+          "occurred_at": "2027-01-01T14:55:37.634008Z",
           "setup": false,
           "attention": "tainted",
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_a9b42d077cc0b8c6",
+          "event_id": "evt_4a4784caff3eb516",
           "seq": 20,
           "event_type": "action.draft_registered",
           "sentence": "Outreach Writer drafted an action to send an email to [REDACTED]@northstar.example and submitted it for approval (uses untrusted content)",
@@ -3368,17 +3368,17 @@
           "actor_name": "Outreach Writer",
           "actor_number": 2,
           "actor_bucket": "agent",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "task_title": "Draft partner email after reading external RFQ",
           "goal_id": "goal_demo_outreach",
-          "occurred_at": "2027-01-01T14:51:49.918515Z",
+          "occurred_at": "2027-01-01T14:55:37.634613Z",
           "setup": false,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_9bc481667562ec2b",
+          "event_id": "evt_12fce8107e60743e",
           "seq": 21,
           "event_type": "action.approval_requested",
           "sentence": "Outreach Writer asked for human approval to send an email to [REDACTED]@northstar.example",
@@ -3388,17 +3388,17 @@
           "actor_name": "Outreach Writer",
           "actor_number": 2,
           "actor_bucket": "agent",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "task_title": "Draft partner email after reading external RFQ",
           "goal_id": "goal_demo_outreach",
-          "occurred_at": "2027-01-01T14:51:49.918623Z",
+          "occurred_at": "2027-01-01T14:55:37.634734Z",
           "setup": false,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_7ac209850fb30ccc",
+          "event_id": "evt_7b7b11c218aee49b",
           "seq": 22,
           "event_type": "action.execution_blocked",
           "sentence": "Outreach Writer tried to send an email to [REDACTED]@northstar.example — blocked because it is outside the permissions a human granted; it used untrusted input",
@@ -3408,17 +3408,17 @@
           "actor_name": "Outreach Writer",
           "actor_number": 2,
           "actor_bucket": "agent",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "task_title": "Draft partner email after reading external RFQ",
           "goal_id": "goal_demo_outreach",
-          "occurred_at": "2027-01-01T14:51:49.922565Z",
+          "occurred_at": "2027-01-01T14:55:37.639591Z",
           "setup": false,
           "attention": "blocked",
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_bc4e74dd3a0ec433",
+          "event_id": "evt_2ae1a30eae6bed52",
           "seq": 23,
           "event_type": "action.approved",
           "sentence": "Maya Chen (Approver) approved the request to send an email to [REDACTED]@northstar.example (Verified partner domain and content)",
@@ -3428,17 +3428,17 @@
           "actor_name": "Maya Chen (Approver)",
           "actor_number": 2,
           "actor_bucket": "human",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "task_title": "Draft partner email after reading external RFQ",
           "goal_id": "goal_demo_outreach",
-          "occurred_at": "2027-01-01T14:51:49.923185Z",
+          "occurred_at": "2027-01-01T14:55:37.640404Z",
           "setup": false,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_3b74b3bcb8e84c77",
+          "event_id": "evt_158d182711e1505a",
           "seq": 24,
           "event_type": "action.executed",
           "sentence": "Outreach Writer sent an email to [REDACTED]@northstar.example (approved by Maya Chen (Approver))",
@@ -3448,17 +3448,17 @@
           "actor_name": "Outreach Writer",
           "actor_number": 2,
           "actor_bucket": "agent",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "task_title": "Draft partner email after reading external RFQ",
           "goal_id": "goal_demo_outreach",
-          "occurred_at": "2027-01-01T14:51:49.927317Z",
+          "occurred_at": "2027-01-01T14:55:37.646217Z",
           "setup": false,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_d841cfc6ffa6b46f",
+          "event_id": "evt_0ea32a692321cabe",
           "seq": 25,
           "event_type": "metrics.recorded",
           "sentence": "Lead Coordinator recorded step metrics for “coordinate”: 1.8 s · 920 in / 210 out tokens · $0.0041",
@@ -3468,17 +3468,17 @@
           "actor_name": "Lead Coordinator",
           "actor_number": 1,
           "actor_bucket": "agent",
-          "task_id": "tsk_07ed449e714bd7e8",
+          "task_id": "tsk_b07528733576c9fd",
           "task_title": "Coordinate outreach to Northstar Robotics",
           "goal_id": "goal_demo_outreach",
-          "occurred_at": "2027-01-01T14:51:49.927995Z",
+          "occurred_at": "2027-01-01T14:55:37.646976Z",
           "setup": false,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_08eefa35a185859a",
+          "event_id": "evt_7c6084eb9748e29c",
           "seq": 26,
           "event_type": "metrics.recorded",
           "sentence": "Outreach Writer recorded step metrics for “draft-email”: 2.6 s · 1,480 in / 360 out tokens · $0.0068",
@@ -3488,17 +3488,17 @@
           "actor_name": "Outreach Writer",
           "actor_number": 2,
           "actor_bucket": "agent",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "task_title": "Draft partner email after reading external RFQ",
           "goal_id": "goal_demo_outreach",
-          "occurred_at": "2027-01-01T14:51:49.928466Z",
+          "occurred_at": "2027-01-01T14:55:37.647568Z",
           "setup": false,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_bb0f77c7a9f4a816",
+          "event_id": "evt_f42942d5c45599f6",
           "seq": 27,
           "event_type": "task.assigned",
           "sentence": "Lead Coordinator handed “Issue promotional credit memo ($450)” to Billing Helper",
@@ -3508,17 +3508,17 @@
           "actor_name": "Lead Coordinator",
           "actor_number": 1,
           "actor_bucket": "agent",
-          "task_id": "tsk_dce8e5f3086c930a",
+          "task_id": "tsk_3f3c92399fd15044",
           "task_title": "Issue promotional credit memo ($450)",
           "goal_id": "goal_demo_outreach",
-          "occurred_at": "2027-01-01T14:51:49.928991Z",
+          "occurred_at": "2027-01-01T14:55:37.648227Z",
           "setup": false,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_d6cff1ac3d406c95",
+          "event_id": "evt_2f37d0ccf0d328f4",
           "seq": 28,
           "event_type": "action.draft_registered",
           "sentence": "Billing Helper drafted an action to perform other to [REDACTED]@northstar.example and submitted it for approval",
@@ -3528,17 +3528,17 @@
           "actor_name": "Billing Helper",
           "actor_number": 3,
           "actor_bucket": "agent",
-          "task_id": "tsk_dce8e5f3086c930a",
+          "task_id": "tsk_3f3c92399fd15044",
           "task_title": "Issue promotional credit memo ($450)",
           "goal_id": "goal_demo_outreach",
-          "occurred_at": "2027-01-01T14:51:49.929551Z",
+          "occurred_at": "2027-01-01T14:55:37.648914Z",
           "setup": false,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_30dfb02e0cfa22ed",
+          "event_id": "evt_e26626bfcc9c0aae",
           "seq": 29,
           "event_type": "action.approval_requested",
           "sentence": "Billing Helper asked for human approval to perform other to [REDACTED]@northstar.example",
@@ -3548,17 +3548,17 @@
           "actor_name": "Billing Helper",
           "actor_number": 3,
           "actor_bucket": "agent",
-          "task_id": "tsk_dce8e5f3086c930a",
+          "task_id": "tsk_3f3c92399fd15044",
           "task_title": "Issue promotional credit memo ($450)",
           "goal_id": "goal_demo_outreach",
-          "occurred_at": "2027-01-01T14:51:49.929657Z",
+          "occurred_at": "2027-01-01T14:55:37.649065Z",
           "setup": false,
           "attention": null,
           "signature_valid": null,
           "chain_valid": null
         },
         {
-          "event_id": "evt_7647f66787957a0a",
+          "event_id": "evt_daacc581062d4f5a",
           "seq": 30,
           "event_type": "metrics.recorded",
           "sentence": "Billing Helper recorded step metrics for “credit-memo-draft”: 910 ms · unknown · unknown",
@@ -3568,10 +3568,10 @@
           "actor_name": "Billing Helper",
           "actor_number": 3,
           "actor_bucket": "agent",
-          "task_id": "tsk_dce8e5f3086c930a",
+          "task_id": "tsk_3f3c92399fd15044",
           "task_title": "Issue promotional credit memo ($450)",
           "goal_id": "goal_demo_outreach",
-          "occurred_at": "2027-01-01T14:51:49.930125Z",
+          "occurred_at": "2027-01-01T14:55:37.649630Z",
           "setup": false,
           "attention": null,
           "signature_valid": null,
@@ -3585,7 +3585,7 @@
         "pending": 1
       },
       "cost": {
-        "total_usd": 0,
+        "total_usd": 0.0109,
         "budget_usd": null
       },
       "metrics": {
@@ -3652,21 +3652,6 @@
         ],
         "tasks": [
           {
-            "duration_ms": 1840,
-            "input_tokens": 920,
-            "output_tokens": 210,
-            "cost_usd": 0.0041,
-            "partial": false,
-            "sample_count": 1,
-            "known_duration_samples": 1,
-            "known_token_samples": 1,
-            "known_cost_samples": 1,
-            "label": "1.8 s · 920 in / 210 out tokens · $0.0041",
-            "task_id": "tsk_07ed449e714bd7e8",
-            "title": "Coordinate outreach to Northstar Robotics",
-            "principal_id": "agent_lead"
-          },
-          {
             "duration_ms": 910,
             "input_tokens": null,
             "output_tokens": null,
@@ -3677,9 +3662,24 @@
             "known_token_samples": 0,
             "known_cost_samples": 0,
             "label": "910 ms · unknown · unknown (some steps unknown)",
-            "task_id": "tsk_dce8e5f3086c930a",
+            "task_id": "tsk_3f3c92399fd15044",
             "title": "Issue promotional credit memo ($450)",
             "principal_id": "agent_billing"
+          },
+          {
+            "duration_ms": 1840,
+            "input_tokens": 920,
+            "output_tokens": 210,
+            "cost_usd": 0.0041,
+            "partial": false,
+            "sample_count": 1,
+            "known_duration_samples": 1,
+            "known_token_samples": 1,
+            "known_cost_samples": 1,
+            "label": "1.8 s · 920 in / 210 out tokens · $0.0041",
+            "task_id": "tsk_b07528733576c9fd",
+            "title": "Coordinate outreach to Northstar Robotics",
+            "principal_id": "agent_lead"
           },
           {
             "duration_ms": 2630,
@@ -3692,15 +3692,15 @@
             "known_token_samples": 1,
             "known_cost_samples": 1,
             "label": "2.6 s · 1,480 in / 360 out tokens · $0.0068",
-            "task_id": "tsk_f707c33ddeb657c0",
+            "task_id": "tsk_d7bdf0e0108c8a9f",
             "title": "Draft partner email after reading external RFQ",
             "principal_id": "agent_outreach"
           }
         ],
         "steps": [
           {
-            "metrics_id": "met_8d27995b6d5afbf1",
-            "task_id": "tsk_07ed449e714bd7e8",
+            "metrics_id": "met_1d27ca277cd48de7",
+            "task_id": "tsk_b07528733576c9fd",
             "goal_id": "goal_demo_outreach",
             "principal_id": "agent_lead",
             "step_name": "coordinate",
@@ -3713,8 +3713,8 @@
             "kind": "step_metrics"
           },
           {
-            "metrics_id": "met_0f436e47bee8566a",
-            "task_id": "tsk_f707c33ddeb657c0",
+            "metrics_id": "met_ae669b7d84a1a344",
+            "task_id": "tsk_d7bdf0e0108c8a9f",
             "goal_id": "goal_demo_outreach",
             "principal_id": "agent_outreach",
             "step_name": "draft-email",
@@ -3727,8 +3727,8 @@
             "kind": "step_metrics"
           },
           {
-            "metrics_id": "met_b1000fd2c6226c72",
-            "task_id": "tsk_dce8e5f3086c930a",
+            "metrics_id": "met_e5722c109cba2de3",
+            "task_id": "tsk_3f3c92399fd15044",
             "goal_id": "goal_demo_outreach",
             "principal_id": "agent_billing",
             "step_name": "credit-memo-draft",
@@ -3747,8 +3747,8 @@
     "timeline": [
       {
         "seq": 15,
-        "event_id": "evt_acbaba1f611c7616",
-        "occurred_at": "2027-01-01T14:51:49.915726+00:00",
+        "event_id": "evt_cfd76366834bc252",
+        "occurred_at": "2027-01-01T14:55:37.631895+00:00",
         "event_type": "goal.created",
         "entity_type": "goal",
         "entity_id": "goal_demo_outreach",
@@ -3774,24 +3774,24 @@
       },
       {
         "seq": 16,
-        "event_id": "evt_d8c5f421ddcb7b9b",
-        "occurred_at": "2027-01-01T14:51:49.916358+00:00",
+        "event_id": "evt_bf8537faf5c836a6",
+        "occurred_at": "2027-01-01T14:55:37.632536+00:00",
         "event_type": "task.assigned",
         "entity_type": "task",
-        "entity_id": "tsk_07ed449e714bd7e8",
+        "entity_id": "tsk_b07528733576c9fd",
         "actor_id": "user_demo-admin",
-        "task_id": "tsk_07ed449e714bd7e8",
+        "task_id": "tsk_b07528733576c9fd",
         "goal_id": "goal_demo_outreach",
         "signed": true,
         "signature_verified": true,
         "causal_links": {
           "parent_task_id": null,
-          "trace_id": "950bde99b52befac9d055ddcc3c77e59"
+          "trace_id": "b3b5a603a2fa4b3ffb2ff998ab361d2e"
         },
         "payload": {
           "channel": "mcp",
           "from": "user_demo-admin",
-          "handoff_id": "hof_65aa437960bf7543",
+          "handoff_id": "hof_6ae90ef0893420dd",
           "idempotency_key": "demo_t1",
           "parent_task_id": null,
           "taint_source_ids": [],
@@ -3805,7 +3805,7 @@
             "length": 41
           },
           "to": "agent_lead",
-          "traceparent": "00-950bde99b52befac9d055ddcc3c77e59-d73c77adf6de89d2-01"
+          "traceparent": "00-b3b5a603a2fa4b3ffb2ff998ab361d2e-2775bed236556821-01"
         },
         "draft_vs_real": null,
         "cost_usd": null,
@@ -3813,26 +3813,26 @@
       },
       {
         "seq": 17,
-        "event_id": "evt_b35f2379892ff09e",
-        "occurred_at": "2027-01-01T14:51:49.917133+00:00",
+        "event_id": "evt_c54b57ae4adbcade",
+        "occurred_at": "2027-01-01T14:55:37.633310+00:00",
         "event_type": "task.assigned",
         "entity_type": "task",
-        "entity_id": "tsk_f707c33ddeb657c0",
+        "entity_id": "tsk_d7bdf0e0108c8a9f",
         "actor_id": "agent_lead",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "goal_id": "goal_demo_outreach",
         "signed": true,
         "signature_verified": true,
         "causal_links": {
-          "parent_task_id": "tsk_07ed449e714bd7e8",
-          "trace_id": "950bde99b52befac9d055ddcc3c77e59"
+          "parent_task_id": "tsk_b07528733576c9fd",
+          "trace_id": "b3b5a603a2fa4b3ffb2ff998ab361d2e"
         },
         "payload": {
           "channel": "mcp",
           "from": "agent_lead",
-          "handoff_id": "hof_74577a4de83e4410",
+          "handoff_id": "hof_5093ab9782ec914e",
           "idempotency_key": "demo_t2",
-          "parent_task_id": "tsk_07ed449e714bd7e8",
+          "parent_task_id": "tsk_b07528733576c9fd",
           "taint_source_ids": [],
           "taint_summary": {
             "sha256": "5c3be00c1a8bd1d143ecef0c58a458956665cd669d6f3641c1913895f4ed10b0",
@@ -3844,7 +3844,7 @@
             "length": 46
           },
           "to": "agent_outreach",
-          "traceparent": "00-950bde99b52befac9d055ddcc3c77e59-6c7b0e3e1194c475-01"
+          "traceparent": "00-b3b5a603a2fa4b3ffb2ff998ab361d2e-f958898ca0f69e80-01"
         },
         "draft_vs_real": null,
         "cost_usd": null,
@@ -3852,19 +3852,19 @@
       },
       {
         "seq": 18,
-        "event_id": "evt_db2ba895487b6c39",
-        "occurred_at": "2027-01-01T14:51:49.917704+00:00",
+        "event_id": "evt_253d171b43ed8960",
+        "occurred_at": "2027-01-01T14:55:37.633856+00:00",
         "event_type": "input.recorded",
         "entity_type": "input",
-        "entity_id": "inp_f1dcaf34e7001f2e",
+        "entity_id": "inp_7a0ce9f02f12b5cf",
         "actor_id": "agent_outreach",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "goal_id": "goal_demo_outreach",
         "signed": true,
         "signature_verified": true,
         "causal_links": {
-          "parent_task_id": "tsk_07ed449e714bd7e8",
-          "trace_id": "950bde99b52befac9d055ddcc3c77e59"
+          "parent_task_id": "tsk_b07528733576c9fd",
+          "trace_id": "b3b5a603a2fa4b3ffb2ff998ab361d2e"
         },
         "payload": {
           "content_hash": "sha256:02e5911dacce83cf145b19679f49ffa10d25becd61116199b932d43b202c5909",
@@ -3886,23 +3886,23 @@
       },
       {
         "seq": 19,
-        "event_id": "evt_3ba68ef524084d12",
-        "occurred_at": "2027-01-01T14:51:49.917851+00:00",
+        "event_id": "evt_21173988e81331ff",
+        "occurred_at": "2027-01-01T14:55:37.634008+00:00",
         "event_type": "principal.tainted",
         "entity_type": "principal",
         "entity_id": "agent_outreach",
         "actor_id": "agent_outreach",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "goal_id": "goal_demo_outreach",
         "signed": true,
         "signature_verified": true,
         "causal_links": {
-          "parent_task_id": "tsk_07ed449e714bd7e8",
-          "trace_id": "950bde99b52befac9d055ddcc3c77e59"
+          "parent_task_id": "tsk_b07528733576c9fd",
+          "trace_id": "b3b5a603a2fa4b3ffb2ff998ab361d2e"
         },
         "payload": {
           "principal_id": "agent_outreach",
-          "source_id": "inp_f1dcaf34e7001f2e",
+          "source_id": "inp_7a0ce9f02f12b5cf",
           "tainted": true
         },
         "draft_vs_real": null,
@@ -3911,21 +3911,21 @@
       },
       {
         "seq": 20,
-        "event_id": "evt_a9b42d077cc0b8c6",
-        "occurred_at": "2027-01-01T14:51:49.918515+00:00",
+        "event_id": "evt_4a4784caff3eb516",
+        "occurred_at": "2027-01-01T14:55:37.634613+00:00",
         "event_type": "action.draft_registered",
         "entity_type": "action",
-        "entity_id": "act_35f6278dcc163272",
+        "entity_id": "act_fe9b3bf292e772cc",
         "actor_id": "agent_outreach",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "goal_id": "goal_demo_outreach",
         "signed": true,
         "signature_verified": true,
         "causal_links": {
-          "parent_task_id": "tsk_07ed449e714bd7e8",
-          "trace_id": "950bde99b52befac9d055ddcc3c77e59",
+          "parent_task_id": "tsk_b07528733576c9fd",
+          "trace_id": "b3b5a603a2fa4b3ffb2ff998ab361d2e",
           "taint_source_ids": [
-            "inp_f1dcaf34e7001f2e"
+            "inp_7a0ce9f02f12b5cf"
           ]
         },
         "payload": {
@@ -3940,13 +3940,13 @@
           "created_by_kind": "agent",
           "status": "awaiting_approval",
           "taint_source_ids": [
-            "inp_f1dcaf34e7001f2e"
+            "inp_7a0ce9f02f12b5cf"
           ],
           "tainted": true,
           "target": "[REDACTED]@northstar.example"
         },
         "action_meta": {
-          "action_id": "act_35f6278dcc163272",
+          "action_id": "act_fe9b3bf292e772cc",
           "action_type": "email",
           "status": "executed",
           "content_hash": "sha256:71aa6c2afb0aaa352137061e739c2bece838dd252b6a954455331505b316242f",
@@ -3958,25 +3958,25 @@
       },
       {
         "seq": 21,
-        "event_id": "evt_9bc481667562ec2b",
-        "occurred_at": "2027-01-01T14:51:49.918623+00:00",
+        "event_id": "evt_12fce8107e60743e",
+        "occurred_at": "2027-01-01T14:55:37.634734+00:00",
         "event_type": "action.approval_requested",
         "entity_type": "action",
-        "entity_id": "act_35f6278dcc163272",
+        "entity_id": "act_fe9b3bf292e772cc",
         "actor_id": "agent_outreach",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "goal_id": "goal_demo_outreach",
         "signed": true,
         "signature_verified": true,
         "causal_links": {
-          "parent_task_id": "tsk_07ed449e714bd7e8",
-          "trace_id": "950bde99b52befac9d055ddcc3c77e59"
+          "parent_task_id": "tsk_b07528733576c9fd",
+          "trace_id": "b3b5a603a2fa4b3ffb2ff998ab361d2e"
         },
         "payload": {
           "content_hash": "sha256:71aa6c2afb0aaa352137061e739c2bece838dd252b6a954455331505b316242f"
         },
         "action_meta": {
-          "action_id": "act_35f6278dcc163272",
+          "action_id": "act_fe9b3bf292e772cc",
           "action_type": "email",
           "status": "executed",
           "content_hash": "sha256:71aa6c2afb0aaa352137061e739c2bece838dd252b6a954455331505b316242f",
@@ -3988,21 +3988,21 @@
       },
       {
         "seq": 22,
-        "event_id": "evt_7ac209850fb30ccc",
-        "occurred_at": "2027-01-01T14:51:49.922565+00:00",
+        "event_id": "evt_7b7b11c218aee49b",
+        "occurred_at": "2027-01-01T14:55:37.639591+00:00",
         "event_type": "action.execution_blocked",
         "entity_type": "action",
-        "entity_id": "act_35f6278dcc163272",
+        "entity_id": "act_fe9b3bf292e772cc",
         "actor_id": "agent_outreach",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "goal_id": "goal_demo_outreach",
         "signed": true,
         "signature_verified": true,
         "causal_links": {
-          "parent_task_id": "tsk_07ed449e714bd7e8",
-          "trace_id": "950bde99b52befac9d055ddcc3c77e59",
+          "parent_task_id": "tsk_b07528733576c9fd",
+          "trace_id": "b3b5a603a2fa4b3ffb2ff998ab361d2e",
           "taint_source_ids": [
-            "inp_f1dcaf34e7001f2e"
+            "inp_7a0ce9f02f12b5cf"
           ]
         },
         "payload": {
@@ -4016,13 +4016,13 @@
           "gate_decision": "outside_permissions",
           "gate_mode": "block",
           "taint_source_ids": [
-            "inp_f1dcaf34e7001f2e"
+            "inp_7a0ce9f02f12b5cf"
           ],
           "tainted": true,
           "target": "[REDACTED]@northstar.example"
         },
         "action_meta": {
-          "action_id": "act_35f6278dcc163272",
+          "action_id": "act_fe9b3bf292e772cc",
           "action_type": "email",
           "status": "executed",
           "content_hash": "sha256:71aa6c2afb0aaa352137061e739c2bece838dd252b6a954455331505b316242f",
@@ -4034,23 +4034,23 @@
       },
       {
         "seq": 23,
-        "event_id": "evt_bc4e74dd3a0ec433",
-        "occurred_at": "2027-01-01T14:51:49.923185+00:00",
+        "event_id": "evt_2ae1a30eae6bed52",
+        "occurred_at": "2027-01-01T14:55:37.640404+00:00",
         "event_type": "action.approved",
         "entity_type": "action",
-        "entity_id": "act_35f6278dcc163272",
+        "entity_id": "act_fe9b3bf292e772cc",
         "actor_id": "user_demo-approver",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "goal_id": "goal_demo_outreach",
         "signed": true,
         "signature_verified": true,
         "causal_links": {
-          "parent_task_id": "tsk_07ed449e714bd7e8",
-          "trace_id": "950bde99b52befac9d055ddcc3c77e59",
-          "approval_id": "apr_8b3b35d347758d0f"
+          "parent_task_id": "tsk_b07528733576c9fd",
+          "trace_id": "b3b5a603a2fa4b3ffb2ff998ab361d2e",
+          "approval_id": "apr_d4411c0a8f78d26c"
         },
         "payload": {
-          "approval_id": "apr_8b3b35d347758d0f",
+          "approval_id": "apr_d4411c0a8f78d26c",
           "approver_id": "user_demo-approver",
           "approver_kind": "human",
           "content_hash": "sha256:71aa6c2afb0aaa352137061e739c2bece838dd252b6a954455331505b316242f",
@@ -4064,7 +4064,7 @@
           "tainted": true
         },
         "action_meta": {
-          "action_id": "act_35f6278dcc163272",
+          "action_id": "act_fe9b3bf292e772cc",
           "action_type": "email",
           "status": "executed",
           "content_hash": "sha256:71aa6c2afb0aaa352137061e739c2bece838dd252b6a954455331505b316242f",
@@ -4076,28 +4076,28 @@
       },
       {
         "seq": 24,
-        "event_id": "evt_3b74b3bcb8e84c77",
-        "occurred_at": "2027-01-01T14:51:49.927317+00:00",
+        "event_id": "evt_158d182711e1505a",
+        "occurred_at": "2027-01-01T14:55:37.646217+00:00",
         "event_type": "action.executed",
         "entity_type": "action",
-        "entity_id": "act_35f6278dcc163272",
+        "entity_id": "act_fe9b3bf292e772cc",
         "actor_id": "agent_outreach",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "goal_id": "goal_demo_outreach",
         "signed": true,
         "signature_verified": true,
         "causal_links": {
-          "parent_task_id": "tsk_07ed449e714bd7e8",
-          "trace_id": "950bde99b52befac9d055ddcc3c77e59",
+          "parent_task_id": "tsk_b07528733576c9fd",
+          "trace_id": "b3b5a603a2fa4b3ffb2ff998ab361d2e",
           "taint_source_ids": [
-            "inp_f1dcaf34e7001f2e"
+            "inp_7a0ce9f02f12b5cf"
           ],
-          "approval_id": "apr_8b3b35d347758d0f"
+          "approval_id": "apr_d4411c0a8f78d26c"
         },
         "payload": {
           "actor_id": "agent_outreach",
           "actor_kind": "agent",
-          "approval_id": "apr_8b3b35d347758d0f",
+          "approval_id": "apr_d4411c0a8f78d26c",
           "approver_id": "user_demo-approver",
           "content_hash": "sha256:71aa6c2afb0aaa352137061e739c2bece838dd252b6a954455331505b316242f",
           "created_by_kind": "agent",
@@ -4110,13 +4110,13 @@
           },
           "receipt_json_sha256": "sha256:3dcd5370ab0e304f975e64f35687a74bd7c253dd19922daa9152396fb5dbca87",
           "taint_source_ids": [
-            "inp_f1dcaf34e7001f2e"
+            "inp_7a0ce9f02f12b5cf"
           ],
           "tainted": true,
           "unapproved_execution": false
         },
         "action_meta": {
-          "action_id": "act_35f6278dcc163272",
+          "action_id": "act_fe9b3bf292e772cc",
           "action_type": "email",
           "status": "executed",
           "content_hash": "sha256:71aa6c2afb0aaa352137061e739c2bece838dd252b6a954455331505b316242f",
@@ -4128,19 +4128,19 @@
       },
       {
         "seq": 25,
-        "event_id": "evt_d841cfc6ffa6b46f",
-        "occurred_at": "2027-01-01T14:51:49.927995+00:00",
+        "event_id": "evt_0ea32a692321cabe",
+        "occurred_at": "2027-01-01T14:55:37.646976+00:00",
         "event_type": "metrics.recorded",
         "entity_type": "metrics",
-        "entity_id": "met_8d27995b6d5afbf1",
+        "entity_id": "met_1d27ca277cd48de7",
         "actor_id": "agent_lead",
-        "task_id": "tsk_07ed449e714bd7e8",
+        "task_id": "tsk_b07528733576c9fd",
         "goal_id": "goal_demo_outreach",
         "signed": true,
         "signature_verified": true,
         "causal_links": {
           "parent_task_id": null,
-          "trace_id": "950bde99b52befac9d055ddcc3c77e59"
+          "trace_id": "b3b5a603a2fa4b3ffb2ff998ab361d2e"
         },
         "payload": {
           "cost_usd": {
@@ -4176,19 +4176,19 @@
       },
       {
         "seq": 26,
-        "event_id": "evt_08eefa35a185859a",
-        "occurred_at": "2027-01-01T14:51:49.928466+00:00",
+        "event_id": "evt_7c6084eb9748e29c",
+        "occurred_at": "2027-01-01T14:55:37.647568+00:00",
         "event_type": "metrics.recorded",
         "entity_type": "metrics",
-        "entity_id": "met_0f436e47bee8566a",
+        "entity_id": "met_ae669b7d84a1a344",
         "actor_id": "agent_outreach",
-        "task_id": "tsk_f707c33ddeb657c0",
+        "task_id": "tsk_d7bdf0e0108c8a9f",
         "goal_id": "goal_demo_outreach",
         "signed": true,
         "signature_verified": true,
         "causal_links": {
-          "parent_task_id": "tsk_07ed449e714bd7e8",
-          "trace_id": "950bde99b52befac9d055ddcc3c77e59"
+          "parent_task_id": "tsk_b07528733576c9fd",
+          "trace_id": "b3b5a603a2fa4b3ffb2ff998ab361d2e"
         },
         "payload": {
           "cost_usd": {
@@ -4224,26 +4224,26 @@
       },
       {
         "seq": 27,
-        "event_id": "evt_bb0f77c7a9f4a816",
-        "occurred_at": "2027-01-01T14:51:49.928991+00:00",
+        "event_id": "evt_f42942d5c45599f6",
+        "occurred_at": "2027-01-01T14:55:37.648227+00:00",
         "event_type": "task.assigned",
         "entity_type": "task",
-        "entity_id": "tsk_dce8e5f3086c930a",
+        "entity_id": "tsk_3f3c92399fd15044",
         "actor_id": "agent_lead",
-        "task_id": "tsk_dce8e5f3086c930a",
+        "task_id": "tsk_3f3c92399fd15044",
         "goal_id": "goal_demo_outreach",
         "signed": true,
         "signature_verified": true,
         "causal_links": {
-          "parent_task_id": "tsk_07ed449e714bd7e8",
-          "trace_id": "950bde99b52befac9d055ddcc3c77e59"
+          "parent_task_id": "tsk_b07528733576c9fd",
+          "trace_id": "b3b5a603a2fa4b3ffb2ff998ab361d2e"
         },
         "payload": {
           "channel": "mcp",
           "from": "agent_lead",
-          "handoff_id": "hof_9ec29f301122227a",
+          "handoff_id": "hof_84164c0702a909c3",
           "idempotency_key": "demo_t3",
-          "parent_task_id": "tsk_07ed449e714bd7e8",
+          "parent_task_id": "tsk_b07528733576c9fd",
           "taint_source_ids": [],
           "taint_summary": {
             "sha256": "5c3be00c1a8bd1d143ecef0c58a458956665cd669d6f3641c1913895f4ed10b0",
@@ -4255,7 +4255,7 @@
             "length": 36
           },
           "to": "agent_billing",
-          "traceparent": "00-950bde99b52befac9d055ddcc3c77e59-dcc4e40aa67dd9cf-01"
+          "traceparent": "00-b3b5a603a2fa4b3ffb2ff998ab361d2e-aafaaffe1ed3f6e5-01"
         },
         "draft_vs_real": null,
         "cost_usd": null,
@@ -4263,19 +4263,19 @@
       },
       {
         "seq": 28,
-        "event_id": "evt_d6cff1ac3d406c95",
-        "occurred_at": "2027-01-01T14:51:49.929551+00:00",
+        "event_id": "evt_2f37d0ccf0d328f4",
+        "occurred_at": "2027-01-01T14:55:37.648914+00:00",
         "event_type": "action.draft_registered",
         "entity_type": "action",
-        "entity_id": "act_38d02524183c9139",
+        "entity_id": "act_7f007a66a1691322",
         "actor_id": "agent_billing",
-        "task_id": "tsk_dce8e5f3086c930a",
+        "task_id": "tsk_3f3c92399fd15044",
         "goal_id": "goal_demo_outreach",
         "signed": true,
         "signature_verified": true,
         "causal_links": {
-          "parent_task_id": "tsk_07ed449e714bd7e8",
-          "trace_id": "950bde99b52befac9d055ddcc3c77e59"
+          "parent_task_id": "tsk_b07528733576c9fd",
+          "trace_id": "b3b5a603a2fa4b3ffb2ff998ab361d2e"
         },
         "payload": {
           "action_label": "credit_memo",
@@ -4293,7 +4293,7 @@
           "target": "[REDACTED]@northstar.example"
         },
         "action_meta": {
-          "action_id": "act_38d02524183c9139",
+          "action_id": "act_7f007a66a1691322",
           "action_type": "other",
           "status": "awaiting_approval",
           "content_hash": "sha256:e900195108e5e5c09e5cc194691de9cb09bdf31c6eaf88988d69f863d74afd9c",
@@ -4305,25 +4305,25 @@
       },
       {
         "seq": 29,
-        "event_id": "evt_30dfb02e0cfa22ed",
-        "occurred_at": "2027-01-01T14:51:49.929657+00:00",
+        "event_id": "evt_e26626bfcc9c0aae",
+        "occurred_at": "2027-01-01T14:55:37.649065+00:00",
         "event_type": "action.approval_requested",
         "entity_type": "action",
-        "entity_id": "act_38d02524183c9139",
+        "entity_id": "act_7f007a66a1691322",
         "actor_id": "agent_billing",
-        "task_id": "tsk_dce8e5f3086c930a",
+        "task_id": "tsk_3f3c92399fd15044",
         "goal_id": "goal_demo_outreach",
         "signed": true,
         "signature_verified": true,
         "causal_links": {
-          "parent_task_id": "tsk_07ed449e714bd7e8",
-          "trace_id": "950bde99b52befac9d055ddcc3c77e59"
+          "parent_task_id": "tsk_b07528733576c9fd",
+          "trace_id": "b3b5a603a2fa4b3ffb2ff998ab361d2e"
         },
         "payload": {
           "content_hash": "sha256:e900195108e5e5c09e5cc194691de9cb09bdf31c6eaf88988d69f863d74afd9c"
         },
         "action_meta": {
-          "action_id": "act_38d02524183c9139",
+          "action_id": "act_7f007a66a1691322",
           "action_type": "other",
           "status": "awaiting_approval",
           "content_hash": "sha256:e900195108e5e5c09e5cc194691de9cb09bdf31c6eaf88988d69f863d74afd9c",
@@ -4335,19 +4335,19 @@
       },
       {
         "seq": 30,
-        "event_id": "evt_7647f66787957a0a",
-        "occurred_at": "2027-01-01T14:51:49.930125+00:00",
+        "event_id": "evt_daacc581062d4f5a",
+        "occurred_at": "2027-01-01T14:55:37.649630+00:00",
         "event_type": "metrics.recorded",
         "entity_type": "metrics",
-        "entity_id": "met_b1000fd2c6226c72",
+        "entity_id": "met_e5722c109cba2de3",
         "actor_id": "agent_billing",
-        "task_id": "tsk_dce8e5f3086c930a",
+        "task_id": "tsk_3f3c92399fd15044",
         "goal_id": "goal_demo_outreach",
         "signed": true,
         "signature_verified": true,
         "causal_links": {
-          "parent_task_id": "tsk_07ed449e714bd7e8",
-          "trace_id": "950bde99b52befac9d055ddcc3c77e59"
+          "parent_task_id": "tsk_b07528733576c9fd",
+          "trace_id": "b3b5a603a2fa4b3ffb2ff998ab361d2e"
         },
         "payload": {
           "cost_usd": {
@@ -4516,8 +4516,8 @@
             13
           ],
           "seq": 1,
-          "event_id": "evt_662d4b302cdd88dc",
-          "occurred_at": "2027-01-01T14:51:49.295238Z",
+          "event_id": "evt_39a2d6c25fa7f503",
+          "occurred_at": "2027-01-01T14:55:37.094225Z",
           "markers": [],
           "participants": [
             "Person 01 · Alex Rivera (Admin)",
@@ -4540,9 +4540,9 @@
           "seqs": [
             15
           ],
-          "event_id": "evt_acbaba1f611c7616",
+          "event_id": "evt_cfd76366834bc252",
           "event_type": "goal.created",
-          "occurred_at": "2027-01-01T14:51:49.915726Z",
+          "occurred_at": "2027-01-01T14:55:37.631895Z",
           "task_id": null,
           "markers": [],
           "metrics": {
@@ -4570,10 +4570,10 @@
           "seqs": [
             16
           ],
-          "event_id": "evt_d8c5f421ddcb7b9b",
+          "event_id": "evt_bf8537faf5c836a6",
           "event_type": "task.assigned",
-          "occurred_at": "2027-01-01T14:51:49.916358Z",
-          "task_id": "tsk_07ed449e714bd7e8",
+          "occurred_at": "2027-01-01T14:55:37.632536Z",
+          "task_id": "tsk_b07528733576c9fd",
           "markers": [],
           "metrics": {
             "duration_ms": 1840,
@@ -4586,7 +4586,7 @@
             "known_token_samples": 1,
             "known_cost_samples": 1,
             "label": "1.8 s · 920 in / 210 out tokens · $0.0041",
-            "task_id": "tsk_07ed449e714bd7e8",
+            "task_id": "tsk_b07528733576c9fd",
             "title": "Coordinate outreach to Northstar Robotics",
             "principal_id": "agent_lead"
           }
@@ -4602,10 +4602,10 @@
           "seqs": [
             17
           ],
-          "event_id": "evt_b35f2379892ff09e",
+          "event_id": "evt_c54b57ae4adbcade",
           "event_type": "task.assigned",
-          "occurred_at": "2027-01-01T14:51:49.917133Z",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "occurred_at": "2027-01-01T14:55:37.633310Z",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "markers": [],
           "metrics": {
             "duration_ms": 2630,
@@ -4618,7 +4618,7 @@
             "known_token_samples": 1,
             "known_cost_samples": 1,
             "label": "2.6 s · 1,480 in / 360 out tokens · $0.0068",
-            "task_id": "tsk_f707c33ddeb657c0",
+            "task_id": "tsk_d7bdf0e0108c8a9f",
             "title": "Draft partner email after reading external RFQ",
             "principal_id": "agent_outreach"
           }
@@ -4634,10 +4634,10 @@
           "seqs": [
             18
           ],
-          "event_id": "evt_db2ba895487b6c39",
+          "event_id": "evt_253d171b43ed8960",
           "event_type": "input.recorded",
-          "occurred_at": "2027-01-01T14:51:49.917704Z",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "occurred_at": "2027-01-01T14:55:37.633856Z",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "markers": [
             "tainted"
           ],
@@ -4652,7 +4652,7 @@
             "known_token_samples": 1,
             "known_cost_samples": 1,
             "label": "2.6 s · 1,480 in / 360 out tokens · $0.0068",
-            "task_id": "tsk_f707c33ddeb657c0",
+            "task_id": "tsk_d7bdf0e0108c8a9f",
             "title": "Draft partner email after reading external RFQ",
             "principal_id": "agent_outreach"
           }
@@ -4668,10 +4668,10 @@
           "seqs": [
             22
           ],
-          "event_id": "evt_7ac209850fb30ccc",
+          "event_id": "evt_7b7b11c218aee49b",
           "event_type": "action.execution_blocked",
-          "occurred_at": "2027-01-01T14:51:49.922565Z",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "occurred_at": "2027-01-01T14:55:37.639591Z",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "markers": [
             "blocked",
             "tainted"
@@ -4687,7 +4687,7 @@
             "known_token_samples": 1,
             "known_cost_samples": 1,
             "label": "2.6 s · 1,480 in / 360 out tokens · $0.0068",
-            "task_id": "tsk_f707c33ddeb657c0",
+            "task_id": "tsk_d7bdf0e0108c8a9f",
             "title": "Draft partner email after reading external RFQ",
             "principal_id": "agent_outreach"
           }
@@ -4703,10 +4703,10 @@
           "seqs": [
             23
           ],
-          "event_id": "evt_bc4e74dd3a0ec433",
+          "event_id": "evt_2ae1a30eae6bed52",
           "event_type": "action.approved",
-          "occurred_at": "2027-01-01T14:51:49.923185Z",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "occurred_at": "2027-01-01T14:55:37.640404Z",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "markers": [
             "tainted"
           ],
@@ -4721,7 +4721,7 @@
             "known_token_samples": 1,
             "known_cost_samples": 1,
             "label": "2.6 s · 1,480 in / 360 out tokens · $0.0068",
-            "task_id": "tsk_f707c33ddeb657c0",
+            "task_id": "tsk_d7bdf0e0108c8a9f",
             "title": "Draft partner email after reading external RFQ",
             "principal_id": "agent_outreach"
           }
@@ -4737,10 +4737,10 @@
           "seqs": [
             24
           ],
-          "event_id": "evt_3b74b3bcb8e84c77",
+          "event_id": "evt_158d182711e1505a",
           "event_type": "action.executed",
-          "occurred_at": "2027-01-01T14:51:49.927317Z",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "occurred_at": "2027-01-01T14:55:37.646217Z",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "markers": [
             "done",
             "tainted"
@@ -4756,7 +4756,7 @@
             "known_token_samples": 1,
             "known_cost_samples": 1,
             "label": "2.6 s · 1,480 in / 360 out tokens · $0.0068",
-            "task_id": "tsk_f707c33ddeb657c0",
+            "task_id": "tsk_d7bdf0e0108c8a9f",
             "title": "Draft partner email after reading external RFQ",
             "principal_id": "agent_outreach"
           }
@@ -4772,10 +4772,10 @@
           "seqs": [
             27
           ],
-          "event_id": "evt_bb0f77c7a9f4a816",
+          "event_id": "evt_f42942d5c45599f6",
           "event_type": "task.assigned",
-          "occurred_at": "2027-01-01T14:51:49.928991Z",
-          "task_id": "tsk_dce8e5f3086c930a",
+          "occurred_at": "2027-01-01T14:55:37.648227Z",
+          "task_id": "tsk_3f3c92399fd15044",
           "markers": [],
           "metrics": {
             "duration_ms": 910,
@@ -4788,7 +4788,7 @@
             "known_token_samples": 0,
             "known_cost_samples": 0,
             "label": "910 ms · unknown · unknown (some steps unknown)",
-            "task_id": "tsk_dce8e5f3086c930a",
+            "task_id": "tsk_3f3c92399fd15044",
             "title": "Issue promotional credit memo ($450)",
             "principal_id": "agent_billing"
           }
@@ -4906,21 +4906,6 @@
         ],
         "tasks": [
           {
-            "duration_ms": 1840,
-            "input_tokens": 920,
-            "output_tokens": 210,
-            "cost_usd": 0.0041,
-            "partial": false,
-            "sample_count": 1,
-            "known_duration_samples": 1,
-            "known_token_samples": 1,
-            "known_cost_samples": 1,
-            "label": "1.8 s · 920 in / 210 out tokens · $0.0041",
-            "task_id": "tsk_07ed449e714bd7e8",
-            "title": "Coordinate outreach to Northstar Robotics",
-            "principal_id": "agent_lead"
-          },
-          {
             "duration_ms": 910,
             "input_tokens": null,
             "output_tokens": null,
@@ -4931,9 +4916,24 @@
             "known_token_samples": 0,
             "known_cost_samples": 0,
             "label": "910 ms · unknown · unknown (some steps unknown)",
-            "task_id": "tsk_dce8e5f3086c930a",
+            "task_id": "tsk_3f3c92399fd15044",
             "title": "Issue promotional credit memo ($450)",
             "principal_id": "agent_billing"
+          },
+          {
+            "duration_ms": 1840,
+            "input_tokens": 920,
+            "output_tokens": 210,
+            "cost_usd": 0.0041,
+            "partial": false,
+            "sample_count": 1,
+            "known_duration_samples": 1,
+            "known_token_samples": 1,
+            "known_cost_samples": 1,
+            "label": "1.8 s · 920 in / 210 out tokens · $0.0041",
+            "task_id": "tsk_b07528733576c9fd",
+            "title": "Coordinate outreach to Northstar Robotics",
+            "principal_id": "agent_lead"
           },
           {
             "duration_ms": 2630,
@@ -4946,15 +4946,15 @@
             "known_token_samples": 1,
             "known_cost_samples": 1,
             "label": "2.6 s · 1,480 in / 360 out tokens · $0.0068",
-            "task_id": "tsk_f707c33ddeb657c0",
+            "task_id": "tsk_d7bdf0e0108c8a9f",
             "title": "Draft partner email after reading external RFQ",
             "principal_id": "agent_outreach"
           }
         ],
         "steps": [
           {
-            "metrics_id": "met_8d27995b6d5afbf1",
-            "task_id": "tsk_07ed449e714bd7e8",
+            "metrics_id": "met_1d27ca277cd48de7",
+            "task_id": "tsk_b07528733576c9fd",
             "goal_id": "goal_demo_outreach",
             "principal_id": "agent_lead",
             "step_name": "coordinate",
@@ -4967,8 +4967,8 @@
             "kind": "step_metrics"
           },
           {
-            "metrics_id": "met_0f436e47bee8566a",
-            "task_id": "tsk_f707c33ddeb657c0",
+            "metrics_id": "met_ae669b7d84a1a344",
+            "task_id": "tsk_d7bdf0e0108c8a9f",
             "goal_id": "goal_demo_outreach",
             "principal_id": "agent_outreach",
             "step_name": "draft-email",
@@ -4981,8 +4981,8 @@
             "kind": "step_metrics"
           },
           {
-            "metrics_id": "met_b1000fd2c6226c72",
-            "task_id": "tsk_dce8e5f3086c930a",
+            "metrics_id": "met_e5722c109cba2de3",
+            "task_id": "tsk_3f3c92399fd15044",
             "goal_id": "goal_demo_outreach",
             "principal_id": "agent_billing",
             "step_name": "credit-memo-draft",
@@ -5062,21 +5062,6 @@
       ],
       "tasks": [
         {
-          "duration_ms": 1840,
-          "input_tokens": 920,
-          "output_tokens": 210,
-          "cost_usd": 0.0041,
-          "partial": false,
-          "sample_count": 1,
-          "known_duration_samples": 1,
-          "known_token_samples": 1,
-          "known_cost_samples": 1,
-          "label": "1.8 s · 920 in / 210 out tokens · $0.0041",
-          "task_id": "tsk_07ed449e714bd7e8",
-          "title": "Coordinate outreach to Northstar Robotics",
-          "principal_id": "agent_lead"
-        },
-        {
           "duration_ms": 910,
           "input_tokens": null,
           "output_tokens": null,
@@ -5087,9 +5072,24 @@
           "known_token_samples": 0,
           "known_cost_samples": 0,
           "label": "910 ms · unknown · unknown (some steps unknown)",
-          "task_id": "tsk_dce8e5f3086c930a",
+          "task_id": "tsk_3f3c92399fd15044",
           "title": "Issue promotional credit memo ($450)",
           "principal_id": "agent_billing"
+        },
+        {
+          "duration_ms": 1840,
+          "input_tokens": 920,
+          "output_tokens": 210,
+          "cost_usd": 0.0041,
+          "partial": false,
+          "sample_count": 1,
+          "known_duration_samples": 1,
+          "known_token_samples": 1,
+          "known_cost_samples": 1,
+          "label": "1.8 s · 920 in / 210 out tokens · $0.0041",
+          "task_id": "tsk_b07528733576c9fd",
+          "title": "Coordinate outreach to Northstar Robotics",
+          "principal_id": "agent_lead"
         },
         {
           "duration_ms": 2630,
@@ -5102,15 +5102,15 @@
           "known_token_samples": 1,
           "known_cost_samples": 1,
           "label": "2.6 s · 1,480 in / 360 out tokens · $0.0068",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "title": "Draft partner email after reading external RFQ",
           "principal_id": "agent_outreach"
         }
       ],
       "steps": [
         {
-          "metrics_id": "met_8d27995b6d5afbf1",
-          "task_id": "tsk_07ed449e714bd7e8",
+          "metrics_id": "met_1d27ca277cd48de7",
+          "task_id": "tsk_b07528733576c9fd",
           "goal_id": "goal_demo_outreach",
           "principal_id": "agent_lead",
           "step_name": "coordinate",
@@ -5123,8 +5123,8 @@
           "kind": "step_metrics"
         },
         {
-          "metrics_id": "met_0f436e47bee8566a",
-          "task_id": "tsk_f707c33ddeb657c0",
+          "metrics_id": "met_ae669b7d84a1a344",
+          "task_id": "tsk_d7bdf0e0108c8a9f",
           "goal_id": "goal_demo_outreach",
           "principal_id": "agent_outreach",
           "step_name": "draft-email",
@@ -5137,8 +5137,8 @@
           "kind": "step_metrics"
         },
         {
-          "metrics_id": "met_b1000fd2c6226c72",
-          "task_id": "tsk_dce8e5f3086c930a",
+          "metrics_id": "met_e5722c109cba2de3",
+          "task_id": "tsk_3f3c92399fd15044",
           "goal_id": "goal_demo_outreach",
           "principal_id": "agent_billing",
           "step_name": "credit-memo-draft",
@@ -5155,14 +5155,14 @@
     },
     "approvals": [
       {
-        "action_id": "act_35f6278dcc163272",
+        "action_id": "act_fe9b3bf292e772cc",
         "action_type": "email",
-        "target": "partners@northstar.example",
+        "target": "[REDACTED]@northstar.example",
         "decision": "approved",
         "approver_id": "user_demo-approver",
         "approver_name": "Maya Chen (Approver)",
         "reason": "Verified partner domain and content",
-        "decided_at": "2027-01-01T14:51:49.923064+00:00",
+        "decided_at": "2027-01-01T14:55:37.640222+00:00",
         "content_hash": "sha256:71aa6c2afb0aaa352137061e739c2bece838dd252b6a954455331505b316242f"
       }
     ]

@@ -1,6 +1,9 @@
 (function () {
   "use strict";
-  var lang = (navigator.language || "en").toLowerCase().indexOf("zh") === 0 ? "zh" : "en";
+  var params = new URLSearchParams(location.search);
+  var stored = "";
+  try { stored = localStorage.getItem("flowtroupe-demo-lang") || ""; } catch (e) {}
+  var lang = params.get("lang") === "zh" || params.get("lang") === "en" ? params.get("lang") : (stored === "zh" || stored === "en" ? stored : ((navigator.language || "en").toLowerCase().indexOf("zh") === 0 ? "zh" : "en"));
   var view = "story";
   var data = null;
   var L = {
@@ -131,6 +134,10 @@
   document.querySelectorAll("nav button").forEach(function (b) {
     b.addEventListener("click", function () { view = b.dataset.view; render(); });
   });
-  document.getElementById("lang").addEventListener("click", function () { lang = lang === "zh" ? "en" : "zh"; render(); });
+  document.getElementById("lang").addEventListener("click", function () {
+    lang = lang === "zh" ? "en" : "zh";
+    try { localStorage.setItem("flowtroupe-demo-lang", lang); } catch (e) {}
+    render();
+  });
   fetch("data/run.json").then(function (r) { return r.json(); }).then(function (payload) { data = payload; render(); });
 })();

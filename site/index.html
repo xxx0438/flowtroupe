@@ -44,7 +44,9 @@
     <p class="muted" id="note">Competitor descriptions above are limited to their publicly stated tracing and observability role. FlowTroupe does not claim customer logos, benchmarks, or unpublished feature comparisons.</p>
   </main>
   <script>
-    var lang = (navigator.language || "en").toLowerCase().indexOf("zh") === 0 ? "zh" : "en";
+    var stored = "";
+    try { stored = localStorage.getItem("flowtroupe-demo-lang") || ""; } catch (e) {}
+    var lang = stored === "zh" || stored === "en" ? stored : ((navigator.language || "en").toLowerCase().indexOf("zh") === 0 ? "zh" : "en");
     var copy = {
       en: {
         banner: "Example data only. The online demo is a fictional sample run, not a live ledger.",
@@ -84,9 +86,12 @@
     function apply() {
       var t = copy[lang];
       document.documentElement.lang = lang;
+      try { localStorage.setItem("flowtroupe-demo-lang", lang); } catch (e) {}
       document.getElementById("example-banner").textContent = t.banner;
       document.getElementById("open-console").textContent = t.open;
+      document.getElementById("open-console").href = "console.html?lang=" + lang;
       document.getElementById("cta").textContent = t.cta;
+      document.getElementById("cta").href = "console.html?lang=" + lang;
       document.getElementById("lang").textContent = t.langBtn;
       ["h1","lead","c1t","c1d","c2t","c2d","c3t","c3d","cmp","cmpLead","th1","r1","r1a","r1b","r2","r2a","r2b","r3","r3a","r3b","r4","r4a","r4b","note"].forEach(function (id) {
         var el = document.getElementById(id === "cmp" ? "cmp-title" : id === "cmpLead" ? "cmp-lead" : id);
