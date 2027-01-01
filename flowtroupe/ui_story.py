@@ -365,6 +365,12 @@ def _raw_events(ledger: RunLedger, goal_id: Optional[str]) -> List[Dict[str, Any
 
     tl = build_timeline_payload(ledger, goal_id=goal_id, include_raw=False).get("timeline", [])
     flags = {item.get("event_id"): item for item in tl}
+    if goal_id is not None:
+        # Participant registrations carry no goal id; include them so the goal view can
+        # show them as one collapsed setup line.
+        for item in build_timeline_payload(ledger, goal_id=None, include_raw=False).get("timeline", []):
+            if item.get("event_type") == "principal.registered" and item.get("event_id") not in flags:
+                flags[item.get("event_id")] = item
     out: List[Dict[str, Any]] = []
     for e in ledger.list_events():
         if e.event_id not in flags:
@@ -516,7 +522,7 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
     sentences: List[str] = []
     if zh:
         sentences.append("「" + title + "」共有 " + str(len(items)) + " 条记录" + ("，参与者：" + names if names else "") + "。")
-        parts = ["完成了 " + str(len(executed)) + " 个动作"]
+        parts = [("完成了 " + str(len(executed)) + " 个动作") if executed else "还没有完成的动作"]
         if held_count:
             parts.append(str(held_count) + " 个动作需要人工审批")
         if blocked:
@@ -541,7 +547,7 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
             sentences.append("账本校验失败：" + str(err))
     else:
         sentences.append("“" + title + "” has " + str(len(items)) + " records" + (", with " + names if names else "") + ".")
-        parts = [str(len(executed)) + " action" + ("" if len(executed) == 1 else "s") + " completed"]
+        parts = [(str(len(executed)) + " action" + ("" if len(executed) == 1 else "s") + " completed") if executed else "No actions completed yet"]
         if held_count:
             parts.append(str(held_count) + " action" + ("" if held_count == 1 else "s") + " needed human approval")
         if blocked:

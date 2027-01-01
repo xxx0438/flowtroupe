@@ -82,6 +82,10 @@ def build_flow_model(
     # from the timeline report.
     tl = build_timeline_payload(ledger, goal_id=goal_id, include_raw=include_raw).get("timeline", [])
     flags = {item.get("event_id"): item for item in tl}
+    if goal_id is not None:
+        for item in build_timeline_payload(ledger, goal_id=None, include_raw=include_raw).get("timeline", []):
+            if item.get("event_type") == "principal.registered" and item.get("event_id") not in flags:
+                flags[item.get("event_id")] = item
     events = []
     for e in ledger.list_events():
         if e.event_id not in flags:
