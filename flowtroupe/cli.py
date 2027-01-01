@@ -2209,3 +2209,47 @@ def coverage_report(ctx: click.Context, fmt: str, out_path: Optional[str]) -> No
         click.echo(f"Wrote {fmt} coverage report to {out_path}")
     else:
         click.echo(text, nl=False)
+
+
+@main.group()
+def audit() -> None:
+    """Export or verify an offline flowtroupe-audit-v1 package."""
+
+
+@audit.command("export")
+@click.option("--out", "out_dir", required=True, type=click.Path(file_okay=False), help="Directory to write the audit package.")
+@click.option(
+    "--include-action-content",
+    is_flag=True,
+    default=False,
+    help="Include raw action payloads. Default exports content hashes only.",
+)
+@click.pass_context
+def audit_export(ctx: click.Context, out_dir: str, include_action_content: bool) -> None:
+    """Export events, signatures, public-key history, checkpoints, and approval hashes."""
+    from flowtroupe.audit_package import export_audit_package
+
+    try:
+        with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
+            manifest = export_audit_package(
+                ledger, out_dir, include_action_content=include_action_content
+            )
+    except (LedgerError, ValueError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(manifest, indent=2, sort_keys=True))
+
+
+@audit.command("verify")
+@click.argument("package_dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--anchor", default=None, type=click.Path(exists=True, dir_okay=False), help="Optional anchored checkpoint JSON.")
+@click.option("--json", "as_json", is_flag=True, default=False, help="Also emit the machine-readable JSON report.")
+def audit_verify(package_dir: str, anchor: Optional[str], as_json: bool) -> None:
+    """Verify an exported audit package without opening the ledger database."""
+    from flowtroupe_verify import main as verify_main
+
+    argv = [package_dir]
+    if anchor:
+        argv.extend(["--anchor", anchor])
+    if as_json:
+        argv.append("--json")
+    raise SystemExit(verify_main(argv))
