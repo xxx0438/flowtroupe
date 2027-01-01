@@ -595,3 +595,136 @@ def build_story_payload(ledger: RunLedger, *, goal_id: Optional[str] = None, lan
         "counts": {"events": len(items), "blocked": len(blocked), "executed": len(executed), "pending": len(pending)},
         "cost": {"total_usd": total_cost, "budget_usd": max_cost},
     }
+
+
+_ROLE_LABELS = {
+    "en": {"admin": "admin", "approver": "approver", "operator": "operator", "viewer": "read-only"},
+    "zh": {"admin": "管理员", "approver": "审批人", "operator": "操作员", "viewer": "只读"},
+}
+
+_LOGIN_FAIL_REASONS = {
+    "en": {
+        "unknown_user": "unknown username",
+        "disabled": "the account is disabled",
+        "locked": "the account is temporarily locked",
+        "non_human_principal": "only people can sign in",
+        "bad_password": "wrong password",
+    },
+    "zh": {
+        "unknown_user": "用户名不存在",
+        "disabled": "账号已禁用",
+        "locked": "账号暂时锁定",
+        "non_human_principal": "仅人员账号可登录",
+        "bad_password": "密码错误",
+    },
+}
+
+
+def _role_label(role: Any, lang: str) -> str:
+    key = str(role or "").strip().lower()
+    return _ROLE_LABELS[lang].get(key, key or ("未知角色" if lang == "zh" else "unknown role"))
+
+
+def _clean_display_name(name: str) -> str:
+    """Drop a trailing role tag such as '(Admin)' so sentences stay readable."""
+    text = str(name or "").strip()
+    for suffix in (
+        " (Admin)", " (Approver)", " (Operator)", " (Viewer)",
+        "（管理员）", "（审批人）", "（操作员）", "（只读）", "（只读观察者）",
+        " (管理员)", " (审批人)", " (操作员)",
+    ):
+        if text.endswith(suffix):
+            return text[: -len(suffix)].rstrip()
+    return text
+
+
+def _audit_person(username: Optional[str], names: Dict[str, str], lang: str) -> str:
+    if not username:
+        return "某人" if lang == "zh" else "Someone"
+    raw = names.get(str(username)) or str(username)
+    return _clean_display_name(raw) or str(username)
+
+
+def describe_audit_event(
+    entry: Dict[str, Any],
+    *,
+    names: Optional[Dict[str, str]] = None,
+    lang: str = "en",
+) -> str:
+    """Plain-language sentence for one user/auth audit row (no timestamp)."""
+    lang = _norm_lang(lang)
+    zh = lang == "zh"
+    names = names or {}
+    etype = str(entry.get("event_type") or "")
+    details = entry.get("details") if isinstance(entry.get("details"), dict) else {}
+    user = _audit_person(entry.get("username") or details.get("username"), names, lang)
+    actor = _audit_person(entry.get("actor_username") or details.get("actor_username"), names, lang)
+    display = _clean_display_name(_text(details.get("display_name") or "") or user)
+    role = _role_label(details.get("role") or details.get("new_role"), lang)
+
+    if etype == "user.login_succeeded":
+        return (user + " 登录成功") if zh else (user + " signed in successfully")
+    if etype == "user.login_failed":
+        reason_key = _text(details.get("reason") or "")
+        reason = _LOGIN_FAIL_REASONS[lang].get(reason_key, reason_key.replace("_", " "))
+        if zh:
+            s = user + " 登录失败"
+            return s + "（" + reason + "）" if reason else s
+        s = user + " failed to sign in"
+        return s + " (" + reason + ")" if reason else s
+    if etype == "user.created":
+        if zh:
+            return actor + " 创建了用户 " + display + "（" + role + "）"
+        return actor + " created user " + display + " (" + role + ")"
+    if etype == "user.disabled":
+        return (actor + " 禁用了用户 " + user) if zh else (actor + " disabled user " + user)
+    if etype == "user.enabled":
+        return (actor + " 启用了用户 " + user) if zh else (actor + " enabled user " + user)
+    if etype == "user.role_changed":
+        old = _role_label(details.get("old_role"), lang)
+        new = _role_label(details.get("new_role"), lang)
+        if zh:
+            return actor + " 将 " + user + " 的角色从 " + old + " 改为 " + new
+        return actor + " changed " + user + "’s role from " + old + " to " + new
+    if etype == "user.password_reset":
+        if actor == user:
+            return (user + " 重置了自己的密码") if zh else (user + " reset their password")
+        return (actor + " 重置了 " + user + " 的密码") if zh else (actor + " reset the password for " + user)
+    if etype == "user.token_created":
+        label = _text(details.get("label") or "")
+        if zh:
+            s = actor + " 为 " + user + " 创建了 API 令牌"
+            return s + "（" + label + "）" if label else s
+        s = actor + " created an API token for " + user
+        return s + " (" + label + ")" if label else s
+    if etype == "user.token_revoked":
+        return (actor + " 撤销了 " + user + " 的 API 令牌") if zh else (actor + " revoked an API token for " + user)
+    label = etype.replace(".", " ").replace("_", " ")
+    return (actor + "：" + label) if zh else (actor + ": " + label)
+
+
+def enrich_audit_log(
+    entries: List[Dict[str, Any]],
+    users: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """Attach display names, zh/en sentences, and a failed-login flag to audit rows."""
+    names: Dict[str, str] = {}
+    for u in users or []:
+        uname = str(u.get("username") or "")
+        if uname:
+            names[uname] = str(u.get("display_name") or uname)
+    out: List[Dict[str, Any]] = []
+    for raw in entries:
+        item = dict(raw)
+        details = item.get("details") if isinstance(item.get("details"), dict) else {}
+        uname = str(item.get("username") or "")
+        actor = str(item.get("actor_username") or "")
+        if uname and details.get("display_name") and uname not in names:
+            names[uname] = str(details.get("display_name"))
+        item["display_name"] = names.get(uname) or uname or None
+        item["actor_display_name"] = names.get(actor) or actor or None
+        item["sentence_en"] = describe_audit_event(item, names=names, lang="en")
+        item["sentence_zh"] = describe_audit_event(item, names=names, lang="zh")
+        item["failed"] = str(item.get("event_type") or "") == "user.login_failed"
+        out.append(item)
+    return out

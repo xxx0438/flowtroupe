@@ -42,6 +42,8 @@ KEY_TYPES = frozenset(
 )
 MAX_STEPS_DEFAULT = 30
 TARGET_PHASE_COUNT = 10
+MIN_READABLE_FONT_PX = 12
+STEP_FONT_PX = 12.5
 
 LANE_COLORS = [
     "#4f6bed",
@@ -77,12 +79,121 @@ def _stable_principal_color(pid: str, all_principal_ids: List[str]) -> str:
     return LANE_COLORS[idx % len(LANE_COLORS)]
 
 
+def _count_phrase(done_n: int, blocked_n: int, tainted_n: int, tamper_n: int, lang: str) -> str:
+    """Plain-language done / blocked / tainted counts for a phase or lane."""
+    parts: List[str] = []
+    if lang == "zh":
+        if done_n:
+            parts.append(f"已完成 {done_n}")
+        if blocked_n:
+            parts.append(f"已拦截 {blocked_n}")
+        if tainted_n:
+            parts.append(f"受污染 {tainted_n}")
+        if tamper_n:
+            parts.append(f"篡改 {tamper_n}")
+        return "，".join(parts) if parts else "常规步骤"
+    if done_n:
+        parts.append(f"{done_n} done")
+    if blocked_n:
+        parts.append(f"{blocked_n} blocked")
+    if tainted_n:
+        parts.append(f"{tainted_n} tainted")
+    if tamper_n:
+        parts.append(f"{tamper_n} tamper")
+    return ", ".join(parts) if parts else "routine steps"
+
+
+def _lane_summaries_for_group(
+    grp: List[Dict[str, Any]],
+    lanes: List[Dict[str, Any]],
+    lang: str,
+) -> List[Dict[str, Any]]:
+    """Per-lane done / blocked / tainted counts in lane order."""
+    by_lane: Dict[Optional[str], List[Dict[str, Any]]] = {}
+    for st in grp:
+        by_lane.setdefault(st.get("lane"), []).append(st)
+    lane_by_id = {ln["id"]: ln for ln in lanes}
+    ordered_ids: List[Optional[str]] = [ln["id"] for ln in lanes if ln["id"] in by_lane]
+    if None in by_lane:
+        ordered_ids.append(None)
+    out: List[Dict[str, Any]] = []
+    for lid in ordered_ids:
+        items = by_lane.get(lid) or []
+        done_n = sum(1 for s in items if s.get("kind") == "done")
+        blocked_n = sum(1 for s in items if s.get("kind") == "blocked")
+        tainted_n = sum(1 for s in items if "tainted" in (s.get("markers") or []))
+        tamper_n = sum(1 for s in items if s.get("kind") == "tamper")
+        lane = lane_by_id.get(lid or "")
+        if lane:
+            label = str(lane.get("name") or lane.get("label") or lid)
+        else:
+            label = "其他参与者" if lang == "zh" else "Other participants"
+        counts = _count_phrase(done_n, blocked_n, tainted_n, tamper_n, lang)
+        n = len(items)
+        if lang == "zh":
+            text = f"{label}：{counts}" if (done_n or blocked_n or tainted_n or tamper_n) else f"{label}：{n} 步"
+        else:
+            step_word = "step" if n == 1 else "steps"
+            text = f"{label}: {counts}" if (done_n or blocked_n or tainted_n or tamper_n) else f"{label}: {n} {step_word}"
+        out.append(
+            {
+                "lane": lid,
+                "label": label,
+                "step_count": len(items),
+                "done": done_n,
+                "blocked": blocked_n,
+                "tainted": tainted_n,
+                "tamper": tamper_n,
+                "text": text,
+            }
+        )
+    return out
+
+
+def _child_step_view(st: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": st.get("id"),
+        "kind": st.get("kind"),
+        "lane": st.get("lane"),
+        "lane_label": st.get("lane_label"),
+        "text": st.get("text"),
+        "seq": st.get("seq"),
+        "markers": list(st.get("markers") or []),
+    }
+
+
+def _rewire_edges(
+    steps: List[Dict[str, Any]],
+    edges: List[Dict[str, Any]],
+    id_map: Dict[str, str],
+) -> List[Dict[str, Any]]:
+    kept_ids = {s["id"] for s in steps}
+    seen_edges: Set[Tuple[str, str, str]] = set()
+    new_edges: List[Dict[str, Any]] = []
+    for ed in edges:
+        f = id_map.get(ed["from"], ed["from"])
+        t = id_map.get(ed["to"], ed["to"])
+        kind = str(ed.get("kind") or "sequence")
+        if f != t and f in kept_ids and t in kept_ids:
+            key = (f, t, kind)
+            if key not in seen_edges:
+                seen_edges.add(key)
+                new_edges.append({"from": f, "to": t, "kind": kind})
+    for i in range(len(steps) - 1):
+        f = steps[i]["id"]
+        t = steps[i + 1]["id"]
+        if not any(e["from"] == f and e["to"] == t for e in new_edges):
+            new_edges.append({"from": f, "to": t, "kind": "sequence"})
+    return new_edges
+
+
 def _group_into_phases(
     steps: List[Dict[str, Any]],
     edges: List[Dict[str, Any]],
     *,
     lang: str,
     max_steps: int,
+    lanes: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Auto-group large step sequences into readable phase summary nodes."""
     setup_steps = [s for s in steps if s.get("kind") == "setup"]
@@ -91,6 +202,7 @@ def _group_into_phases(
         return steps, edges, []
 
     target_phases = max(1, min(TARGET_PHASE_COUNT, max(1, max_steps - len(setup_steps))))
+    lane_list = list(lanes or [])
 
     raw_groups: List[List[Dict[str, Any]]] = []
     for st in body:
@@ -148,33 +260,19 @@ def _group_into_phases(
         seq_min = min((x for x in seqs if x is not None), default=None)
         seq_max = max((x for x in seqs if x is not None), default=None)
         seq_range = f"#{seq_min}–#{seq_max}" if seq_min is not None and seq_max is not None else ""
+        lane_summaries = _lane_summaries_for_group(grp, lane_list, lang)
+        detail_str = _count_phrase(done_n, blocked_n, tainted_n, tamper_n, lang)
 
-        details_parts: List[str] = []
         if lang == "zh":
-            if blocked_n:
-                details_parts.append(f"{blocked_n} 拦截")
-            if done_n:
-                details_parts.append(f"{done_n} 执行")
-            if tainted_n:
-                details_parts.append(f"{tainted_n} 污染")
-            if tamper_n:
-                details_parts.append(f"{tamper_n} 篡改")
-            detail_str = " · ".join(details_parts) if details_parts else "常规流转"
-            text = f"阶段 {idx}（{len(grp)} 步 {seq_range}）：{detail_str}"
+            header = f"阶段 {idx} · {len(grp)} 步：{detail_str}"
         else:
-            if blocked_n:
-                details_parts.append(f"{blocked_n} blocked")
-            if done_n:
-                details_parts.append(f"{done_n} done")
-            if tainted_n:
-                details_parts.append(f"{tainted_n} tainted")
-            if tamper_n:
-                details_parts.append(f"{tamper_n} tamper")
-            detail_str = ", ".join(details_parts) if details_parts else "routine steps"
-            text = f"Phase {idx} ({len(grp)} steps {seq_range}): {detail_str}"
+            header = f"Phase {idx} · {len(grp)} steps: {detail_str}"
+        lane_lines = [str(item["text"]) for item in lane_summaries]
+        text = header + (("\n" + "\n".join(lane_lines)) if lane_lines else "")
 
         sample_texts = [str(s.get("text") or "") for s in grp[:3] if s.get("text")]
         tooltip = text + ("\n• " + "\n• ".join(sample_texts) if sample_texts else "")
+        children = [_child_step_view(s) for s in grp]
 
         phase_steps.append(
             {
@@ -190,6 +288,8 @@ def _group_into_phases(
                 "done_count": done_n,
                 "tainted_count": tainted_n,
                 "markers": markers,
+                "lane_summaries": lane_summaries,
+                "child_steps": children,
             }
         )
         phases_meta.append(
@@ -202,30 +302,67 @@ def _group_into_phases(
                 "blocked": blocked_n,
                 "done": done_n,
                 "tainted": tainted_n,
+                "lane_summaries": lane_summaries,
+                "child_steps": children,
+                "text": header,
             }
         )
 
     out_steps = setup_steps + phase_steps
-    kept_ids = {s["id"] for s in out_steps}
-    seen_edges: Set[Tuple[str, str, str]] = set()
-    new_edges: List[Dict[str, Any]] = []
-    for ed in edges:
-        f = old_to_phase.get(ed["from"], ed["from"])
-        t = old_to_phase.get(ed["to"], ed["to"])
-        kind = str(ed.get("kind") or "sequence")
-        if f != t and f in kept_ids and t in kept_ids:
-            key = (f, t, kind)
-            if key not in seen_edges:
-                seen_edges.add(key)
-                new_edges.append({"from": f, "to": t, "kind": kind})
-
-    for i in range(len(out_steps) - 1):
-        f = out_steps[i]["id"]
-        t = out_steps[i + 1]["id"]
-        if not any(e["from"] == f and e["to"] == t for e in new_edges):
-            new_edges.append({"from": f, "to": t, "kind": "sequence"})
-
+    new_edges = _rewire_edges(out_steps, edges, old_to_phase)
     return out_steps, new_edges, phases_meta
+
+
+def _expand_phase_steps(
+    grouped_steps: List[Dict[str, Any]],
+    original_steps: List[Dict[str, Any]],
+    original_edges: List[Dict[str, Any]],
+    phases: List[Dict[str, Any]],
+    expand_ids: Set[str],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Replace selected phase summary nodes with the original steps they contain."""
+    by_id = {s["id"]: s for s in original_steps}
+    children_of = {p["id"]: [c["id"] for c in (p.get("child_steps") or [])] for p in phases}
+    out: List[Dict[str, Any]] = []
+    id_map: Dict[str, str] = {}
+    visible_ids: Set[str] = set()
+    for st in grouped_steps:
+        sid = str(st["id"])
+        if st.get("kind") == "phase" and sid in expand_ids:
+            for cid in children_of.get(sid, []):
+                child = by_id.get(cid)
+                if child is not None:
+                    out.append(child)
+                    id_map[cid] = cid
+                    visible_ids.add(cid)
+        else:
+            out.append(st)
+            id_map[sid] = sid
+            visible_ids.add(sid)
+            if st.get("kind") == "phase":
+                for cid in children_of.get(sid, []):
+                    id_map[cid] = sid
+    for st in original_steps:
+        if st["id"] not in id_map:
+            id_map[st["id"]] = st["id"] if st["id"] in visible_ids else st["id"]
+    return out, _rewire_edges(out, original_edges, id_map)
+
+
+def _normalize_expand_phases(expand_phases: Optional[Any]) -> Set[str]:
+    if not expand_phases:
+        return set()
+    if isinstance(expand_phases, str):
+        raw = [p.strip() for p in expand_phases.split(",")]
+    else:
+        raw = []
+        for item in expand_phases:
+            raw.extend(str(item).split(","))
+        raw = [p.strip() for p in raw]
+    out: Set[str] = set()
+    for pid in raw:
+        if pid.startswith("phase_") and pid[6:].isdigit():
+            out.add(pid)
+    return out
 
 
 def build_flow_model(
@@ -235,6 +372,7 @@ def build_flow_model(
     lang: str = "en",
     include_raw: bool = False,
     max_steps: int = MAX_STEPS_DEFAULT,
+    expand_phases: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Build a deterministic simplified flow model for one goal (or the whole ledger)."""
     from flowtroupe.ui import build_timeline_payload
@@ -417,11 +555,26 @@ def build_flow_model(
 
     summarized = False
     phases: List[Dict[str, Any]] = []
+    original_steps = list(steps)
+    original_edges = list(edges)
+    expand_ids = _normalize_expand_phases(expand_phases)
     if len(steps) > max_steps:
         summarized = True
-        steps, edges, phases = _group_into_phases(steps, edges, lang=lang, max_steps=max_steps)
+        grouped_steps, grouped_edges, phases = _group_into_phases(
+            steps, edges, lang=lang, max_steps=max_steps, lanes=lanes
+        )
+        if expand_ids:
+            known = {p["id"] for p in phases}
+            expand_ids = {pid for pid in expand_ids if pid in known}
+            steps, edges = _expand_phase_steps(grouped_steps, original_steps, original_edges, phases, expand_ids)
+        else:
+            steps, edges = grouped_steps, grouped_edges
+        for phase in phases:
+            phase["expanded"] = phase["id"] in expand_ids
 
-    used_lanes = {s.get("lane") for s in steps if s.get("lane")}
+    used_lanes = {s.get("lane") for s in original_steps if s.get("lane")}
+    if not used_lanes:
+        used_lanes = {s.get("lane") for s in steps if s.get("lane")}
     lanes_out = [ln for ln in lanes if ln["id"] in used_lanes] or lanes
     goal = ctx.goals.get(goal_id or "")
     title = goal.name if goal else ("全部运行" if lang == "zh" else "All runs")
@@ -435,6 +588,8 @@ def build_flow_model(
         "phases": phases,
         "collapsed_minor_events": collapsed_minor,
         "summarized": summarized,
+        "expanded_phases": sorted(expand_ids) if summarized else [],
+        "min_readable_font_px": MIN_READABLE_FONT_PX,
         "read_only": True,
     }
 
@@ -536,7 +691,7 @@ def _render_legend_svg(lang: str, has_phases: bool, y: float) -> str:
             f'<rect x="{x:.1f}" y="{y:.1f}" width="{pill_w:.1f}" height="22" rx="6" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>'
         )
         parts.append(
-            f'<text x="{x + pill_w / 2:.1f}" y="{y + 15:.1f}" font-size="11.5" font-weight="600" fill="#1e293b" text-anchor="middle">{e(label)}</text>'
+            f'<text x="{x + pill_w / 2:.1f}" y="{y + 15:.1f}" font-size="12" font-weight="600" fill="#1e293b" text-anchor="middle">{e(label)}</text>'
         )
         x += pill_w + 10
     edge_items = [
@@ -550,7 +705,7 @@ def _render_legend_svg(lang: str, has_phases: bool, y: float) -> str:
             f'<line x1="{x:.1f}" y1="{y + 11:.1f}" x2="{x + 22:.1f}" y2="{y + 11:.1f}" stroke="{stroke}" stroke-width="2"{dash}/>'
         )
         parts.append(
-            f'<text x="{x + 28:.1f}" y="{y + 15:.1f}" font-size="11.5" fill="#475569">{e(label)}</text>'
+            f'<text x="{x + 28:.1f}" y="{y + 15:.1f}" font-size="12" fill="#475569">{e(label)}</text>'
         )
         x += 28 + sum(_char_w(c) for c in label) * 7 + 14
     parts.append("</g>")
@@ -566,20 +721,22 @@ def render_svg(model: Dict[str, Any]) -> str:
     lane_index = {ln["id"]: i for i, ln in enumerate(lanes)}
 
     label_w = 250
-    col_w = 248
-    box_w = 216
+    has_phase_cards = any(st.get("kind") == "phase" for st in steps)
+    col_w = 280 if has_phase_cards else 248
+    box_w = 248 if has_phase_cards else 216
     line_h = 16
-    min_lane_h = 112
+    min_lane_h = 72 if has_phase_cards else 112
     top = 92
     e = _xml_escape
 
     wrapped_lines: Dict[str, List[str]] = {}
     step_req_h: Dict[str, int] = {}
     lane_heights: List[int] = [min_lane_h for _ in range(max(1, len(lanes)))]
+    spanning_h = 0
 
     for st in steps:
         kind = st.get("kind")
-        wrap_w = 24 if kind in ("setup", "summary", "phase") else 28
+        wrap_w = 30 if kind in ("setup", "summary", "phase") else 28
         lines = _wrap(str(st.get("text") or ""), wrap_w, max_lines=None)
         wrapped_lines[st["id"]] = lines
         badge_extra = 22 if kind in ("setup", "phase") else 0
@@ -589,6 +746,8 @@ def render_svg(model: Dict[str, Any]) -> str:
         if lane_id in lane_index:
             li = lane_index[lane_id]
             lane_heights[li] = max(lane_heights[li], req_h + 28)
+        elif kind in ("setup", "phase", "summary"):
+            spanning_h = max(spanning_h, req_h)
 
     lane_label_lines: List[List[str]] = []
     for i, ln in enumerate(lanes):
@@ -602,6 +761,16 @@ def render_svg(model: Dict[str, Any]) -> str:
         lane_ys.append(cur_y)
         cur_y += lh
     total_lanes_h = cur_y - top
+    if spanning_h:
+        # Spanning setup/phase cards sit at the top and must fit without stretching
+        # to the full lane stack.
+        height_needed = top + spanning_h + 24
+        if height_needed > cur_y + 24:
+            extra = height_needed - (cur_y + 24)
+            if lane_heights:
+                lane_heights[-1] += extra
+                cur_y += extra
+                total_lanes_h = cur_y - top
 
     n_cols = max(1, len(steps))
     width = max(760, label_w + n_cols * col_w + 28)
@@ -627,6 +796,7 @@ def render_svg(model: Dict[str, Any]) -> str:
         '<path d="M 0 0 L 10 5 L 0 10 z" fill="#4f6bed"/></marker></defs>'
     )
     out.append('<rect x="0" y="0" width="' + str(width) + '" height="' + str(height) + '" class="ft-flow-bg" fill="#ffffff"/>')
+    # Title is already shown in the page heading; keep a short chart caption only when standalone SVG is opened.
     out.append('<text x="20" y="34" font-size="17" font-weight="700" fill="#0f172a" class="ft-flow-title">' + e(str(model.get("title", ""))) + "</text>")
     out.append(_render_legend_svg(lang, has_phases, 50))
 
@@ -653,15 +823,18 @@ def render_svg(model: Dict[str, Any]) -> str:
     for col, st in enumerate(steps):
         x = label_w + col * col_w + (col_w - box_w) / 2
         lane_id = st.get("lane")
-        if lane_id in lane_index:
+        kind = st.get("kind")
+        h = float(step_req_h[st["id"]])
+        if lane_id in lane_index and kind not in ("setup", "phase"):
             li = lane_index[lane_id]
             lh = lane_heights[li]
-            h = min(lh - 20, max(step_req_h[st["id"]], 76))
-            y = lane_ys[li] + (lh - h) / 2
+            y = lane_ys[li] + max(10.0, (lh - h) / 2)
+        elif lane_id in lane_index and kind == "phase":
+            li = lane_index[lane_id]
+            y = lane_ys[li] + 10
         else:
             y = top + 12
-            h = max(total_lanes_h - 24, step_req_h[st["id"]])
-        pos[st["id"]] = (x, y, box_w, h)
+        pos[st["id"]] = (x, y, float(box_w), h)
 
     for ed in model.get("edges", []):
         a = pos.get(ed["from"])
@@ -740,6 +913,8 @@ def render_svg(model: Dict[str, Any]) -> str:
             + e(str(kind))
             + '" data-step="'
             + e(str(st["id"]))
+            + '" data-kind="'
+            + e(str(kind or "step"))
             + '"'
             + seq_attr
             + ' tabindex="0" role="button">'
@@ -805,7 +980,7 @@ def render_svg(model: Dict[str, Any]) -> str:
                 + format(x + w / 2, ".1f")
                 + '" y="'
                 + format(y + 22.5, ".1f")
-                + '" font-size="10.5" font-weight="700" fill="#ffffff" text-anchor="middle">'
+                + '" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">'
                 + e(badge_label)
                 + "</text>"
             )
@@ -824,7 +999,9 @@ def render_svg(model: Dict[str, Any]) -> str:
                 + format(anchor_x, ".1f")
                 + '" y="'
                 + format(start_y + i * line_h, ".1f")
-                + '" font-size="12.5" fill="'
+                + '" font-size="'
+                + str(STEP_FONT_PX)
+                + '" fill="'
                 + txt
                 + '"'
                 + weight
