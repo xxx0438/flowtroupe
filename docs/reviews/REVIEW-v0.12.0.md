@@ -6,7 +6,7 @@
 **Review type:** adversarial security review of one-line install, `flowtroupe quickstart`, Docker / GHCR publish, enforcement coverage, and CLI approve/reject tamper halt, plus independent verification  
 **Date:** 2027-01-01 (UTC)
 
-PR #55 (`cursor/quickstart-hang-timeouts-6f11`) was still open at review time and is not included. PR #56 (`8703def`, external checkpoint anchoring) merged to `main` while this review was in progress. The fix branch was rebased onto that tip so the release notes stay complete. This review does not re-audit rollback anchoring. P0-H / P0-I work stayed on separate branches.
+PR #56 (`8703def`, external checkpoint anchoring) and PR #55 (`b7cb7a2`, quickstart CI per-step timeouts) merged to `main` while this review was in progress. The fix branch includes both. This review does not re-audit rollback anchoring. P0-H / P0-I work stayed on separate branches. After #55, CI still bootstraps uv from `astral.sh` with connect and overall timeouts; that download is a CI runner step, not the published FlowTroupe installer.
 
 ## Overall verdict
 
@@ -129,7 +129,7 @@ Environment: virtualenv at `/tmp/flowtroupe-v012-review`, editable install from 
 | Check | Result |
 | --- | --- |
 | Fresh venv `pip install -e '.[dev,postgres]'` | Succeeded; `__version__` 0.12.0 |
-| `pytest -W error --cov=flowtroupe` with Postgres | **523 passed**, **6 skipped**, **91%** coverage (102.07s) after every fix in this review, on the branch rebased onto `8703def` |
+| `pytest -W error --cov=flowtroupe` with Postgres | **526 passed**, **6 skipped**, **91%** coverage (106.72s) after every fix in this review, including PRs #55 and #56 from `main` |
 | `pip install <wheel> && flowtroupe quickstart --no-serve` | Home `0700`, keys `0600`, DB `0600`, bind `127.0.0.1`, password printed once and absent from files, demo labeled fictional, second run reused keys and did not reprint the password |
 | `uvx --from <wheel> flowtroupe quickstart --no-serve` | Console URL `http://127.0.0.1:18772`, fictional demo labeled |
 | `pipx run --spec <wheel> flowtroupe quickstart --no-serve` | Same first-run banner and dry-run MCP snippet |
@@ -155,7 +155,7 @@ Agent MCP tools confirmed in process (23): `ledger_assign_task`, `ledger_registe
 - Public one-liners install whatever PyPI currently serves. At review time that was 0.11.0. The GHCR `quickstart` image is published only on `v*` tags.
 - `docker logs` retains the one-time admin password because it was printed to container stdout. The password is not written into the `/data` volume.
 - GitHub Pages continues to serve the previous installer hashes until this change is on `main` and the Pages workflow deploys `site/`.
-- PR #55 (quickstart CI per-step timeouts) was still open and is not part of this review.
+- PR #55 landed on `main` during this review and is included on the fix branch. CI still installs uv from `astral.sh` with timeouts; the published `install.sh` / `install.ps1` no longer do that.
 - PR #56 landed on `main` during this review. CHANGELOG `[0.12.0]` records that anchoring work. This document does not treat rollback anchoring as independently re-verified.
 - Coverage reports describe declared inventory and observed FlowTroupe entry points. They do not claim OS-level or network-level enforcement.
 - CHANGELOG `[Unreleased]` compare still follows the existing convention while v0.12.0 is untagged.

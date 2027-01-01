@@ -28,6 +28,9 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 Yizhi Liu.
 - Console and agent-report HTTP bind no longer call reverse DNS, so first-run on macOS does not stall on `socket.getfqdn("127.0.0.1")`.
 - Quickstart, init, and key writes use permission helpers that work on Windows, where `chmod(..., follow_symlinks=False)` and `os.fchmod` are unavailable.
 
+### Fixed
+- Quickstart CI steps fail fast with the process log if the console never becomes healthy or the server does not exit after `--serve-seconds`. HTTP server shutdown no longer blocks forever if `serve_forever` has not started. The CI uv bootstrap download uses connect and overall timeouts.
+
 ### Security
 - Quickstart refuses a symlink home, keeps keys at `0600` inside a `0700` directory, prints the generated admin password once, and never writes third-party MCP client configs unless `--install-mcp` is passed. `mcp-config` stays dry-run by default.
 - Supported wrap, hook, MCP, A2A, and SMTP/X helper paths have regression tests that fail if a bypass is neither blocked nor detected. Coverage reports never claim universal enforcement. `fully_governed` requires a declared wrap, execute path, and enforced egress.
