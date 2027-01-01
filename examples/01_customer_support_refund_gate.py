@@ -13,6 +13,8 @@ Then inspect in the read-only local web UI:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
+from pathlib import Path
 from typing import Dict
 
 from flowtroupe.auth import SigningKey
@@ -135,13 +137,35 @@ def run_example(db_path: str = ":memory:") -> Dict[str, object]:
         }
 
 
+
+def _fresh_db_path(db_path: str) -> str:
+    """Return db_path, or a new timestamped path if it already holds a ledger.
+
+    Each example run registers its principals with freshly generated keys, so
+    re-running on an existing ledger would fail with a key mismatch. Choosing a
+    fresh file keeps earlier runs intact and makes re-runs work.
+    """
+    p = Path(db_path)
+    if db_path == ":memory:" or not p.exists() or p.stat().st_size == 0:
+        return db_path
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    candidate = p.with_name(p.stem + "-" + stamp + p.suffix)
+    n = 1
+    while candidate.exists():
+        candidate = p.with_name(p.stem + "-" + stamp + "-" + str(n) + p.suffix)
+        n += 1
+    print(f"{db_path} already exists; writing this run to a fresh ledger: {candidate}")
+    return str(candidate)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Fictional customer-support refund gate example.")
     parser.add_argument("--db", default="./support_refund.db", help="SQLite ledger path.")
     args = parser.parse_args()
-    summary = run_example(args.db)
+    db_path = _fresh_db_path(args.db)
+    summary = run_example(db_path)
     print(f"Fictional customer-support run complete: {summary}")
-    print(f"Inspect in UI: flowtroupe --db {args.db} ui")
+    print(f"Inspect in UI: flowtroupe --db {db_path} ui")
 
 
 if __name__ == "__main__":

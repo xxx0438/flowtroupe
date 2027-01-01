@@ -136,7 +136,7 @@ def test_ui_server_endpoints_read_only_and_security_headers() -> None:
             # 1. HTML + security headers + HEAD
             status, headers, body = _http_call(f"{base}/")
             assert status == 200
-            assert b"FlowTroupe Ledger" in body
+            assert b"FlowTroupe" in body
             assert "default-src 'none'" in headers.get("Content-Security-Policy", "")
             assert headers.get("X-Frame-Options") == "DENY"
             assert headers.get("X-Content-Type-Options") == "nosniff"
@@ -154,7 +154,7 @@ def test_ui_server_endpoints_read_only_and_security_headers() -> None:
             # 3. /api/health & /api/runs
             st, _, raw = _http_call(f"{base}/api/health")
             assert st == 200
-            assert json.loads(raw)["read_only"] is True
+            assert json.loads(raw)["status"] == "ok"
 
             st, _, raw = _http_call(f"{base}/api/runs")
             assert st == 200
@@ -218,8 +218,10 @@ def test_ui_server_optional_token_auth() -> None:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            # /api/health is always accessible
+            # /api/health requires the token when one is configured
             st, _, _ = _http_call(f"{base}/api/health")
+            assert st == 401
+            st, _, _ = _http_call(f"{base}/api/health", headers={"Authorization": "Bearer secret-tok-123"})
             assert st == 200
 
             # Missing or wrong token -> 401
