@@ -1,5 +1,7 @@
 # FlowTroupe
 
+<!-- mcp-name: io.github.xxx0438/flowtroupe -->
+
 **Cryptographically signed execution ledger, fail-closed permission gate, and multi-user RBAC console for multi-agent AI workflows.**
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_3.0--only-blue.svg)](LICENSE)
