@@ -43,6 +43,18 @@ Run the test suite:
 
     pytest -W error::ResourceWarning --cov=flowtroupe
 
+
+## One-Line Framework Adapters
+
+Optional extras keep the core dependency footprint light (`pip install 'flowtroupe[langgraph]'`, `'flowtroupe[crewai]'`, `'flowtroupe[openai-agents]'`, `'flowtroupe[autogen]'`). Every adapter routes side-effecting tool calls through `register_action_draft` + `execute_action` (enforcing human grants and taint rules while leaving human/CI principals ungated).
+
+| Framework | One-line integration | What it captures | Known limits |
+|---|---|---|---|
+| **LangGraph / LangChain** (`flowtroupe[langgraph]`) | `graph.invoke(state, config={"callbacks": [wrap_langgraph(ledger, actor=key, goal_id=goal.goal_id)]})` | Chain/node steps (`on_chain_start`/`end`), side-effect tool gating (`on_tool_start`, raises `ApprovalRequiredError` before execution), tool results/errors (`on_tool_end`/`error`), optional untrusted output tainting. | Only intercepts tools invoked through LangChain/LangGraph callbacks; raw Python side effects inside custom nodes bypass callbacks unless wrapped. |
+| **CrewAI** (`flowtroupe[crewai]`) | `with attach_crewai(ledger, actor=key, goal_id=goal.goal_id): crew.kickoff()` | Global `before_tool_call` (returns `False` or raises on blocked side effects) and `after_tool_call` (records outcomes and optional untrusted tool outputs). | CrewAI hooks are process-global; use the context manager so hooks unregister cleanly. Non-tool LLM prose or direct Python calls outside CrewAI tools are not intercepted. |
+| **OpenAI Agents SDK** (`flowtroupe[openai-agents]`) | `await Runner.run(agent, prompt, hooks=openai_agents_hooks(ledger, actor=key, goal_id=goal.goal_id))` | Agent lifecycle (`on_agent_start`/`end`), cross-agent handoffs (`on_handoff` -> `assign_task`), tool start gating (`on_tool_start`), and tool end results (`on_tool_end`). | `RunHooks.on_tool_start` receives `RunContextWrapper` rather than parsed tool kwargs unless surfaced on `context`; custom `target_extractor` or `side_effect_tools` lets callers refine target matching. |
+| **AutoGen Core** (`flowtroupe[autogen]`) | `SingleThreadedAgentRuntime(intervention_handlers=[autogen_intervention(ledger, actor=key, goal_id=goal.goal_id)])` | Inter-agent sends/publishes (`on_send`/`on_publish` -> `assign_task` handoffs), side-effect message gating (returns `DropMessage` or raises `ApprovalRequiredError`), and responses (`on_response`). | Gates messages carrying a `tool_name` attribute/key; arbitrary opaque messages without `tool_name` are recorded as handoffs rather than blocked as side effects. |
+
 ## CLI Overview
 
 - 'flowtroupe init' — Initialize a SQLite ledger
@@ -88,6 +100,8 @@ Bound to a registered **human** principal's Ed25519 key:
 - **防篡改账本与外部锚定校验点**：SQLite 'BEFORE UPDATE/DELETE' 触发器保护 'events' 与 'checkpoints' 表；'flowtroupe verify' 强制要求**每一条**事件携带合法 Ed25519 签名并校验角色权限（人类专属操作与校验点仅接受已登记人类签名），对全部状态表与审计列（'principals'/'permissions'/'actions' 含 'content_json'/'receipt_json'、'approvals' 含 'reason'/'expires_at'、'tasks'/'handoffs'/'decisions'/'outcomes'/'usage_costs'/'goal_budgets'）做全字段回放一致性校验，配合外部锚定的人类签名校验点防回滚/截断。
 - **安全边界与路线图说明**：私钥由 'flowtroupe keygen' 以 '0o600' 权限保存（拒绝符号链接）且永不写入日志，新建 SQLite 账本文件默认权限为 '0o600' 且拒绝符号链接数据库路径；单机 SQLite 触发器与 'sqlite_sequence' 仅作为本地自检，无法单独阻止拥有宿主机写权限的攻击者整库替换或重置序列，需将人类签名校验点导出到外部不可变存储并配合 'flowtroupe verify --checkpoint-file' 验证。'0.4.5' 已包含不可信输入/提示注入污点追踪（可配置权限要求未受污染输入，受污染动作回退至人类审批）、凭证引用使用日志（绝不记录明文密钥）、共享内存写入/读取溯源（内容哈希与父级血缘）、SIEM OCSF JSONL 导出（'flowtroupe export-siem'）、带因果链及验链状态的事件时间线重放、共享内存签名回滚（`flowtroupe memory-rollback` / `ledger_rollback_memory` / `admin_rollback_memory`, `admin_clear_principal_taint`，人类可回滚并恢复干净状态，agent 仅可在授权范围内回滚自身写入且保持污点粘性）以及只读反事实闸门推演（`flowtroupe counterfactual` / `ledger_counterfactual_replay`，与实时闸门共用同一污点引擎，不执行任何副作用）（'flowtroupe timeline'）。
 - **反事实假设与写入归属**：`grant_overrides` 支持修改 `agent_id`、`action`、`target_pattern`、`require_untainted`、`expires_at` 和 `revoked`；不支持的覆盖字段或未知的动作、权限、输入、记忆标识会引发 `ValueError`。智能体只能为自己发起或分配给自己的任务记录成本、结果、凭证使用、BoxRouter 执行记录和决策引用，并且只能记录归属于自身的成本；人类和 CI 可以将成本归属于其他主体。任务及其祖先任务的污点会被缓存，并在输入、记忆、任务交接或任务层级发生变化时更新。
+
+- **一线框架单行适配器**：通过可选扩展 `flowtroupe[langgraph]`、`flowtroupe[crewai]`、`flowtroupe[openai-agents]`、`flowtroupe[autogen]` 接入各框架回调/钩子，自动记录步骤、交接与工具结果，并将副作用工具调用统一送入 FlowTroupe 权限审批闸门（人类与 CI 不受拦截；未通过框架钩子直接执行的原生 Python 调用不在拦截范围内）。
 
 ## MCP directories
 

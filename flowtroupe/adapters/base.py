@@ -1,0 +1,241 @@
+# Copyright (C) 2027 MachineryAEO.
+# SPDX-License-Identifier: AGPL-3.0-only
+
+"""Shared adapter bridge connecting external agent frameworks to FlowTroupe's RunLedger."""
+
+from __future__ import annotations
+
+import json
+import secrets
+from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Set, Tuple
+
+from flowtroupe.auth import SigningKey
+from flowtroupe.errors import ApprovalRequiredError
+from flowtroupe.ledger import RunLedger
+from flowtroupe.models import Action, ActionType, InputSourceType, Task, TaskStatus
+
+DEFAULT_SIDE_EFFECT_TOOLS: Dict[str, ActionType] = {
+    "send_email": ActionType.EMAIL,
+    "email": ActionType.EMAIL,
+    "send_message": ActionType.DM,
+    "post_message": ActionType.POST,
+    "slack_post": ActionType.POST,
+    "webhook": ActionType.WEBHOOK,
+    "call_webhook": ActionType.WEBHOOK,
+    "http_post": ActionType.API_WRITE,
+    "api_write": ActionType.API_WRITE,
+    "create_ticket": ActionType.TICKET,
+    "issue_refund": ActionType.OTHER,
+    "refund": ActionType.OTHER,
+    "publish": ActionType.POST,
+    "publish_post": ActionType.POST,
+    "delete_file": ActionType.OTHER,
+    "file_delete": ActionType.OTHER,
+    "write_file": ActionType.OTHER,
+    "db_write": ActionType.API_WRITE,
+}
+
+
+def _extract_target(tool_name: str, tool_input: Any) -> str:
+    """Best-effort target extraction from tool arguments for permission matching."""
+    if isinstance(tool_input, Mapping):
+        for key in (
+            "target",
+            "to",
+            "recipient",
+            "email",
+            "url",
+            "endpoint",
+            "channel",
+            "path",
+            "file_path",
+            "order_id",
+            "customer_id",
+            "resource",
+        ):
+            val = tool_input.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    if isinstance(tool_input, str) and tool_input.strip():
+        text = tool_input.strip()
+        if text.startswith("{"):
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, Mapping):
+                    return _extract_target(tool_name, parsed)
+            except Exception:
+                pass
+        return text[:200]
+    return f"tool:{tool_name}"
+
+
+def _normalize_side_effect_tools(
+    side_effect_tools: Optional[Mapping[str, ActionType | str] | Sequence[str]],
+) -> Dict[str, ActionType]:
+    if side_effect_tools is None:
+        return dict(DEFAULT_SIDE_EFFECT_TOOLS)
+    out: Dict[str, ActionType] = {}
+    if isinstance(side_effect_tools, Mapping):
+        for name, atype in side_effect_tools.items():
+            out[str(name).strip().lower()] = ActionType(atype)
+    else:
+        for name in side_effect_tools:
+            key = str(name).strip().lower()
+            out[key] = DEFAULT_SIDE_EFFECT_TOOLS.get(key, ActionType.OTHER)
+    return out
+
+
+class AdapterBridge:
+    """Framework-agnostic bridge that records steps, handoffs, and gated tool calls in RunLedger.
+
+    All side-effecting tool calls are drafted via register_action_draft and evaluated by
+    execute_action (respecting human grants, taint rules, and human/CI ungated design).
+    """
+
+    def __init__(
+        self,
+        ledger: RunLedger,
+        *,
+        actor: SigningKey,
+        goal_id: str,
+        task_id: Optional[str] = None,
+        side_effect_tools: Optional[Mapping[str, ActionType | str] | Sequence[str]] = None,
+        target_extractor: Optional[Callable[[str, Any], str]] = None,
+        taint_tool_outputs: bool = False,
+        untrusted_tools: Optional[Sequence[str]] = None,
+    ) -> None:
+        self.ledger = ledger
+        self.actor = actor
+        self.goal_id = goal_id
+        self.side_effect_tools: Dict[str, ActionType] = _normalize_side_effect_tools(
+            side_effect_tools
+        )
+        self.target_extractor = target_extractor or _extract_target
+        self.taint_tool_outputs = taint_tool_outputs
+        self.untrusted_tools: Set[str] = {
+            str(t).strip().lower() for t in (untrusted_tools or ())
+        }
+        self._current_task_id: Optional[str] = task_id
+        self.recorded_actions: list[Action] = []
+        self.blocked_actions: list[Tuple[str, str]] = []
+        self.recorded_handoffs: list[Task] = []
+
+    def ensure_task(self, title: str = "framework-run", *, parent_task_id: Optional[str] = None) -> str:
+        """Ensure an active task exists in the ledger for this adapter session."""
+        if self._current_task_id is not None:
+            return self._current_task_id
+        t, _, _ = self.ledger.assign_task(
+            goal_id=self.goal_id,
+            from_principal_id=self.actor.principal_id,
+            to_principal_id=self.actor.principal_id,
+            parent_task_id=parent_task_id,
+            idempotency_key=f"adapter-{secrets.token_hex(6)}",
+            title=title,
+            actor=self.actor,
+        )
+        self._current_task_id = t.task_id
+        return t.task_id
+
+    @property
+    def current_task_id(self) -> Optional[str]:
+        return self._current_task_id
+
+    def is_side_effect_tool(self, tool_name: str) -> bool:
+        return tool_name.strip().lower() in self.side_effect_tools
+
+    def action_type_for_tool(self, tool_name: str) -> ActionType:
+        return self.side_effect_tools.get(tool_name.strip().lower(), ActionType.OTHER)
+
+    def record_step(
+        self,
+        step_name: str,
+        *,
+        status: TaskStatus = TaskStatus.IN_PROGRESS,
+        note: str = "",
+        task_id: Optional[str] = None,
+    ) -> Task:
+        """Record an agent step as a signed task status transition."""
+        tid = task_id or self.ensure_task(title=step_name)
+        return self.ledger.update_task_status(
+            tid, status, note=note or f"step:{step_name}", actor=self.actor
+        )
+
+    def record_handoff(
+        self,
+        *,
+        to_principal_id: str,
+        title: str,
+        parent_task_id: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> Task:
+        """Record a cross-agent handoff via RunLedger.assign_task (with dedup & trace propagation)."""
+        parent = parent_task_id or self._current_task_id
+        task, _, _ = self.ledger.assign_task(
+            goal_id=self.goal_id,
+            from_principal_id=self.actor.principal_id,
+            to_principal_id=to_principal_id,
+            parent_task_id=parent,
+            idempotency_key=idempotency_key or f"hof-{secrets.token_hex(6)}",
+            title=title,
+            payload=payload,
+            actor=self.actor,
+        )
+        self.recorded_handoffs.append(task)
+        return task
+
+    def gate_tool_call(
+        self,
+        tool_name: str,
+        tool_input: Any,
+        *,
+        task_id: Optional[str] = None,
+    ) -> Optional[Action]:
+        """Draft and gate a side-effecting tool call; non-side-effect calls return None."""
+        tid = task_id or self.ensure_task(title=f"tool:{tool_name}")
+        if not self.is_side_effect_tool(tool_name):
+            return None
+        action_type = self.action_type_for_tool(tool_name)
+        target = self.target_extractor(tool_name, tool_input)
+        draft = self.ledger.register_action_draft(
+            task_id=tid,
+            action_type=action_type,
+            action_label=tool_name.strip().lower(),
+            target=target,
+            content={"tool": tool_name, "input": tool_input},
+            actor=self.actor,
+        )
+        try:
+            executed = self.ledger.execute_action(draft.action_id, actor=self.actor)
+        except ApprovalRequiredError as exc:
+            self.blocked_actions.append((tool_name, str(exc)))
+            raise
+        self.recorded_actions.append(executed)
+        return executed
+
+    def record_tool_result(
+        self,
+        tool_name: str,
+        result: Any,
+        *,
+        task_id: Optional[str] = None,
+        is_error: bool = False,
+    ) -> None:
+        """Record tool output as untrusted input (when configured) and/or downstream outcome."""
+        tid = task_id or self.ensure_task(title=f"tool:{tool_name}")
+        low = tool_name.strip().lower()
+        if self.taint_tool_outputs or low in self.untrusted_tools:
+            self.ledger.record_input(
+                task_id=tid,
+                source_type=InputSourceType.UNTRUSTED,
+                source_label=f"tool:{tool_name}",
+                content=result if isinstance(result, (str, dict, list, int, float, bool)) else str(result),
+                actor=self.actor,
+            )
+        self.ledger.record_outcome(
+            task_id=tid,
+            outcome_type="tool_error" if is_error else "tool_result",
+            source=f"adapter:{tool_name}",
+            labels={"tool": tool_name, "error": is_error},
+            actor=self.actor,
+        )

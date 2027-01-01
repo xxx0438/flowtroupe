@@ -8,7 +8,7 @@ FlowTroupe is licensed under AGPL-3.0-only, Copyright (C) 2027 MachineryAEO.
 
 ## [Unreleased]
 
-- _No unreleased changes yet._
+- **One-line framework adapters**: Added optional extras `flowtroupe[langgraph]`, `flowtroupe[crewai]`, `flowtroupe[openai-agents]`, and `flowtroupe[autogen]` (`flowtroupe.adapters`) sharing `AdapterBridge` to record steps, handoffs, tool results, and gate side-effecting tool calls through `RunLedger`.
 
 ## [0.4.5] - 2027-01-01
 
