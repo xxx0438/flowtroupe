@@ -191,6 +191,14 @@ FOR EACH ROW EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
             """CREATE TRIGGER trg_anchor_receipts_no_truncate
 BEFORE TRUNCATE ON anchor_receipts
 FOR EACH STATEMENT EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
+            "DROP TRIGGER IF EXISTS trg_checkpoint_timestamps_no_mutation ON checkpoint_timestamps",
+            """CREATE TRIGGER trg_checkpoint_timestamps_no_mutation
+BEFORE UPDATE OR DELETE ON checkpoint_timestamps
+FOR EACH ROW EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
+            "DROP TRIGGER IF EXISTS trg_checkpoint_timestamps_no_truncate ON checkpoint_timestamps",
+            """CREATE TRIGGER trg_checkpoint_timestamps_no_truncate
+BEFORE TRUNCATE ON checkpoint_timestamps
+FOR EACH STATEMENT EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
             "DROP TRIGGER IF EXISTS trg_user_audit_no_mutation ON user_audit_log",
             """CREATE TRIGGER trg_user_audit_no_mutation
 BEFORE UPDATE OR DELETE ON user_audit_log
@@ -494,10 +502,13 @@ class PostgresStorage:
             (checkpoint_id, backend, json.dumps(receipt, sort_keys=True), published_at),
         )
 
+    save_checkpoint_timestamp = SQLiteStorage.save_checkpoint_timestamp
+    list_checkpoint_timestamps = SQLiteStorage.list_checkpoint_timestamps
     _reconcile_tables = SQLiteStorage._reconcile_tables
     _cached_event_signature_ok = SQLiteStorage._cached_event_signature_ok
     _verify_single_checkpoint = SQLiteStorage._verify_single_checkpoint
     verify_chain = SQLiteStorage.verify_chain
+    _verify_chain_locked = SQLiteStorage._verify_chain_locked
     verify_chain_for_write = SQLiteStorage.verify_chain_for_write
     _clear_write_integrity_cache = SQLiteStorage._clear_write_integrity_cache
     _remember_write_events = SQLiteStorage._remember_write_events

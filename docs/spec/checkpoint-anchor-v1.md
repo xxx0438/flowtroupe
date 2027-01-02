@@ -21,7 +21,7 @@ The file contains:
 - `public_keys`: public-key history replayed from signed `principal.registered` / `principal.kind_changed` events at publish time
 - `published_at`: application timestamp of the publish
 - `timestamps`: `created_at` is `signed_application`; `published_at` is `application`; both have `trusted: false`
-- `independent_timestamp`: `null` (the directory backend does not call an RFC 3161 TSA)
+- `independent_timestamp`: `null`, or a `flowtroupe-rfc3161-v1` token record when `timestamping.tsa_urls` obtained a token for this checkpoint. The directory backend stores the token. It does not contact a TSA. `anchoring.backend: rfc3161_tsa` remains unimplemented: a TSA signs a digest and stores nothing
 
 The directory must live outside the database rollback domain. This backend is **not** write-once storage. A host administrator who can write the directory can still delete files.
 
@@ -59,6 +59,6 @@ When `anchoring.required` is true, `execute_action` and other protected writes f
 
 1. **Application** — exporter or publish clocks. Not trusted.
 2. **Signed application** — a signer asserted the time inside a signed payload.
-3. **Independent** — witnessed by a timestamp authority. Not provided by the directory backend.
+3. **Independent** — the `genTime` of an RFC 3161 token that verifies against a TSA certificate the auditor trusts. The token is optional. See [`audit-package-v1.md`](audit-package-v1.md).
 
-Reports must not label an application or signed application timestamp as trusted.
+Reports must not label an application or signed application timestamp as trusted. An attached token counts only after offline verification.

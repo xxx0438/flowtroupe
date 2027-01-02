@@ -61,3 +61,4 @@ An optional outbound egress gateway is not implemented. See [`egress-gateway-fea
 - [`threat-model.md`](threat-model.md)
 - [`../strategy/architecture-gaps.md`](../strategy/architecture-gaps.md)
 - [`../strategy/roadmap.md`](../strategy/roadmap.md)
+- [`../compliance/evidence-mapping.md`](../compliance/evidence-mapping.md)

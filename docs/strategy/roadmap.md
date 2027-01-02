@@ -164,7 +164,7 @@ P0-A through P0-D landed as one enforcement-coverage slice: schema, inventory, r
 ### Trusted timestamps
 
 - Label times as application, signed, or independent
-- Optional RFC 3161 TSA client
+- Optional RFC 3161 TSA client (implemented, off by default; see `timestamping` in operator config)
 - Never display application time as TSA time
 
 ### Deep lineage

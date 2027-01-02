@@ -3,17 +3,22 @@
 
 # Reference single-file verifier for auditors.
 # This file is intentionally self-contained: Python 3.11+ stdlib + cryptography.
+# asn1crypto is needed only to check RFC 3161 timestamps (--tsa-ca).
 # Keep it equivalent to flowtroupe_verify.py. Run:
 #   python3 tools/flowtroupe_audit_verify.py ./audit-package --json
 """Standalone FlowTroupe audit-package verifier.
 
 This module is intentionally independent of the FlowTroupe application, ledger
 database, and console. Runtime dependencies: Python 3.11+ standard library and
-``cryptography`` (Ed25519). An auditor can also run the equivalent single-file
-reference verifier at ``tools/flowtroupe_audit_verify.py``.
+``cryptography`` (Ed25519). Checking RFC 3161 timestamps also needs
+``asn1crypto`` and ``cryptography`` 49 or later. Both are loaded only when the
+auditor supplies trusted TSA certificates. An auditor can also run the
+equivalent single-file reference verifier at ``tools/flowtroupe_audit_verify.py``.
 
 Application timestamps in a package are never treated as independently trusted
-time. Signed timestamps prove only that a signer asserted that time.
+time. Signed timestamps prove only that a signer asserted that time. The only
+independently attested time is the genTime of an RFC 3161 token that verifies
+against a TSA certificate the auditor chose to trust.
 """
 
 from __future__ import annotations
@@ -22,16 +27,33 @@ import argparse
 import base64
 import hashlib
 import json
+import re
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+import cryptography
+from cryptography import x509
 from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from cryptography.x509.oid import ExtendedKeyUsageOID
 
 FORMAT_ID = "flowtroupe-audit-v1"
 FORMAT_VERSION = 1
+TIMESTAMP_FORMAT_ID = "flowtroupe-rfc3161-v1"
+TIMESTAMP_FORMAT_VERSION = 1
+MAX_TIMESTAMP_TOKEN_BYTES = 64 * 1024
+MAX_TIMESTAMP_CERTIFICATES = 16
+MAX_TIMESTAMP_CHAIN_DEPTH = 5
+# Older releases can hang while building a path from a hostile certificate bag (CVE-2026-69249).
+MIN_TIMESTAMP_CRYPTOGRAPHY = 49
+# SHA-1 is excluded: a chosen-prefix collision would let a holder of one genuine
+# token swap in signed content with an earlier genTime.
+TIMESTAMP_HASHES = {"sha256": hashes.SHA256, "sha384": hashes.SHA384, "sha512": hashes.SHA512}
 GENESIS_HASH = "sha256:" + ("0" * 64)
 ED25519_PREFIX = "ed25519:"
 REQUIRED_FILES = (
@@ -263,6 +285,14 @@ class Finding:
 
     def as_dict(self) -> Dict[str, str]:
         return {"code": self.code, "message": self.message}
+
+
+class TimestampError(ValueError):
+    """An RFC 3161 token was not accepted. ``code`` is a stable finding code."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def _is_regular_file(path: Path) -> bool:
@@ -718,7 +748,369 @@ def verify_approvals(
             )
 
 
-def timestamp_notes(manifest: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+def checkpoint_timestamp_digest(checkpoint: Mapping[str, Any]) -> str:
+    """Digest that a checkpoint's RFC 3161 token covers.
+
+    The Ed25519 signature is included, so the token also shows that the signature
+    existed by genTime. A signing key stolen later cannot backdate a checkpoint.
+    """
+    return sha256_bytes(
+        canonical_json_bytes(
+            {**checkpoint_signing_payload(checkpoint), "signature": checkpoint["signature"]}
+        )
+    )
+
+
+def load_trust_anchors(path: str | Path) -> List[x509.Certificate]:
+    """Load trusted TSA certificates from a PEM file. Every certificate is a trust anchor."""
+    try:
+        return x509.load_pem_x509_certificates(Path(path).read_bytes())
+    except ValueError as exc:
+        raise ValueError("No usable PEM certificate in the trusted TSA file: " + str(path)) from exc
+
+
+def timestamp_token_bytes(record: Any, *, subject: str, digest: str) -> bytes:
+    """Return the DER token from a stored record. Its other fields are unauthenticated hints."""
+    if (
+        not isinstance(record, dict)
+        or record.get("format") != TIMESTAMP_FORMAT_ID
+        or record.get("format_version") != TIMESTAMP_FORMAT_VERSION
+    ):
+        raise TimestampError("timestamp_invalid", "timestamp record is not " + TIMESTAMP_FORMAT_ID + " version 1")
+    if record.get("subject") != subject or record.get("digest") != digest:
+        raise TimestampError("timestamp_mismatch", "timestamp record was issued for different data")
+    try:
+        return base64.b64decode(record["token"], validate=True)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise TimestampError("timestamp_invalid", "timestamp record has no base64 token") from exc
+
+
+def require_timestamp_support() -> None:
+    """Raise TimestampError when the optional RFC 3161 dependencies are missing or too old."""
+    try:
+        import asn1crypto.tsp  # noqa: F401
+    except ImportError as exc:
+        raise TimestampError(
+            "timestamp_unsupported", "checking RFC 3161 timestamps needs the asn1crypto package"
+        ) from exc
+    if int(cryptography.__version__.split(".")[0]) < MIN_TIMESTAMP_CRYPTOGRAPHY:
+        raise TimestampError(
+            "timestamp_unsupported",
+            "checking RFC 3161 timestamps needs cryptography "
+            + str(MIN_TIMESTAMP_CRYPTOGRAPHY)
+            + " or later, found "
+            + cryptography.__version__,
+        )
+
+
+def verify_timestamp_token(
+    token: bytes,
+    digest: str,
+    trust_anchors: Sequence[x509.Certificate],
+    *,
+    nonce: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Verify a DER RFC 3161 TimeStampToken over ``digest`` and return what it attests.
+
+    Trust anchors are mandatory and nothing is returned until every check has
+    passed, so no caller can read a time from an untrusted token. Certificate
+    revocation is not checked. Raises TimestampError.
+    """
+    require_timestamp_support()
+    if len(token) > MAX_TIMESTAMP_TOKEN_BYTES:
+        raise TimestampError("timestamp_invalid", "token is larger than " + str(MAX_TIMESTAMP_TOKEN_BYTES) + " bytes")
+    try:
+        info, signer, intermediates = _open_timestamp_token(token, trust_anchors)
+        gen_time = _timestamp_gen_time(info)
+        imprint = info["message_imprint"]
+        covers = imprint["hash_algorithm"]["algorithm"].native + ":" + imprint["hashed_message"].native.hex()
+        token_nonce = info["nonce"].native
+        facts = {
+            "gen_time": gen_time.isoformat().replace("+00:00", "Z"),
+            "accuracy_seconds": _timestamp_accuracy(info),
+            "tsa": signer.subject.rfc4514_string(),
+            "policy": info["policy"].dotted,
+            "serial_number": str(info["serial_number"].native),
+        }
+    except TimestampError:
+        raise
+    except InvalidSignature as exc:
+        raise TimestampError("timestamp_invalid", "token signature does not verify") from exc
+    except Exception as exc:
+        # asn1crypto parses lazily, so malformed input can raise almost anything above.
+        raise TimestampError("timestamp_invalid", "token is malformed (" + type(exc).__name__ + ")") from exc
+    if covers != digest:
+        raise TimestampError("timestamp_mismatch", "token is genuine but covers different data")
+    if nonce is not None and token_nonce != nonce:
+        raise TimestampError("timestamp_invalid", "token does not answer this request (nonce mismatch)")
+    _require_trusted_tsa(signer, intermediates, trust_anchors, gen_time)
+    return facts
+
+
+def _open_timestamp_token(
+    token: bytes, trust_anchors: Sequence[x509.Certificate]
+) -> Tuple[Any, x509.Certificate, List[x509.Certificate]]:
+    """Check the CMS signature and return (TSTInfo, signer, other embedded certificates).
+
+    This shows only that the signer's key signed the content. Whether the signer
+    is trusted is decided separately, from the same certificate object.
+    """
+    from asn1crypto import cms, tsp
+    from asn1crypto import x509 as asn1_x509
+
+    content_info = cms.ContentInfo.load(token, strict=True)
+    if content_info["content_type"].native != "signed_data":
+        raise TimestampError("timestamp_invalid", "token is not CMS SignedData")
+    signed_data = content_info["content"]
+    encapsulated = signed_data["encap_content_info"]
+    if encapsulated["content_type"].native != "tst_info" or len(signed_data["signer_infos"]) != 1:
+        raise TimestampError("timestamp_invalid", "token must hold one TSTInfo with exactly one signature")
+    content = bytes(encapsulated["content"])
+    signer_info = signed_data["signer_infos"][0]
+
+    attributes: Dict[str, List[Any]] = {}
+    for attribute in signer_info["signed_attrs"]:
+        attributes.setdefault(attribute["type"].native, []).extend(attribute["values"])
+
+    digest_name = signer_info["digest_algorithm"]["algorithm"].native
+    algorithm = signer_info["signature_algorithm"]
+    scheme = algorithm.signature_algo
+    # Plain rsaEncryption names no hash of its own; CMS then uses the digest algorithm.
+    signature_hash = digest_name if algorithm["algorithm"].native == "rsassa_pkcs1v15" else algorithm.hash_algo
+    for name in (digest_name, signature_hash):
+        if name not in TIMESTAMP_HASHES:
+            raise TimestampError("timestamp_invalid", "token is signed with " + repr(name) + "; SHA-256 or stronger is required")
+    if (
+        _signed_attribute(attributes, "content_type").native != "tst_info"
+        or _signed_attribute(attributes, "message_digest").native != hashlib.new(digest_name, content).digest()
+    ):
+        raise TimestampError("timestamp_invalid", "token content does not match its signed digest")
+
+    embedded = [choice.chosen.dump() for choice in signed_data["certificates"] if choice.name == "certificate"]
+    if len(embedded) > MAX_TIMESTAMP_CERTIFICATES:
+        raise TimestampError("timestamp_invalid", "token embeds more than " + str(MAX_TIMESTAMP_CERTIFICATES) + " certificates")
+    signer_der = _signing_certificate(
+        attributes, [*embedded, *(anchor.public_bytes(Encoding.DER) for anchor in trust_anchors)]
+    )
+    signer_id = signer_info["sid"]
+    asn1_signer = asn1_x509.Certificate.load(signer_der)
+    if signer_id.name == "issuer_and_serial_number":
+        identified = (
+            asn1_signer.issuer == signer_id.chosen["issuer"]
+            and asn1_signer.serial_number == signer_id.chosen["serial_number"].native
+        )
+    else:
+        identified = asn1_signer.key_identifier == signer_id.chosen.native
+    if not identified:
+        raise TimestampError("timestamp_invalid", "token names a different signer than its signed certificate hash")
+
+    signer = x509.load_der_x509_certificate(signer_der)
+    key = signer.public_key()
+    signature = signer_info["signature"].native
+    # CMS signs the attributes under a SET OF tag, not the [0] tag they are sent with.
+    signed_bytes = b"\x31" + signer_info["signed_attrs"].dump()[1:]
+    chosen_hash = TIMESTAMP_HASHES[signature_hash]()
+    if scheme == "ecdsa" and isinstance(key, ec.EllipticCurvePublicKey):
+        key.verify(signature, signed_bytes, ec.ECDSA(chosen_hash))
+    elif scheme == "rsassa_pkcs1v15" and isinstance(key, rsa.RSAPublicKey):
+        key.verify(signature, signed_bytes, padding.PKCS1v15(), chosen_hash)
+    elif scheme == "rsassa_pss" and isinstance(key, rsa.RSAPublicKey):
+        parameters = algorithm["parameters"]
+        mask_hash = TIMESTAMP_HASHES[parameters["mask_gen_algorithm"]["parameters"]["algorithm"].native]()
+        pss = padding.PSS(mgf=padding.MGF1(mask_hash), salt_length=parameters["salt_length"].native)
+        key.verify(signature, signed_bytes, pss, chosen_hash)
+    else:
+        raise TimestampError("timestamp_invalid", "token uses an unsupported signature algorithm: " + scheme)
+
+    intermediates = []
+    for der in embedded:
+        try:
+            intermediates.append(x509.load_der_x509_certificate(der))
+        except (ValueError, x509.InvalidVersion, Warning):
+            continue  # Leaving out an unreadable extra certificate can only make the path harder to build.
+    info = tsp.TSTInfo.load(content, strict=True)
+    if info["version"].native != "v1" or any(extension["critical"].native for extension in info["extensions"]):
+        raise TimestampError("timestamp_invalid", "token uses an unsupported TSTInfo version or critical extension")
+    return info, signer, intermediates
+
+
+def _signed_attribute(attributes: Mapping[str, Sequence[Any]], name: str) -> Any:
+    values = attributes.get(name, ())
+    if len(values) != 1:
+        raise TimestampError("timestamp_invalid", "token must sign exactly one " + name + " attribute")
+    return values[0]
+
+
+def _signing_certificate(attributes: Mapping[str, Sequence[Any]], candidates: Sequence[bytes]) -> bytes:
+    """Pick the signer by the ESSCertID hash, which the token's signature covers.
+
+    The CMS signer identifier is not signed. Choosing by it alone would let an
+    added decoy certificate pass the trust checks for someone else's signature.
+    """
+    wanted = []
+    if "signing_certificate" in attributes:
+        # RFC 2634 fixes SHA-1 here. It only identifies a certificate under a SHA-2 signature.
+        cert_id = _signed_attribute(attributes, "signing_certificate")["certs"][0]
+        wanted.append(("sha1", cert_id["cert_hash"].native))
+    if "signing_certificate_v2" in attributes:
+        cert_id = _signed_attribute(attributes, "signing_certificate_v2")["certs"][0]
+        wanted.append((cert_id["hash_algorithm"]["algorithm"].native, cert_id["cert_hash"].native))
+        if wanted[-1][0] not in TIMESTAMP_HASHES:
+            raise TimestampError("timestamp_invalid", "token identifies its signer with a weak hash")
+    if not wanted:
+        raise TimestampError("timestamp_invalid", "token does not sign the identity of its certificate")
+    for der in candidates:
+        if all(hashlib.new(name, der).digest() == expected for name, expected in wanted):
+            return der
+    raise TimestampError("timestamp_invalid", "token does not include the certificate that signed it")
+
+
+def _timestamp_gen_time(info: Any) -> datetime:
+    # RFC 3161 requires UTC with seconds. asn1crypto also accepts local and truncated forms.
+    if not re.fullmatch(rb"\d{14}(\.\d+)?Z", info["gen_time"].contents):
+        raise TimestampError("timestamp_invalid", "token genTime is not a UTC time with seconds")
+    return info["gen_time"].native
+
+
+def _timestamp_accuracy(info: Any) -> Optional[float]:
+    accuracy = info["accuracy"].native
+    if accuracy is None:
+        return None
+    return (
+        (accuracy["seconds"] or 0) + (accuracy["millis"] or 0) / 1000 + (accuracy["micros"] or 0) / 1_000_000
+    )
+
+
+def _require_trusted_tsa(
+    signer: x509.Certificate,
+    intermediates: Sequence[x509.Certificate],
+    trust_anchors: Sequence[x509.Certificate],
+    gen_time: datetime,
+) -> None:
+    """Require a path from the signer to a trust anchor that was valid at genTime."""
+    from cryptography.x509 import verification
+
+    def only_timestamping(_policy: Any, _cert: Any, usage: Any) -> None:
+        if list(usage) != [ExtendedKeyUsageOID.TIME_STAMPING]:
+            raise ValueError("certificate is not dedicated to time stamping")
+
+    def may_sign(_policy: Any, _cert: Any, usage: Any) -> None:
+        if usage is not None and not (usage.digital_signature or usage.content_commitment):
+            raise ValueError("certificate may not sign data")
+
+    def is_ca(_policy: Any, _cert: Any, constraints: Any) -> None:
+        if not constraints.ca:
+            raise ValueError("issuer is not a CA")
+
+    def may_issue(_policy: Any, _cert: Any, usage: Any) -> None:
+        if usage is not None and not usage.key_cert_sign:
+            raise ValueError("issuer may not sign certificates")
+
+    def may_issue_timestamping(_policy: Any, _cert: Any, usage: Any) -> None:
+        if usage is not None and not {
+            ExtendedKeyUsageOID.TIME_STAMPING,
+            ExtendedKeyUsageOID.ANY_EXTENDED_KEY_USAGE,
+        } & set(usage):
+            raise ValueError("issuer may not issue time-stamping certificates")
+
+    any_criticality = verification.Criticality.AGNOSTIC
+    signer_policy = (
+        verification.ExtensionPolicy.permit_all()
+        .require_present(x509.ExtendedKeyUsage, verification.Criticality.CRITICAL, only_timestamping)
+        .may_be_present(x509.KeyUsage, any_criticality, may_sign)
+    )
+    issuer_policy = (
+        verification.ExtensionPolicy.permit_all()
+        .require_present(x509.BasicConstraints, any_criticality, is_ca)
+        .may_be_present(x509.KeyUsage, any_criticality, may_issue)
+        .may_be_present(x509.ExtendedKeyUsage, any_criticality, may_issue_timestamping)
+    )
+    builder = (
+        verification.PolicyBuilder()
+        .store(verification.Store(list(trust_anchors)))
+        .time(gen_time)
+        .max_chain_depth(MAX_TIMESTAMP_CHAIN_DEPTH)
+        .extension_policies(ca_policy=issuer_policy, ee_policy=signer_policy)
+    )
+    try:
+        builder.build_client_verifier().verify(signer, list(intermediates))
+    except verification.VerificationError as exc:
+        raise TimestampError(
+            "timestamp_untrusted",
+            "TSA certificate " + repr(signer.subject.rfc4514_string())
+            + " has no valid path to a trusted certificate at genTime: " + str(exc),
+        ) from exc
+
+
+def check_timestamps(
+    claims: Sequence[Tuple[Dict[str, Any], str, Any]],
+    trust_anchors: Optional[Sequence[x509.Certificate]],
+    findings: List[Finding],
+) -> List[Dict[str, Any]]:
+    """Check stored token records. Each claim is (description, expected digest, record or None)."""
+    results = []
+    for description, digest, record in claims:
+        if record is None:
+            continue
+        result = {**description, "digest": digest, "status": "not_verified"}
+        try:
+            token = timestamp_token_bytes(record, subject=description["subject"], digest=digest)
+            if trust_anchors is not None:
+                result.update(verify_timestamp_token(token, digest, trust_anchors))
+                result["status"] = "verified"
+        except TimestampError as exc:
+            result["status"] = "invalid"
+            _fail(findings, exc.code, _timestamp_label(description) + ": " + str(exc))
+        results.append(result)
+    return results
+
+
+def _timestamp_label(description: Mapping[str, Any]) -> str:
+    if description["subject"] == "checkpoint":
+        return str(description["source"]) + " checkpoint " + str(description["checkpoint_id"]) + " timestamp"
+    return "audit package timestamp"
+
+
+def summarize_timestamps(tokens: Sequence[Mapping[str, Any]], event_count: int) -> Dict[str, Any]:
+    """Describe independently attested time. Only verified tokens count."""
+    verified = [token for token in tokens if token["status"] == "verified"]
+    attested = max((token["event_count"] for token in verified), default=0)
+    if not tokens:
+        status = "no_trusted_timestamp"
+        text = "No trusted timestamp. There is no RFC 3161 token, so no time here is independently attested."
+    elif len(verified) < len(tokens):
+        status = "invalid" if any(token["status"] == "invalid" for token in tokens) else "not_verified"
+        text = "No trusted timestamp. " + (
+            "An RFC 3161 token is present but failed verification."
+            if status == "invalid"
+            else str(len(tokens)) + " RFC 3161 token(s) present but not checked against a trusted TSA certificate."
+        )
+    else:
+        status = "verified"
+        earliest = min(
+            (token for token in verified if token["event_count"] == attested),
+            key=lambda token: datetime.fromisoformat(token["gen_time"]),
+        )
+        accuracy = earliest["accuracy_seconds"]
+        text = (
+            "Trusted timestamp. The first " + str(attested) + " of " + str(event_count)
+            + " events existed no later than " + earliest["gen_time"] + " (RFC 3161 genTime; TSA accuracy "
+            + ("not stated" if accuracy is None else format(accuracy, "g") + " s") + ")."
+        )
+    return {
+        "independent": text,
+        "status": status,
+        "trusted_time": status == "verified",
+        "attested_event_count": attested if status == "verified" else 0,
+        "tokens": [dict(token) for token in tokens],
+    }
+
+
+def timestamp_notes(
+    manifest: Optional[Mapping[str, Any]],
+    tokens: Sequence[Mapping[str, Any]] = (),
+    event_count: int = 0,
+) -> Dict[str, Any]:
     exported = None
     if manifest:
         stamps = manifest.get("timestamps") or {}
@@ -726,9 +1118,8 @@ def timestamp_notes(manifest: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
     return {
         "application": "Package exported_at and any unlabeled clock values are application timestamps. They are not independently trusted.",
         "signed": "Event occurred_at/recorded_at and checkpoint created_at are signed application timestamps: a signer asserted that time.",
-        "independent": "No RFC 3161 or other independent timestamp is present in audit package v1.",
         "exported_at": exported,
-        "trusted_time": False,
+        **summarize_timestamps(tokens, event_count),
     }
 
 
@@ -736,7 +1127,15 @@ def verify_package(
     package_dir: str | Path,
     *,
     anchor_checkpoint: Optional[Mapping[str, Any]] = None,
+    trust_anchors: Optional[Sequence[x509.Certificate]] = None,
+    require_timestamp: bool = False,
 ) -> Dict[str, Any]:
+    """Verify an audit package.
+
+    ``trust_anchors`` are the TSA certificates to check RFC 3161 tokens against.
+    Without them, tokens are reported as present but not verified. With
+    ``require_timestamp``, verified tokens must cover every event.
+    """
     findings: List[Finding] = []
     root = Path(package_dir)
     if root.is_symlink():
@@ -790,24 +1189,34 @@ def verify_package(
         return _report(findings, manifest, len(events))
 
     seq_to_hash, principals = verify_events(events, public_keys, findings)
-    for checkpoint in checkpoints:
+    timestamp_claims: List[Tuple[Dict[str, Any], str, Any]] = []
+
+    def check_checkpoint(checkpoint: Mapping[str, Any], source: str) -> None:
+        already_found = len(findings)
         verify_checkpoint(
             checkpoint,
             principals=principals,
             seq_to_hash=seq_to_hash,
             event_count=len(events),
             findings=findings,
-            source="package",
+            source=source,
         )
+        if len(findings) > already_found:
+            return  # A token on a checkpoint that fails says nothing about these events.
+        description = {
+            "subject": "checkpoint",
+            "source": source,
+            "checkpoint_id": str(checkpoint["checkpoint_id"]),
+            "event_count": int(checkpoint["event_count"]),
+        }
+        timestamp_claims.append(
+            (description, checkpoint_timestamp_digest(checkpoint), checkpoint.get("independent_timestamp"))
+        )
+
+    for checkpoint in checkpoints:
+        check_checkpoint(checkpoint, "package")
     if anchor_checkpoint is not None:
-        verify_checkpoint(
-            anchor_checkpoint,
-            principals=principals,
-            seq_to_hash=seq_to_hash,
-            event_count=len(events),
-            findings=findings,
-            source="anchored",
-        )
+        check_checkpoint(anchor_checkpoint, "anchored")
         try:
             anchor_count = int(anchor_checkpoint.get("event_count") or 0)
         except (TypeError, ValueError):
@@ -836,10 +1245,32 @@ def verify_package(
                 _fail(findings, "modified_event", "manifest.ledger_head does not match the last event")
         elif int(head.get("head_seq") or 0) != 0:
             _fail(findings, "missing_event", "manifest.ledger_head claims events but events.jsonl is empty")
-    return _report(findings, manifest, len(events))
+    if manifest and all(_is_regular_file(root / name) for name in REQUIRED_FILES):
+        # Hash the files again instead of trusting manifest.json, which nothing signs.
+        actual = {name: sha256_file(root / name) for name in REQUIRED_FILES}
+        description = {"subject": "audit_package", "source": "package", "event_count": len(events)}
+        timestamp_claims.append(
+            (description, sha256_bytes(canonical_json_bytes(actual)), manifest.get("independent_timestamp"))
+        )
+    tokens = check_timestamps(timestamp_claims, trust_anchors, findings)
+    if require_timestamp:
+        attested = summarize_timestamps(tokens, len(events))["attested_event_count"]
+        if attested < len(events) or not tokens:
+            _fail(
+                findings,
+                "timestamp_missing",
+                "a verified RFC 3161 timestamp is required for every event; "
+                + str(len(events) - attested) + " of " + str(len(events)) + " events are not covered",
+            )
+    return _report(findings, manifest, len(events), tokens)
 
 
-def _report(findings: Sequence[Finding], manifest: Optional[Mapping[str, Any]], event_count: int) -> Dict[str, Any]:
+def _report(
+    findings: Sequence[Finding],
+    manifest: Optional[Mapping[str, Any]],
+    event_count: int,
+    tokens: Sequence[Mapping[str, Any]] = (),
+) -> Dict[str, Any]:
     codes = [item.code for item in findings]
     primary = codes[0] if codes else "ok"
     return {
@@ -848,7 +1279,7 @@ def _report(findings: Sequence[Finding], manifest: Optional[Mapping[str, Any]], 
         "event_count": event_count,
         "findings": [item.as_dict() for item in findings],
         "format": FORMAT_ID,
-        "timestamps": timestamp_notes(manifest),
+        "timestamps": timestamp_notes(manifest, tokens, event_count),
         "error": None if not findings else findings[0].message,
     }
 
@@ -865,6 +1296,12 @@ def format_human_report(report: Mapping[str, Any]) -> str:
     stamps = report.get("timestamps") or {}
     if isinstance(stamps, dict):
         lines.append("independent_timestamp: " + str(stamps.get("independent")))
+        for token in stamps.get("tokens") or []:
+            lines.append(
+                "  - " + _timestamp_label(token) + " (first " + str(token.get("event_count")) + " events): "
+                + str(token.get("status"))
+                + (", " + token["gen_time"] + " by " + token["tsa"] if token.get("status") == "verified" else "")
+            )
     findings = report.get("findings") or []
     if findings:
         lines.append("findings:")
@@ -872,7 +1309,12 @@ def format_human_report(report: Mapping[str, Any]) -> str:
             lines.append("  - [" + str(item.get("code")) + "] " + str(item.get("message")))
     else:
         lines.append("findings: none")
-    return "\n".join(lines) + "\n"
+    return "\n".join(_printable(line) for line in lines) + "\n"
+
+
+def _printable(text: str) -> str:
+    """Escape control characters, so names inside a hostile package cannot drive the terminal."""
+    return "".join(char if char.isprintable() else repr(char)[1:-1] for char in text)
 
 
 def load_anchor(path: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -880,7 +1322,9 @@ def load_anchor(path: Optional[str]) -> Optional[Dict[str, Any]]:
         return None
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if isinstance(data, dict) and "checkpoint" in data and isinstance(data["checkpoint"], dict):
-        return data["checkpoint"]
+        checkpoint = dict(data["checkpoint"])
+        checkpoint.setdefault("independent_timestamp", data.get("independent_timestamp"))
+        return checkpoint
     if not isinstance(data, dict):
         raise ValueError("Anchor checkpoint must be a JSON object")
     return data
@@ -893,11 +1337,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     parser.add_argument("package", help="Path to an exported flowtroupe-audit-v1 directory")
     parser.add_argument("--anchor", default=None, help="Optional anchored checkpoint JSON file")
+    parser.add_argument(
+        "--tsa-ca",
+        default=None,
+        metavar="PEM",
+        help="Trusted TSA or CA certificates (PEM) to check RFC 3161 timestamps against",
+    )
+    parser.add_argument(
+        "--require-timestamp",
+        action="store_true",
+        help="Fail unless verified RFC 3161 timestamps cover every event (needs --tsa-ca)",
+    )
     parser.add_argument("--json", action="store_true", help="Emit the machine-readable JSON report")
     args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.require_timestamp and not args.tsa_ca:
+        parser.error("--require-timestamp needs --tsa-ca")
     try:
         anchor = load_anchor(args.anchor)
-        report = verify_package(args.package, anchor_checkpoint=anchor)
+        report = verify_package(
+            args.package,
+            anchor_checkpoint=anchor,
+            trust_anchors=load_trust_anchors(args.tsa_ca) if args.tsa_ca else None,
+            require_timestamp=args.require_timestamp,
+        )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         report = {
             "ok": False,

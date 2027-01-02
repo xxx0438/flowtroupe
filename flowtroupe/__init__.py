@@ -33,6 +33,7 @@ from flowtroupe.errors import (
     LedgerIntegrityError,
     NotFoundError,
     PrincipalKindImmutableError,
+    TimestampUnavailableError,
 )
 from flowtroupe.faults import FaultFinding, FaultKind, FaultSeverity
 from flowtroupe.ledger import RunLedger
@@ -127,6 +128,7 @@ __all__ = [
     "SigningKey",
     "Task",
     "TaskStatus",
+    "TimestampUnavailableError",
     "build_a2a_http_server",
     "compute_action_hash",
     "compute_content_hash",

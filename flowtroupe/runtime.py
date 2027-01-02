@@ -232,6 +232,17 @@ def run_doctor(paths: ProjectPaths, *, check_ports: bool = True) -> DoctorReport
             CheckResult("env", True, "required env vars present" if present else "no secret env vars required")
         )
 
+    if cfg.timestamping.tsa_urls:
+        from flowtroupe_verify import load_trust_anchors, require_timestamp_support
+
+        # Local checks only: doctor does not contact the TSA.
+        try:
+            require_timestamp_support()
+            count = len(load_trust_anchors(paths.project_dir / cfg.timestamping.ca_file))
+            report.checks.append(CheckResult("timestamping", True, f"{count} trusted TSA certificate(s) loaded"))
+        except (OSError, ValueError) as exc:
+            report.checks.append(CheckResult("timestamping", False, str(exc)))
+
     try:
         policy = Policy.from_file(paths.policy) if paths.policy and paths.policy.is_file() else Policy()
         with RunLedger(paths.db, policy=policy) as ledger:
@@ -366,8 +377,10 @@ class Supervisor:
             attach_notifications_from_config(ledger, cfg)
         if cfg is not None:
             from flowtroupe.anchoring import attach_anchoring_from_config
+            from flowtroupe.timestamping import attach_timestamping_from_config
 
             attach_anchoring_from_config(ledger, cfg)
+            attach_timestamping_from_config(ledger, cfg)
         return ledger
 
     def _serve(self, name: str) -> None:

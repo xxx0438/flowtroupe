@@ -289,7 +289,7 @@ class HumanOps:
         )
 
     def _checkpoint(self, body: Dict[str, Any]) -> Any:
-        return self.ledger.create_checkpoint(actor=self.signer)
+        return self.ledger.checkpoint_record(self.ledger.create_checkpoint(actor=self.signer))
 
     def _preview_permission_template(self, body: Dict[str, Any]) -> Any:
         from flowtroupe.permission_templates import preview_permission_template

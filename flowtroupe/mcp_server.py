@@ -790,7 +790,9 @@ ADMIN_TOOLS: List[Dict[str, Any]] = [
         "title": "Create Signed Ledger Checkpoint",
         "description": (
             "Sign and persist a head checkpoint (head_seq, event_count, head_hash) with the "
-            "human administrator's Ed25519 key for export and external anchoring."
+            "human administrator's Ed25519 key for export and external anchoring. When the operator "
+            "configured RFC 3161 timestamping, the result also carries independent_timestamp: a "
+            "verified token, or null if no TSA answered."
         ),
         "inputSchema": {"type": "object", "properties": {}},
         "annotations": {
@@ -831,7 +833,8 @@ ADMIN_TOOLS: List[Dict[str, Any]] = [
         "title": "Verify Ledger Hash Chain, Signatures & State",
         "description": (
             "Verify the SHA-256 hash chain, Ed25519 event signatures, sqlite_sequence tail "
-            "truncation check, materialized state table reconciliation, and optional external checkpoint."
+            "truncation check, materialized state table reconciliation, optional external checkpoint, "
+            "and stored RFC 3161 timestamps when timestamping is configured."
         ),
         "inputSchema": {
             "type": "object",
@@ -1637,8 +1640,7 @@ class AdminMCPServer(_BaseMCPServer):
             }
 
         if tool_name == "admin_create_checkpoint":
-            cp = self.ops.run_raw("checkpoint", {})
-            return {"checkpoint": cp.model_dump(mode="json")}
+            return {"checkpoint": self.ops.run_raw("checkpoint", {})}
 
         if tool_name == "admin_clear_principal_taint":
             pr = self.ops.run_raw(
@@ -1866,10 +1868,12 @@ def main_admin(argv: Optional[List[str]] = None) -> None:
     with RunLedger(db_path=args.db, policy=policy) as ledger:
         from flowtroupe.config import load_config
         from flowtroupe.anchoring import attach_anchoring_from_config
+        from flowtroupe.timestamping import attach_timestamping_from_config
 
         cfg = load_config()
         if cfg is not None:
             attach_anchoring_from_config(ledger, cfg)
+            attach_timestamping_from_config(ledger, cfg)
         server = AdminMCPServer(ledger, human_key)
         server.serve_stdio()
 

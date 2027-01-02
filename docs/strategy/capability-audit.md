@@ -63,7 +63,7 @@ No new performance numbers were measured for this audit. Where a prior document 
 | Signed checkpoints with optional external file | implemented+tested | Directory backend publishes signed checkpoints outside the DB | Yes | No |
 | External checkpoint anchoring backends | partial | Directory backend implemented; S3/GCS/Azure/TSA defined, not implemented | Yes, for directory | No |
 | Standalone offline verifier | implemented | `flowtroupe-verify` checks `flowtroupe-audit-v1` without the DB; live `flowtroupe verify` still needs the DB | Yes | No |
-| Trusted / independent timestamps | missing | Application clocks only | N/A | No |
+| Trusted / independent timestamps | implemented+tested, optional, off by default | RFC 3161 tokens on checkpoints and audit packages; `flowtroupe-verify --tsa-ca` | Yes | No |
 | Enforcement coverage subsystem | missing at audit baseline; first slice later implemented+tested | Inventory, reports, dashboard | Yes, after the coverage slice | No |
 | Deep causal lineage graph | partial | Task tree + sticky taint | Yes, for current taint | No |
 | Enterprise SSO / SCIM / KMS / multi-tenancy | missing | No | No | No |
@@ -122,7 +122,7 @@ No new performance numbers were measured for this audit. Where a prior document 
 
 - Append-only triggers stop ordinary SQL mutation. A database administrator can drop triggers, rewrite rows, and reset `sqlite_sequence`. Local verification then depends on an *externally stored* checkpoint (`tests/test_security_review_regressions_v031.py::test_low4_external_checkpoint_detects_truncation_even_when_sqlite_sequence_reset`).
 - Restoring a complete earlier database snapshot, including matching sequence values and in-database checkpoints, produces a locally consistent chain. Without an external anchor, that rollback is undetectable.
-- A local directory backend can publish signed checkpoints outside the database rollback domain. That directory is not WORM storage. S3 Object Lock, GCS retention, Azure immutable blob, and RFC 3161 TSA backends are defined and not implemented.
+- A local directory backend can publish signed checkpoints outside the database rollback domain. That directory is not WORM storage. S3 Object Lock, GCS retention, Azure immutable blob, and the `rfc3161_tsa` anchor backend are defined and not implemented. Optional RFC 3161 timestamping is a separate client.
 - In-database checkpoints still live in the same database as the events they attest. Rollback detection requires an external or anchored checkpoint.
 
 ### SQLite and PostgreSQL storage
@@ -337,7 +337,7 @@ No new performance numbers were measured for this audit. Where a prior document 
 
 **Evidence:** `RunLedger.create_checkpoint` (human-only), CLI `flowtroupe checkpoint --out`, `verify_chain(anchor_checkpoint=...)`, Admin MCP `admin_create_checkpoint` / `admin_verify_ledger`. Tests: `tests/test_security_review_regressions.py::test_high_4_triggers_and_checkpoint_tail_truncation`, `tests/test_security_review_regressions_v031.py::test_low3_agent_signed_checkpoint_rejected`, `tests/test_security_review_regressions_v031.py::test_low4_external_checkpoint_detects_truncation_even_when_sqlite_sequence_reset`, `tests/test_mcp_and_cli.py::test_cli_demo_and_verify`.
 
-**Limits:** the implemented backend is a local directory, not WORM storage. S3 Object Lock, GCS retention, Azure immutable blob, and RFC 3161 TSA are defined and not implemented. Directory records include public-key history so signer identity is not taken only from a possibly rolled-back ledger.
+**Limits:** the implemented backend is a local directory, not WORM storage. S3 Object Lock, GCS retention, Azure immutable blob, and the `rfc3161_tsa` anchor backend are defined and not implemented. Directory records include public-key history so signer identity is not taken only from a possibly rolled-back ledger. When timestamping is configured, the directory record can carry the checkpoint's RFC 3161 token.
 
 ### `flowtroupe verify`
 
@@ -370,7 +370,6 @@ These are absent from product code on `main`:
 - Optional outbound execution gateway / egress proxy
 - Detection of side effects that never enter FlowTroupe (unwrapped sockets, subprocesses, vendor SDKs)
 - S3 Object Lock, GCS retention, Azure immutable blob, and RFC 3161 TSA anchoring backends
-- RFC 3161 or other independent timestamping
 - Retention lock, write-once archival, and archival signing-key history
 - Persistent causal graph with direct / inherited / unverified influence and confidence
 - OIDC, SAML, SCIM
