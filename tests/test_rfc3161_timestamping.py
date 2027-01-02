@@ -232,10 +232,35 @@ def test_tampered_package_token_and_stripped_token(tmp_path: Path) -> None:
     (stripped / "checkpoints.json").write_text(json.dumps(checkpoints, indent=2) + "\n", encoding="utf-8")
     body = json.loads((stripped / "manifest.json").read_text(encoding="utf-8"))
     body.pop("independent_timestamp")
+    (stripped / "manifest.json").write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
     # File hashes no longer match, so a naive strip fails closed on the manifest.
     stripped_report = verify_package(stripped, trust_anchors=load_trust_anchors(ca_file2))
     assert stripped_report["ok"] is False
     assert stripped_report["code"] == "manifest_mismatch"
+
+    # The manifest is not signed. Recomputing its hashes after stripping every
+    # token is a downgrade to no_trusted_timestamp, and --require-timestamp
+    # is what rejects that package.
+    from flowtroupe_verify import canonical_json_bytes, sha256_bytes, sha256_file
+
+    body = json.loads((stripped / "manifest.json").read_text(encoding="utf-8"))
+    files = {}
+    for name in body["files"]:
+        path = stripped / name
+        files[name] = {"sha256": sha256_file(path), "bytes": path.stat().st_size}
+    body["files"] = files
+    body["package_sha256"] = sha256_bytes(
+        canonical_json_bytes({name: meta["sha256"] for name, meta in files.items()})
+    )
+    (stripped / "manifest.json").write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+    downgraded = verify_package(stripped, trust_anchors=load_trust_anchors(ca_file2))
+    assert downgraded["ok"] is True, downgraded
+    assert downgraded["timestamps"]["status"] == "no_trusted_timestamp"
+    required = verify_package(
+        stripped, trust_anchors=load_trust_anchors(ca_file2), require_timestamp=True
+    )
+    assert required["ok"] is False
+    assert required["code"] == "timestamp_missing"
 
 
 def test_required_mode_fails_closed_and_optional_mode_warns(

@@ -15,6 +15,7 @@ Releases up to and including 0.13.0 are AGPL-3.0-only.
 - [`docs/compliance/evidence-mapping.md`](docs/compliance/evidence-mapping.md) maps ledger events, content-bound approvals, provenance, audit packages, checkpoint anchors, RFC 3161 tokens, coverage reports, and export to selected EU AI Act, ISO/IEC 42001, SOC 2, and NIST AI RMF duties. The law cited there requires logging and retention. It does not require cryptographic signatures or third-party verification. The mapping is not a certification.
 
 ### Fixed
+- Challenge-review notes: the audit-package spec and README now say that stripping every RFC 3161 token and recomputing the unsigned manifest still verifies, and that an auditor who needs a timestamp must pass `--require-timestamp`. The evidence mapping now says a duty-table status describes the supporting artifact, not that the duty is met.
 - `verify_chain` now holds the storage lock for the whole check. An outbound helper that verified the chain while another thread was updating ledger tables could previously report a false tamper and refuse a legitimate send.
 
 ### Changed

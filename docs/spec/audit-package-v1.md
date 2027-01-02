@@ -147,6 +147,8 @@ Offline verification, when the auditor passes `--tsa-ca`:
 
 Without `--tsa-ca`, a present token is reported as `not_verified`. `--require-timestamp` fails unless verified tokens cover every event. Certificate revocation is not checked.
 
+`manifest.json` is not signed. An editor who removes every token and recomputes the file hashes produces a package that still verifies, with status `no_trusted_timestamp`. An auditor who needs a timestamp must pass `--tsa-ca` and `--require-timestamp`. A live `flowtroupe verify` checks stored tokens only when `timestamping` is configured. Without that config, a present token is reported as `not_verified`.
+
 ## Verifier output
 
 The standalone verifier prints a human-readable report. `--json` also prints a JSON object with `ok`, `code`, `event_count`, `findings`, and `timestamps`. Any finding makes the process exit non-zero.

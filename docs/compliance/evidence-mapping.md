@@ -14,6 +14,7 @@ This note maps concrete FlowTroupe artifacts to selected duties in the EU AI Act
 - FlowTroupe records actions that are routed through its ledger APIs, framework wrappers, Claude Code hooks, MCP/A2A adapters, and outbound helpers. It does not see unwrapped sockets, subprocesses, vendor SDKs, or other I/O that never enters those paths. See [enforcement-coverage.md](../security/enforcement-coverage.md).
 - FlowTroupe does not certify, attest, or guarantee compliance with the EU AI Act, ISO/IEC 42001, SOC 2, the NIST AI RMF, or any other regime. Operators remain responsible for scope, retention, access control, and the systems around FlowTroupe.
 - Status values used below: **implemented** means the artifact exists in this repository; **tested** means named tests exercise it; **not production-validated** means this repository has not been assessed in a production deployment or by an external auditor.
+- In the duty tables, Status describes that supporting artifact. It does not mean the legal or framework duty is met.
 
 ## Sources
 
