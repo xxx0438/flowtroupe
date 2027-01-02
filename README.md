@@ -98,6 +98,13 @@ When multiple AI agents hand off tasks and call real tools (email, payments, web
 
 ---
 
+### Demo videos
+
+These links point at files intended for the v0.14.0 GitHub release. They work after those assets are uploaded.
+
+- [Overview, 1:57](https://github.com/xxx0438/flowtroupe/releases/download/v0.14.0/flowtroupe-vc-demo.mp4)
+- [Developer quickstart, 3:18](https://github.com/xxx0438/flowtroupe/releases/download/v0.14.0/flowtroupe-dev-quickstart.mp4)
+
 ### Online demo (no install)
 
 A static, read-only console with a **fictional sample run** (clearly labeled example data) is published at [https://xxx0438.github.io/flowtroupe/](https://xxx0438.github.io/flowtroupe/). English and 中文. It is not a live ledger.
@@ -266,7 +273,7 @@ flowchart LR
 - **Session & transport hardening**: `HttpOnly; SameSite=Strict` cookies (`Secure` when the console is started with `--https`, or with `--trust-proxy` behind a reverse proxy that sets `X-Forwarded-Proto: https`), double-submit CSRF tokens on every cookie-authenticated write, strict `Host` allowlist (DNS-rebinding protection), `Origin`/`Referer` checks, `Cache-Control: no-store`, strict CSP, per-IP login rate limiting, 5-failure account lockout, password policy (including a 256-character maximum), bounded `scrypt` parameters, a cap on concurrent `scrypt` work, and removal of URL `?token=` query-string login. `/api/health` requires a signed-in session in multi-user mode.
 - **Signed console audit & fail-closed tamper detection**: Account changes and successful logins are Ed25519-signed `user.*` events on the hash chain. Failed logins are recorded in the append-only `user_audit_log`. User-management writes, `HumanOps`, `AdminMCPServer`, and CLI `approve` / `reject` refuse mutations if ledger chain verification fails. The last active admin cannot be disabled or demoted.
 - **External checkpoint anchors**: `flowtroupe checkpoint` can publish a signed checkpoint to a directory outside the database. `flowtroupe verify` reports rollback, truncation, and modification as distinct results. Set `anchoring.required: true` to halt mutating writes, approvals, coverage reads, and forensic provenance queries when the ledger is behind that anchor, the published checkpoint is missing, or the anchored head does not match. Application timestamps are not independent timestamps.
-- **Optional RFC 3161 timestamps**: set `timestamping.tsa_urls` and `timestamping.ca_file` to request a timestamp token for each checkpoint and for an exported audit package. The feature is off by default. `timestamping.required: true` fails closed if no configured TSA returns a token that verifies. Otherwise FlowTroupe logs a warning and continues. `flowtroupe-verify --tsa-ca` checks the token offline and reports the TSA `genTime`. A package with no token still verifies and reports that no time is independently attested. Revocation is not checked unless the auditor passes `--tsa-crl` or `--fetch-revocation`. `--require-revocation-check` fails closed when revocation status cannot be determined. An operator can sign `manifest.json` with an Ed25519 key file. `flowtroupe-verify --manifest-pubkey --require-signed-manifest` rejects a manifest that was rewritten after export, including the case where every timestamp token was stripped and the unsigned hashes were recomputed. Without that signature check, an auditor who needs a timestamp must still pass `--require-timestamp`. Optional `timestamping.event_batches` timestamps a Merkle root of events between checkpoints and stores an inclusion proof for each event. `flowtroupe-verify --require-event-timestamps` checks those proofs. **Auditor profile:** `flowtroupe-verify --strict` (or `--profile auditor`) requires the timestamp, the signed manifest, the revocation check, and the event timestamps together. Needs `pip install 'flowtroupe[tsa]'` (`asn1crypto`, and `cryptography` 49 or later).
+- **Optional RFC 3161 timestamps**: set `timestamping.tsa_urls` and `timestamping.ca_file` to request a timestamp token for each checkpoint and for an exported audit package. The feature is off by default. `timestamping.required: true` fails closed if no configured TSA returns a token that verifies. Otherwise FlowTroupe logs a warning and continues. `flowtroupe-verify --tsa-ca` checks the token offline and reports the TSA `genTime`. A package with no token still verifies and reports that no time is independently attested. Revocation is not checked unless the auditor passes `--tsa-crl` or `--fetch-revocation`. `--require-revocation-check` fails closed when revocation status cannot be determined. An operator can sign `manifest.json` with an Ed25519 key file. `flowtroupe-verify --manifest-pubkey --require-signed-manifest` rejects a manifest that was rewritten after export, including the case where every timestamp token was stripped and the unsigned hashes were recomputed. Without that signature check, an auditor who needs a timestamp must still pass `--require-timestamp`. Optional `timestamping.event_batches` timestamps a Merkle root of events between checkpoints and stores an inclusion proof for each event. Optional `timestamping.per_event` requests one RFC 3161 token per event. `flowtroupe-verify --require-event-timestamps` accepts either a verified per-event token or a verified Merkle proof. `--require-anchor-crl` fails unless a usable CRL covers each pinned trust anchor. **Auditor profile:** `flowtroupe-verify --strict` (or `--profile auditor`) requires the timestamp, the signed manifest, the revocation check, and the event timestamps together. Needs `pip install 'flowtroupe[tsa]'` (`asn1crypto`, and `cryptography` 49 or later).
 
 ---
 
@@ -349,6 +356,7 @@ timestamping:
   ca_file: ./tsa-ca.pem
   crl_file: ./tsa.crl
   event_batches: false
+  per_event: false
   required: false
   timeout_seconds: 10
 audit_package:
@@ -356,7 +364,7 @@ audit_package:
   compliance_warnings: false
 ```
 
-`tsa_urls` must be `http` or `https` and must not contain credentials. `ca_file` is a PEM file of TSA or CA certificates that responses must chain to. Only the SHA-256 digest is sent to the TSA. `crl_file` is optional. When set, a stored token must also pass a CRL check. `event_batches` is optional and off by default. `manifest_signing_key_file` is a path to an Ed25519 private key. The key itself does not belong in the config file. `FLOWTROUPE_MANIFEST_SIGNING_KEY_FILE` overrides that path.
+`tsa_urls` must be `http` or `https` and must not contain credentials. `ca_file` is a PEM file of TSA or CA certificates that responses must chain to. Only the SHA-256 digest is sent to the TSA. `crl_file` is optional. When set, a stored token must also pass a CRL check. `event_batches` and `per_event` are optional and off by default. `manifest_signing_key_file` is a path to an Ed25519 private key. The key itself does not belong in the config file. `FLOWTROUPE_MANIFEST_SIGNING_KEY_FILE` overrides that path.
 
 Compliance preset, recommended when an auditor will use `--strict`. This is a configuration recommendation, not a certification:
 
@@ -367,6 +375,7 @@ timestamping:
   ca_file: ./tsa-ca.pem
   crl_file: ./tsa.crl
   event_batches: true
+  per_event: false
   required: true
 audit_package:
   manifest_signing_key_file: ./manifest-signing.pem
@@ -457,6 +466,7 @@ Shadow mode evaluates each agent action, logs `policy.shadow_decision` with the 
 - [docs/security/causal-provenance.md](docs/security/causal-provenance.md) — default adapter provenance, forensic query, and influence labels
 - [docs/security/egress-gateway-feasibility.md](docs/security/egress-gateway-feasibility.md) — optional outbound gateway feasibility (not implemented)
 - [docs/spec/audit-package-v1.md](docs/spec/audit-package-v1.md) — offline audit package format and standalone verification
+- [docs/mcp-registry.md](docs/mcp-registry.md) — MCP Registry metadata and the publish steps. Listing a version still requires that PyPI release and an interactive registry login
 - [docs/spec/checkpoint-anchor-v1.md](docs/spec/checkpoint-anchor-v1.md) — external checkpoint anchors and rollback detection
 - [docs/compliance/evidence-mapping.md](docs/compliance/evidence-mapping.md) — how ledger artifacts relate to selected logging and oversight duties. Not a certification
 
@@ -541,7 +551,7 @@ docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/xxx0438/flowtroupe quickstart
 - **多人登录与 RBAC 权限管理台**：支持 `admin`（管理员）、`approver`（审批人）、`operator`（操作员）、`viewer`（只读观察者）四种角色；每位成员拥有独立的 Ed25519 签名密钥，静态加密存储在账本数据库中（`scrypt -> AES-256-GCM`），仅在登录会话期间解锁于内存。退出登录、禁用账号或重置密码会立即清除内存中的密钥。智能体永远无法登录或自批。登录失败一律返回相同错误信息。会话 Cookie 仅在 `--https` 或受信任反向代理（`--trust-proxy`）下附加 `Secure`。用户管理写操作、控制台/`HumanOps`、Admin MCP，以及 CLI `approve` / `reject` 在检测到篡改时一律拒绝（fail-closed）。
 - **防篡改哈希链与可视化流程图**：支持 SQLite 和 PostgreSQL，提供中英文双语「动态故事」「流程图（大运行按阶段聚合、默认可读缩放并在图内横向滚动、阶段卡片按内容收缩、按参与者汇总已完成/已拦截/受污染、点击展开步骤、阶段列表与迷你导航）」「审批队列」「用户管理（审计记录显示为本地时间的完整句子，失败登录高亮；原始记录保留在技术日志）」和「技术日志」。
 - **外部校验点锚定**：可将签名校验点发布到数据库回滚域之外的目录。`flowtroupe verify` 把回滚、截断和篡改区分为不同结果。设置 `anchoring.required: true` 后，若账本落后于该锚点、缺少已发布校验点，或锚定头不匹配，写操作、审批、覆盖清单读取和溯源查询都会拒绝继续。应用时间戳不是独立可信时间。
-- **可选 RFC 3161 时间戳**：配置 `timestamping.tsa_urls` 与 `timestamping.ca_file` 后，可为校验点和导出的审计包请求时间戳令牌。默认关闭。`timestamping.required: true` 时，若没有任何已配置的 TSA 返回可通过校验的令牌，则失败即停。否则记录警告并继续。`flowtroupe-verify --tsa-ca` 可离线核验令牌并报告 TSA 的 `genTime`。没有令牌的旧审计包仍可通过校验，并标明没有独立可信时间。除非审计方传入 `--tsa-crl` 或 `--fetch-revocation`，否则不检查吊销。`--require-revocation-check` 在无法确定吊销状态时失败即停。运营方可使用 Ed25519 密钥文件签署 `manifest.json`。`flowtroupe-verify --manifest-pubkey --require-signed-manifest` 会拒绝导出后被改写的清单，包括去掉全部时间戳令牌并重算未签名哈希的情况。若不做这项签名检查，需要时间戳的审计方仍须加上 `--require-timestamp`。可选的 `timestamping.event_batches` 会把校验点之间的事件收成 Merkle 根并保存每条事件的包含证明。`flowtroupe-verify --require-event-timestamps` 核验这些证明。**审计配置：** `flowtroupe-verify --strict`（或 `--profile auditor`）同时要求时间戳、已签名清单、吊销检查和事件时间戳。需要 `pip install 'flowtroupe[tsa]'`。
+- **可选 RFC 3161 时间戳**：配置 `timestamping.tsa_urls` 与 `timestamping.ca_file` 后，可为校验点和导出的审计包请求时间戳令牌。默认关闭。`timestamping.required: true` 时，若没有任何已配置的 TSA 返回可通过校验的令牌，则失败即停。否则记录警告并继续。`flowtroupe-verify --tsa-ca` 可离线核验令牌并报告 TSA 的 `genTime`。没有令牌的旧审计包仍可通过校验，并标明没有独立可信时间。除非审计方传入 `--tsa-crl` 或 `--fetch-revocation`，否则不检查吊销。`--require-revocation-check` 在无法确定吊销状态时失败即停。运营方可使用 Ed25519 密钥文件签署 `manifest.json`。`flowtroupe-verify --manifest-pubkey --require-signed-manifest` 会拒绝导出后被改写的清单，包括去掉全部时间戳令牌并重算未签名哈希的情况。若不做这项签名检查，需要时间戳的审计方仍须加上 `--require-timestamp`。可选的 `timestamping.event_batches` 会把校验点之间的事件收成 Merkle 根并保存每条事件的包含证明。可选的 `timestamping.per_event` 为每条事件请求一个 RFC 3161 令牌。`flowtroupe-verify --require-event-timestamps` 接受已核验的逐事件令牌或已核验的 Merkle 证明。`--require-anchor-crl` 在缺少可用 CRL 覆盖已固定信任锚时失败。**审计配置：** `flowtroupe-verify --strict`（或 `--profile auditor`）同时要求时间戳、已签名清单、吊销检查和事件时间戳。需要 `pip install 'flowtroupe[tsa]'`。
 - **生态兼容**：内置 LangGraph / LangChain 工具、CrewAI 工具、OpenAI Agents SDK 函数工具、Claude Code PreToolUse/PostToolUse 钩子，以及 AutoGen 适配器，还有 MCP（23 个智能体工具 + 20 个管理员工具）与 A2A 1.0。现有应用只需包一层工具即可接入权限检查、人工审批和签名审计；闸门出错时默认拦截。适配器会记录耗时，并在框架提供时记录 token；缺失值显示为未知，不会编造。包装后的工具输出默认记录仅含哈希的溯源，并污染后续动作，除非该工具被声明为可信或只读。
 - **权限模板与策略试运行**：内置角色模板（`researcher`、`content-drafter`、`outbound-sender`、`code-agent`、`finance-procurement`、`admin`）是现有权限模型上的起点授权。`flowtroupe policy dry-run` 用候选策略回放已记录操作，不写账本。`mode: shadow` 只评估并记录本应作出的决定，不拦截。
 - **指标、审计导出与 MCP 客户端配置**：`flowtroupe metrics` 与流程图/动态页展示各参与者的耗时、token 与成本。`flowtroupe export <run> --format html|pdf` 导出含时间线、流程图、审批签名人、验链结果和指标的审计报告。`flowtroupe audit export --out DIR` 导出 `flowtroupe-audit-v1` 离线审计包，可用 `flowtroupe-verify` 在不打开数据库的情况下核验。`flowtroupe mcp-config` 可生成 Claude Desktop、Cursor、VS Code、Windsurf 配置（默认只打印，`--install` 会先备份再写入）。
@@ -549,6 +559,13 @@ docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/xxx0438/flowtroupe quickstart
 - **手机审批页**：邮件和 Webhook 链接打开针对单个动作的手机页面，展示智能体、工具、脱敏后的载荷摘要和载荷哈希，并提供大号「批准 / 拒绝」按钮。仅打开链接不会批准。
 - **执行覆盖范围**：人员登记运行时、适配器、工具、连接器和已知未治理路径。`flowtroupe coverage report --format json|text|html` 与控制台「覆盖范围」页将清单分为全面治理、部分治理、未治理或未知。空清单视为未知。每份报告都写明可见性限制，从不声称全面强制执行。见 [`docs/security/enforcement-coverage.md`](docs/security/enforcement-coverage.md)。
 - **因果溯源**：`flowtroupe provenance trace --action <id>` / `--input <id>` 报告哪条不可信输入到达了该动作、经过哪些智能体、以及哪位人员批准。边标记为可观察数据流、继承污染或未验证的上下文出现。上下文出现不会被当作模型推理影响的证明。可导出 JSON、GraphML 或 DOT 供事故调查。见 [`docs/security/causal-provenance.md`](docs/security/causal-provenance.md)。
+
+### 演示视频
+
+以下链接指向计划上传到 v0.14.0 GitHub Release 的文件。资源上传后即可打开。
+
+- [概览，1:57](https://github.com/xxx0438/flowtroupe/releases/download/v0.14.0/flowtroupe-vc-demo.mp4)
+- [开发者快速开始，3:18](https://github.com/xxx0438/flowtroupe/releases/download/v0.14.0/flowtroupe-dev-quickstart.mp4)
 
 ### 在线演示（无需安装）
 
@@ -661,6 +678,7 @@ timestamping:
   ca_file: ./tsa-ca.pem
   crl_file: ./tsa.crl
   event_batches: false
+  per_event: false
   required: false
   timeout_seconds: 10
 audit_package:
@@ -668,7 +686,7 @@ audit_package:
   compliance_warnings: false
 ```
 
-`tsa_urls` 必须是 `http` 或 `https`，且不得包含凭据。`ca_file` 是 TSA 或 CA 证书的 PEM 文件，响应必须能链到其中的证书。发给 TSA 的只有 SHA-256 摘要。`crl_file` 可选；设置后，保存的令牌还必须通过 CRL 检查。`event_batches` 可选，默认关闭。`manifest_signing_key_file` 是 Ed25519 私钥文件的路径，密钥本身不得写入配置。`FLOWTROUPE_MANIFEST_SIGNING_KEY_FILE` 可覆盖该路径。
+`tsa_urls` 必须是 `http` 或 `https`，且不得包含凭据。`ca_file` 是 TSA 或 CA 证书的 PEM 文件，响应必须能链到其中的证书。发给 TSA 的只有 SHA-256 摘要。`crl_file` 可选；设置后，保存的令牌还必须通过 CRL 检查。`event_batches` 与 `per_event` 可选，默认关闭。`manifest_signing_key_file` 是 Ed25519 私钥文件的路径，密钥本身不得写入配置。`FLOWTROUPE_MANIFEST_SIGNING_KEY_FILE` 可覆盖该路径。
 
 合规预设，供审计方使用 `--strict` 时参考。这是配置建议，不是认证：
 
@@ -679,6 +697,7 @@ timestamping:
   ca_file: ./tsa-ca.pem
   crl_file: ./tsa.crl
   event_batches: true
+  per_event: false
   required: true
 audit_package:
   manifest_signing_key_file: ./manifest-signing.pem

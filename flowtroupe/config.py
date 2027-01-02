@@ -264,6 +264,7 @@ class TimestampingConfig(BaseModel):
     ca_file: str = ""
     crl_file: str = ""
     event_batches: bool = False
+    per_event: bool = False
     required: bool = False
     timeout_seconds: float = Field(default=10.0, gt=0)
 
@@ -294,6 +295,8 @@ class TimestampingConfig(BaseModel):
             raise ValueError("timestamping.crl_file needs timestamping.tsa_urls")
         if self.event_batches and not self.tsa_urls:
             raise ValueError("timestamping.event_batches needs timestamping.tsa_urls")
+        if self.per_event and not self.tsa_urls:
+            raise ValueError("timestamping.per_event needs timestamping.tsa_urls")
         return self
 
 

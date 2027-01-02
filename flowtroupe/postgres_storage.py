@@ -207,6 +207,14 @@ FOR EACH ROW EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
             """CREATE TRIGGER trg_event_batch_timestamps_no_truncate
 BEFORE TRUNCATE ON event_batch_timestamps
 FOR EACH STATEMENT EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
+            "DROP TRIGGER IF EXISTS trg_event_timestamps_no_mutation ON event_timestamps",
+            """CREATE TRIGGER trg_event_timestamps_no_mutation
+BEFORE UPDATE OR DELETE ON event_timestamps
+FOR EACH ROW EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
+            "DROP TRIGGER IF EXISTS trg_event_timestamps_no_truncate ON event_timestamps",
+            """CREATE TRIGGER trg_event_timestamps_no_truncate
+BEFORE TRUNCATE ON event_timestamps
+FOR EACH STATEMENT EXECUTE FUNCTION flowtroupe_forbid_event_mutation()""",
             "DROP TRIGGER IF EXISTS trg_user_audit_no_mutation ON user_audit_log",
             """CREATE TRIGGER trg_user_audit_no_mutation
 BEFORE UPDATE OR DELETE ON user_audit_log
@@ -514,6 +522,8 @@ class PostgresStorage:
     list_checkpoint_timestamps = SQLiteStorage.list_checkpoint_timestamps
     save_event_batch = SQLiteStorage.save_event_batch
     list_event_batches = SQLiteStorage.list_event_batches
+    save_event_timestamp = SQLiteStorage.save_event_timestamp
+    list_event_timestamps = SQLiteStorage.list_event_timestamps
     _reconcile_tables = SQLiteStorage._reconcile_tables
     _cached_event_signature_ok = SQLiteStorage._cached_event_signature_ok
     _verify_single_checkpoint = SQLiteStorage._verify_single_checkpoint

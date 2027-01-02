@@ -280,7 +280,7 @@ def test_readme_quickstart_and_version_090() -> None:
     assert "## [0.9.0]" in changelog
     from flowtroupe import __version__
 
-    assert __version__ == "0.13.0"
+    assert __version__ == "0.14.0"
 
 
 def test_init_smtp_and_webhook_store_env_names_only(tmp_path: Path) -> None:

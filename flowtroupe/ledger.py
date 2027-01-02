@@ -233,6 +233,7 @@ class RunLedger:
             self.storage: Any = PostgresStorage(db_path)
         else:
             self.storage = SQLiteStorage(db_path)
+        self._install_event_timestamp_hook()
         self.policy = policy or Policy()
         self._notification_service: Any = None
         self.anchor_backend: Any = None
@@ -243,6 +244,27 @@ class RunLedger:
         self._provenance_batch_nodes: List[Dict[str, Any]] = []
         self._provenance_batch_edges: List[Dict[str, Any]] = []
         self._provenance_node_ids: Optional[set[str]] = None
+
+    def _install_event_timestamp_hook(self) -> None:
+        """Stamp each newly appended event when timestamping.per_event is on."""
+        original = self.storage.append_event
+
+        def append_and_stamp(**kwargs: Any) -> Any:
+            row = original(**kwargs)
+            self._timestamp_appended_event(row)
+            return row
+
+        self.storage.append_event = append_and_stamp
+
+    def _timestamp_appended_event(self, row: Any) -> None:
+        client = self.timestamp_client
+        if client is None or not getattr(client, "per_event", False):
+            return
+        digest = str(row["event_hash"])
+        record = client.stamp("event", digest)
+        if record is None:
+            return
+        self.storage.save_event_timestamp(int(row["seq"]), digest, record)
 
     def attach_notification_service(self, service: Any) -> None:
         self._notification_service = service

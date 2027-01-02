@@ -54,7 +54,9 @@ TIMESTAMP_FORMAT_VERSION = 1
 EVENT_BATCH_FORMAT_ID = "flowtroupe-event-batch-v1"
 EVENT_BATCH_FORMAT_VERSION = 1
 EVENT_BATCH_FILE = "event_batches.json"
-OPTIONAL_PACKAGE_FILES = (EVENT_BATCH_FILE,)
+EVENT_TIMESTAMP_FILE = "event_timestamps.json"
+EVENT_TIMESTAMP_FORMAT_ID = "flowtroupe-event-timestamp-v1"
+OPTIONAL_PACKAGE_FILES = (EVENT_BATCH_FILE, EVENT_TIMESTAMP_FILE)
 MANIFEST_SIGNATURE_FORMAT = "flowtroupe-manifest-sig-v1"
 MANIFEST_SIGNATURE_VERSION = 1
 MAX_REVOCATION_BYTES = 1024 * 1024
@@ -954,6 +956,7 @@ def verify_timestamp_token(
     crls: Optional[Sequence[Any]] = None,
     fetch_revocation: bool = False,
     require_revocation_check: bool = False,
+    require_anchor_crl: bool = False,
     revocation_fetcher: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Verify a DER RFC 3161 TimeStampToken over ``digest`` and return what it attests.
@@ -1000,6 +1003,7 @@ def verify_timestamp_token(
         fetch=fetch_revocation,
         required=require_revocation_check,
         fetcher=revocation_fetcher,
+        require_anchor_crl=require_anchor_crl,
     )
     return facts
 
@@ -1469,6 +1473,33 @@ def _ocsp_status(cert: x509.Certificate, issuer: x509.Certificate, raw: bytes) -
     return "unknown"
 
 
+def _anchor_issuer(
+    anchor: x509.Certificate,
+    chain: Sequence[x509.Certificate],
+    trust_anchors: Sequence[x509.Certificate],
+) -> Optional[x509.Certificate]:
+    for candidate in list(chain) + list(trust_anchors):
+        try:
+            anchor.verify_directly_issued_by(candidate)
+        except Exception:
+            continue
+        return candidate
+    return None
+
+
+def _anchor_has_usable_crl(
+    anchor: x509.Certificate,
+    chain: Sequence[x509.Certificate],
+    trust_anchors: Sequence[x509.Certificate],
+    crls: Sequence[x509.CertificateRevocationList],
+    gen_time: datetime,
+) -> bool:
+    issuer = _anchor_issuer(anchor, chain, trust_anchors)
+    if issuer is None:
+        return False
+    return any(_crl_is_usable(crl, issuer, gen_time, True) for crl in crls)
+
+
 def _anchor_revoked_by_supplied_crl(
     anchor: x509.Certificate,
     chain: Sequence[x509.Certificate],
@@ -1507,6 +1538,7 @@ def check_tsa_revocation(
     fetch: bool = False,
     required: bool = False,
     fetcher: Optional[Any] = None,
+    require_anchor_crl: bool = False,
 ) -> str:
     """Return good or not_checked. Revoked and unknown raise when a check was requested."""
     supplied = list(crls or [])
@@ -1528,6 +1560,14 @@ def check_tsa_revocation(
                 raise TimestampError(
                     "timestamp_revoked",
                     "trust anchor " + cert.subject.rfc4514_string() + " is listed as revoked",
+                )
+            if require_anchor_crl and not _anchor_has_usable_crl(
+                cert, chain, trust_anchors, supplied, gen_time
+            ):
+                raise TimestampError(
+                    "timestamp_revocation_unknown",
+                    "revocation status is unknown for pinned trust anchor "
+                    + cert.subject.rfc4514_string(),
                 )
             continue
         if index + 1 >= len(chain):
@@ -1665,6 +1705,65 @@ def verify_event_batch_proofs(
     return covered
 
 
+def load_event_timestamps(package_dir: Path, findings: List[Finding]) -> List[Dict[str, Any]]:
+    path = package_dir / EVENT_TIMESTAMP_FILE
+    if not path.exists():
+        return []
+    if path.is_symlink() or not path.is_file():
+        _fail(findings, "file_missing", EVENT_TIMESTAMP_FILE + " must be a regular file")
+        return []
+    try:
+        loaded = _load_json(path)
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        _fail(findings, "package_invalid", EVENT_TIMESTAMP_FILE + " could not be parsed: " + str(exc))
+        return []
+    if not isinstance(loaded, dict) or loaded.get("format") != EVENT_TIMESTAMP_FORMAT_ID:
+        _fail(
+            findings,
+            "package_invalid",
+            EVENT_TIMESTAMP_FILE + " must be a " + EVENT_TIMESTAMP_FORMAT_ID + " object",
+        )
+        return []
+    records = loaded.get("events")
+    if not isinstance(records, list):
+        _fail(findings, "package_invalid", EVENT_TIMESTAMP_FILE + " events must be a list")
+        return []
+    return [record for record in records if isinstance(record, dict)]
+
+
+def verify_per_event_timestamps(
+    package_dir: Path,
+    events: Sequence[Mapping[str, Any]],
+    tokens: Sequence[Mapping[str, Any]],
+    findings: List[Finding],
+) -> set[int]:
+    """Return seq values whose per-event token verifies against that event hash."""
+    by_seq = {int(event["seq"]): event for event in events}
+    verified = {
+        (int(token["seq"]), str(token.get("digest")))
+        for token in tokens
+        if token.get("subject") == "event" and token.get("status") == "verified" and "seq" in token
+    }
+    covered: set[int] = set()
+    seen: set[int] = set()
+    for record in load_event_timestamps(package_dir, findings):
+        try:
+            seq = int(record["seq"])
+            event = by_seq.get(seq)
+            if event is None:
+                raise ValueError("per-event timestamp names missing seq " + str(seq))
+            if seq in seen:
+                raise ValueError("duplicate per-event timestamp for seq " + str(seq))
+            seen.add(seq)
+            if str(record.get("event_hash") or record.get("digest")) != str(event.get("event_hash")):
+                raise ValueError("per-event timestamp does not match event hash at seq " + str(seq))
+            if (seq, str(event.get("event_hash"))) in verified:
+                covered.add(seq)
+        except (KeyError, TypeError, ValueError) as exc:
+            _fail(findings, "event_timestamp_invalid", "per-event timestamp is invalid: " + str(exc))
+    return covered
+
+
 def check_timestamps(
     claims: Sequence[Tuple[Dict[str, Any], str, Any]],
     trust_anchors: Optional[Sequence[x509.Certificate]],
@@ -1673,6 +1772,7 @@ def check_timestamps(
     crls: Optional[Sequence[x509.CertificateRevocationList]] = None,
     fetch_revocation: bool = False,
     require_revocation_check: bool = False,
+    require_anchor_crl: bool = False,
     revocation_fetcher: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
     """Check stored token records. Each claim is (description, expected digest, record or None)."""
@@ -1692,6 +1792,7 @@ def check_timestamps(
                         crls=crls,
                         fetch_revocation=fetch_revocation,
                         require_revocation_check=require_revocation_check,
+                        require_anchor_crl=require_anchor_crl,
                         revocation_fetcher=revocation_fetcher,
                     )
                 )
@@ -1706,6 +1807,8 @@ def check_timestamps(
 def _timestamp_label(description: Mapping[str, Any]) -> str:
     if description["subject"] == "checkpoint":
         return str(description["source"]) + " checkpoint " + str(description["checkpoint_id"]) + " timestamp"
+    if description["subject"] == "event":
+        return "event " + str(description.get("seq")) + " timestamp"
     if description["subject"] == "event_batch":
         return (
             "event batch "
@@ -1782,6 +1885,7 @@ def verify_package(
     manifest_public_key: Optional[Ed25519PublicKey] = None,
     require_signed_manifest: bool = False,
     require_event_timestamps: bool = False,
+    require_anchor_crl: bool = False,
 ) -> Dict[str, Any]:
     """Verify an audit package.
 
@@ -1914,6 +2018,19 @@ def verify_package(
         timestamp_claims.append(
             (description, sha256_bytes(canonical_json_bytes(actual)), manifest.get("independent_timestamp"))
         )
+    for record in load_event_timestamps(root, findings):
+        timestamp_claims.append(
+            (
+                {
+                    "subject": "event",
+                    "source": "package",
+                    "seq": record.get("seq"),
+                    "event_count": int(record.get("seq") or 0),
+                },
+                str(record.get("event_hash") or record.get("digest") or ""),
+                record,
+            )
+        )
     event_batches = load_event_batches(root, findings)
     for batch in event_batches:
         timestamp_claims.append(
@@ -1936,18 +2053,20 @@ def verify_package(
         crls=crls,
         fetch_revocation=fetch_revocation,
         require_revocation_check=require_revocation_check,
+        require_anchor_crl=require_anchor_crl,
         revocation_fetcher=revocation_fetcher,
     )
     covered = verify_event_batch_proofs(events, event_batches, tokens, findings)
+    covered |= verify_per_event_timestamps(root, events, tokens, findings)
     if require_event_timestamps:
         missing = [int(event["seq"]) for event in events if int(event["seq"]) not in covered]
         if missing or not events:
             _fail(
                 findings,
                 "event_timestamp_missing",
-                "a verified event-batch timestamp is required for every event; "
+                "a verified per-event token or Merkle inclusion proof is required for every event; "
                 + str(len(missing) if events else 0)
-                + " events have no verified inclusion proof",
+                + " events have neither",
             )
     if require_timestamp:
         attested = summarize_timestamps(tokens, len(events))["attested_event_count"]
@@ -2083,7 +2202,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument(
         "--require-event-timestamps",
         action="store_true",
-        help="Fail unless every event has a verified Merkle inclusion proof and RFC 3161 token (needs --tsa-ca)",
+        help="Fail unless every event has a verified per-event token or Merkle inclusion proof (needs --tsa-ca)",
+    )
+    parser.add_argument(
+        "--require-anchor-crl",
+        action="store_true",
+        help="Fail unless a usable CRL covers each pinned trust anchor (needs --tsa-ca and --tsa-crl or --fetch-revocation)",
     )
     parser.add_argument(
         "--strict",
@@ -2111,6 +2235,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error("revocation checks need --tsa-ca")
     if args.require_revocation_check and not args.tsa_crl and not args.fetch_revocation:
         parser.error("--require-revocation-check needs --tsa-crl or --fetch-revocation")
+    if args.require_anchor_crl and not args.tsa_ca:
+        parser.error("--require-anchor-crl needs --tsa-ca")
+    if args.require_anchor_crl and not args.tsa_crl and not args.fetch_revocation:
+        parser.error("--require-anchor-crl needs --tsa-crl or --fetch-revocation")
     if args.require_signed_manifest and not args.manifest_pubkey:
         parser.error("--require-signed-manifest needs --manifest-pubkey")
     try:
@@ -2126,6 +2254,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             manifest_public_key=load_manifest_public_key(args.manifest_pubkey) if args.manifest_pubkey else None,
             require_signed_manifest=args.require_signed_manifest,
             require_event_timestamps=args.require_event_timestamps,
+            require_anchor_crl=args.require_anchor_crl,
         )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         report = {

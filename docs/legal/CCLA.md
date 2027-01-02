@@ -4,6 +4,10 @@
 
 Copyright (C) 2027 Yizhi Liu.
 
+## Plain-English summary
+
+The company keeps the copyright in contributions it submits. By signing, the company gives Yizhi Liu permission to use those contributions in FlowTroupe and to license them again. That includes the community license for the path that changed, and a separate commercial license for the AGPL-3.0-only code. FlowTroupe currently uses Apache-2.0 for the standalone verifier and the format specs, and AGPL-3.0-only for everything else. This summary does not replace the terms below.
+
 FlowTroupe is published by Yizhi Liu. This Corporate Contributor License
 Agreement ("Agreement") is modeled on the Apache Software Foundation
 Software Grant and Corporate Contributor License Agreement and Project

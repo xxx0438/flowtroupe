@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Mapping, Optional, Sequence
 
-from flowtroupe.adapters.base import AdapterBridge
+from flowtroupe.adapters.base import AdapterBridge, make_adapter_bridge
 from flowtroupe.adapters.wrap import ainvoke_gated, is_wrapped, mark_wrapped, set_instance_attr
 from flowtroupe.auth import SigningKey
 from flowtroupe.errors import ApprovalRequiredError
@@ -42,7 +42,7 @@ class FlowTroupeOpenAIAgentsHooks(_RunHooks):  # type: ignore[type-arg]
         agent_principal_map: Optional[Mapping[str, str]] = None,
         metrics_config: Optional[Any] = None,
     ) -> None:
-        self.bridge = AdapterBridge(
+        self.bridge = make_adapter_bridge(
             ledger,
             actor=actor,
             goal_id=goal_id,
@@ -179,7 +179,7 @@ def wrap_openai_function_tools(
     bridge: Optional[AdapterBridge] = None,
 ) -> list[Any]:
     """Wrap each OpenAI Agents function tool with FlowTroupe gates."""
-    shared = bridge or AdapterBridge(
+    shared = bridge or make_adapter_bridge(
         ledger,
         actor=actor,
         goal_id=goal_id,

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping, Optional, Sequence
 
-from flowtroupe.adapters.base import AdapterBridge
+from flowtroupe.adapters.base import AdapterBridge, make_adapter_bridge
 from flowtroupe.auth import SigningKey
 from flowtroupe.errors import ApprovalRequiredError
 from flowtroupe.ledger import RunLedger
@@ -60,7 +60,7 @@ class FlowTroupeAutoGenIntervention(_DefaultInterventionHandler):
         raise_on_block: bool = False,
         metrics_config: Optional[Any] = None,
     ) -> None:
-        self.bridge = AdapterBridge(
+        self.bridge = make_adapter_bridge(
             ledger,
             actor=actor,
             goal_id=goal_id,

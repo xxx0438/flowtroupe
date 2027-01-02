@@ -56,12 +56,14 @@ class TimestampClient:
         timeout_seconds: float = 10.0,
         crl_file: str = "",
         event_batches: bool = False,
+        per_event: bool = False,
         urlopen: Optional[Callable[..., Any]] = None,
     ) -> None:
         self.tsa_urls = list(tsa_urls)
         self.ca_file = ca_file
         self.crl_file = crl_file
         self.event_batches = event_batches
+        self.per_event = per_event
         self.required = required
         self.timeout_seconds = timeout_seconds
         self._urlopen = urlopen or _urlopen_no_redirect
@@ -194,4 +196,5 @@ def attach_timestamping_from_config(ledger: Any, cfg: Any) -> None:
         timeout_seconds=settings.timeout_seconds,
         crl_file=settings.crl_file,
         event_batches=settings.event_batches,
+        per_event=settings.per_event,
     )
