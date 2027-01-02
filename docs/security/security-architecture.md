@@ -107,6 +107,7 @@ Controls are preventive (stop or constrain), detective (notice), or evidentiary 
 | Signed hash-chained events | `append_event` | Application timestamps |
 | Optional RFC 3161 timestamps | `timestamping.py`, `flowtroupe-verify --tsa-ca` | Off by default. A token shows a digest existed by TSA `genTime`. Revocation is checked only with `--tsa-crl` or `--fetch-revocation`. Application clocks stay untrusted |
 | Optional manifest signature | `audit_package.py`, `flowtroupe-verify --manifest-pubkey` | Off unless a key file is configured. `--require-signed-manifest` rejects a rewritten manifest |
+| Optional event-batch timestamps | `timestamping.event_batches`, `event_batches.json` | Off by default. A Merkle root covers events between checkpoints. `--require-event-timestamps` checks each inclusion proof. `--strict` requires this together with the other auditor checks |
 | Human-signed checkpoints | `create_checkpoint` | Stored in the same DB unless published to an external anchor |
 | Approval signatures bound to content hash | `record_approval` | Fail-closed chain check on CLI, console, and Admin MCP |
 | Execution receipts on `action.executed` | `execute_action` | Receipt is caller-supplied JSON |

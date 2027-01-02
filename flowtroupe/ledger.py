@@ -108,6 +108,7 @@ from flowtroupe.provenance import (
 from flowtroupe.storage import CONSOLE_AUDIT_EVENT_TYPES, SQLiteStorage, sha256_text
 from flowtroupe_verify import (
     Finding,
+    build_event_batch,
     check_timestamps,
     checkpoint_timestamp_digest,
     summarize_timestamps,
@@ -2933,7 +2934,33 @@ class RunLedger:
         timestamp = client.stamp(
             "checkpoint", checkpoint_timestamp_digest(signed.model_dump(mode="json"))
         )
-        return self._create_checkpoint(actor=actor, signed=signed, timestamp=timestamp)
+        batch = None
+        if getattr(client, "event_batches", False):
+            batch = self._stamp_event_batch(client, last_seq=signed.event_count)
+        return self._create_checkpoint(actor=actor, signed=signed, timestamp=timestamp, event_batch=batch)
+
+    def _stamp_event_batch(self, client: Any, *, last_seq: int) -> Optional[Dict[str, Any]]:
+        """Timestamp events after the last stored batch, through ``last_seq``.
+
+        Returns None when there is nothing new, or when timestamping is optional
+        and the TSA did not return a token. Raises when timestamping is required
+        and the batch token cannot be obtained.
+        """
+        stored = self.storage.list_event_batches()
+        first_seq = (int(stored[-1]["last_seq"]) + 1) if stored else 1
+        if last_seq < first_seq:
+            return None
+        rows = self.storage.conn.execute(
+            "SELECT seq, event_hash FROM events WHERE seq >= ? AND seq <= ? ORDER BY seq ASC",
+            (first_seq, last_seq),
+        ).fetchall()
+        events = [{"seq": int(row["seq"]), "event_hash": row["event_hash"]} for row in rows]
+        draft = build_event_batch(events, first_seq=first_seq, last_seq=last_seq)
+        timestamp = client.stamp("event_batch", draft["merkle_root"])
+        if timestamp is None:
+            return None
+        draft["independent_timestamp"] = timestamp
+        return draft
 
     def checkpoint_record(self, checkpoint: Checkpoint) -> Dict[str, Any]:
         """Checkpoint JSON with its RFC 3161 token, as audit packages and ``--anchor`` read it.
@@ -2980,11 +3007,18 @@ class RunLedger:
         actor: SigningKey,
         signed: Optional[Checkpoint] = None,
         timestamp: Optional[Dict[str, Any]] = None,
+        event_batch: Optional[Dict[str, Any]] = None,
     ) -> Checkpoint:
         cp = signed or self._sign_checkpoint(actor)
         self.storage.save_checkpoint(cp)
         if timestamp is not None:
             self.storage.save_checkpoint_timestamp(cp.checkpoint_id, timestamp)
+        if event_batch is not None:
+            self.storage.save_event_batch(
+                "batch_" + str(event_batch["first_seq"]) + "_" + str(event_batch["last_seq"]),
+                int(event_batch["last_seq"]),
+                event_batch,
+            )
         self.storage.conn.commit()
         try:
             self._publish_checkpoint_anchor(cp, timestamp)

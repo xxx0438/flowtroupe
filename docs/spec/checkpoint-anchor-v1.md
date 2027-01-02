@@ -59,6 +59,6 @@ When `anchoring.required` is true, `execute_action` and other protected writes f
 
 1. **Application** — exporter or publish clocks. Not trusted.
 2. **Signed application** — a signer asserted the time inside a signed payload.
-3. **Independent** — the `genTime` of an RFC 3161 token that verifies against a TSA certificate the auditor trusts. The token is optional. Revocation of that certificate is checked only when the auditor asks. See [`audit-package-v1.md`](audit-package-v1.md).
+3. **Independent** — the `genTime` of an RFC 3161 token that verifies against a TSA certificate the auditor trusts. The token is optional. Revocation of that certificate is checked only when the auditor asks. A pinned trust anchor is not required to have a CRL; a supplied CRL that lists that anchor as revoked still rejects the token. See [`audit-package-v1.md`](audit-package-v1.md).
 
 Reports must not label an application or signed application timestamp as trusted. An attached token counts only after offline verification.

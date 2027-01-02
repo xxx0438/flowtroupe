@@ -51,6 +51,10 @@ FORMAT_ID = "flowtroupe-audit-v1"
 FORMAT_VERSION = 1
 TIMESTAMP_FORMAT_ID = "flowtroupe-rfc3161-v1"
 TIMESTAMP_FORMAT_VERSION = 1
+EVENT_BATCH_FORMAT_ID = "flowtroupe-event-batch-v1"
+EVENT_BATCH_FORMAT_VERSION = 1
+EVENT_BATCH_FILE = "event_batches.json"
+OPTIONAL_PACKAGE_FILES = (EVENT_BATCH_FILE,)
 MANIFEST_SIGNATURE_FORMAT = "flowtroupe-manifest-sig-v1"
 MANIFEST_SIGNATURE_VERSION = 1
 MAX_REVOCATION_BYTES = 1024 * 1024
@@ -367,7 +371,7 @@ def verify_manifest(package_dir: Path, findings: List[Finding]) -> Optional[Dict
         _fail(findings, "manifest_invalid", "manifest.files must be an object of filename -> hash")
         return manifest
     for name in files:
-        if _unsafe_package_name(str(name)) or str(name) not in REQUIRED_FILES:
+        if _unsafe_package_name(str(name)) or str(name) not in set(REQUIRED_FILES) | set(OPTIONAL_PACKAGE_FILES):
             _fail(
                 findings,
                 "manifest_invalid",
@@ -406,6 +410,38 @@ def verify_manifest(package_dir: Path, findings: List[Finding]) -> Optional[Dict
                         "manifest_mismatch",
                         name + " size mismatch: expected " + str(declared_bytes)
                         + " bytes, found " + str(actual_bytes),
+                    )
+    for name in OPTIONAL_PACKAGE_FILES:
+        present = _is_regular_file(package_dir / name)
+        if present and name not in files:
+            _fail(findings, "manifest_invalid", "manifest.files is missing optional file " + name)
+            continue
+        if name in files and not present:
+            _fail(findings, "file_missing", name + " is listed in the manifest but missing from the package")
+            continue
+        if not present:
+            continue
+        expected = files[name]
+        expected_hash = expected.get("sha256") if isinstance(expected, dict) else expected
+        actual_hash = sha256_file(package_dir / name)
+        if actual_hash != expected_hash:
+            _fail(
+                findings,
+                "manifest_mismatch",
+                name + " hash mismatch: expected " + str(expected_hash) + ", found " + actual_hash,
+            )
+        if isinstance(expected, dict) and "bytes" in expected:
+            try:
+                declared_bytes = int(expected["bytes"])
+            except (TypeError, ValueError):
+                _fail(findings, "manifest_invalid", name + " bytes field is not an integer")
+            else:
+                if declared_bytes != (package_dir / name).stat().st_size:
+                    _fail(
+                        findings,
+                        "manifest_mismatch",
+                        name + " size mismatch: expected " + str(declared_bytes)
+                        + " bytes, found " + str((package_dir / name).stat().st_size),
                     )
     declared = {
         name: (
@@ -755,6 +791,103 @@ def verify_approvals(
                 "approval_hash_mismatch",
                 "Signed action " + action_id + " is missing from actions.json",
             )
+
+
+def _sha256_raw(data: bytes) -> bytes:
+    return hashlib.sha256(data).digest()
+
+
+def _event_hash_bytes(event_hash: str) -> bytes:
+    text = str(event_hash)
+    if not text.startswith("sha256:") or len(text) != 71:
+        raise ValueError("event hash must be sha256: followed by 64 hex characters")
+    return bytes.fromhex(text[7:])
+
+
+def merkle_leaf_hash(event_hash: str) -> bytes:
+    """RFC 6962-style leaf: SHA-256(0x00 || event hash bytes)."""
+    return _sha256_raw(b"\x00" + _event_hash_bytes(event_hash))
+
+
+def merkle_node_hash(left: bytes, right: bytes) -> bytes:
+    """RFC 6962-style node: SHA-256(0x01 || left || right)."""
+    return _sha256_raw(b"\x01" + left + right)
+
+
+def merkle_root_and_proofs(event_hashes: Sequence[str]) -> Tuple[str, List[List[Dict[str, str]]]]:
+    """Return the Merkle root and one inclusion proof per leaf, in leaf order.
+
+    An unpaired node is promoted unchanged. A proof step names the sibling side
+    and the sibling hash as ``sha256:`` plus hex.
+    """
+    if not event_hashes:
+        raise ValueError("an event batch needs at least one event hash")
+    level = [merkle_leaf_hash(item) for item in event_hashes]
+    proofs: List[List[Dict[str, str]]] = [[] for _ in event_hashes]
+    positions = list(range(len(event_hashes)))
+    while len(level) > 1:
+        for leaf_index, position in enumerate(positions):
+            if position % 2 == 0 and position + 1 < len(level):
+                proofs[leaf_index].append(
+                    {"side": "right", "hash": "sha256:" + level[position + 1].hex()}
+                )
+            elif position % 2 == 1:
+                proofs[leaf_index].append(
+                    {"side": "left", "hash": "sha256:" + level[position - 1].hex()}
+                )
+        nxt: List[bytes] = []
+        for start in range(0, len(level), 2):
+            if start + 1 == len(level):
+                nxt.append(level[start])
+            else:
+                nxt.append(merkle_node_hash(level[start], level[start + 1]))
+        positions = [position // 2 for position in positions]
+        level = nxt
+    return "sha256:" + level[0].hex(), proofs
+
+
+def merkle_root_from_proof(event_hash: str, proof: Sequence[Mapping[str, Any]]) -> str:
+    """Recompute a Merkle root from one event hash and its inclusion proof."""
+    current = merkle_leaf_hash(event_hash)
+    if not isinstance(proof, list):
+        raise ValueError("inclusion proof must be a list")
+    for step in proof:
+        if not isinstance(step, dict) or step.get("side") not in {"left", "right"}:
+            raise ValueError("inclusion proof step must name side left or right")
+        sibling = _event_hash_bytes(str(step.get("hash") or ""))
+        if step["side"] == "left":
+            current = merkle_node_hash(sibling, current)
+        else:
+            current = merkle_node_hash(current, sibling)
+    return "sha256:" + current.hex()
+
+
+def build_event_batch(
+    events: Sequence[Mapping[str, Any]],
+    *,
+    first_seq: int,
+    last_seq: int,
+    timestamp: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build one event-batch record. ``events`` must be the contiguous seq range."""
+    selected = [event for event in events if first_seq <= int(event["seq"]) <= last_seq]
+    if [int(event["seq"]) for event in selected] != list(range(first_seq, last_seq + 1)):
+        raise ValueError("event batch range is not a contiguous sequence")
+    leaves = [{"seq": int(event["seq"]), "event_hash": str(event["event_hash"])} for event in selected]
+    root, proofs = merkle_root_and_proofs([leaf["event_hash"] for leaf in leaves])
+    record: Dict[str, Any] = {
+        "format": EVENT_BATCH_FORMAT_ID,
+        "format_version": EVENT_BATCH_FORMAT_VERSION,
+        "first_seq": first_seq,
+        "last_seq": last_seq,
+        "event_count": len(leaves),
+        "merkle_root": root,
+        "leaves": leaves,
+        "proofs": {str(leaf["seq"]): proof for leaf, proof in zip(leaves, proofs)},
+    }
+    if timestamp is not None:
+        record["independent_timestamp"] = dict(timestamp)
+    return record
 
 
 def checkpoint_timestamp_digest(checkpoint: Mapping[str, Any]) -> str:
@@ -1336,6 +1469,34 @@ def _ocsp_status(cert: x509.Certificate, issuer: x509.Certificate, raw: bytes) -
     return "unknown"
 
 
+def _anchor_revoked_by_supplied_crl(
+    anchor: x509.Certificate,
+    chain: Sequence[x509.Certificate],
+    trust_anchors: Sequence[x509.Certificate],
+    crls: Sequence[x509.CertificateRevocationList],
+    gen_time: datetime,
+) -> bool:
+    """Return True only when a supplied CRL verifies and lists this anchor as revoked by genTime."""
+    candidates = list(chain) + list(trust_anchors)
+    issuer = None
+    for candidate in candidates:
+        try:
+            anchor.verify_directly_issued_by(candidate)
+        except Exception:
+            continue
+        issuer = candidate
+        break
+    if issuer is None:
+        return False
+    for crl in crls:
+        if crl.issuer != issuer.subject or not crl.is_signature_valid(issuer.public_key()):
+            continue
+        entry = crl.get_revoked_certificate_by_serial_number(anchor.serial_number)
+        if entry is not None and entry.revocation_date_utc <= gen_time:
+            return True
+    return False
+
+
 def check_tsa_revocation(
     signer: x509.Certificate,
     intermediates: Sequence[x509.Certificate],
@@ -1361,7 +1522,13 @@ def check_tsa_revocation(
     anchor_prints = {anchor.fingerprint(hashes.SHA256()) for anchor in trust_anchors}
     for index, cert in enumerate(chain):
         if cert.fingerprint(hashes.SHA256()) in anchor_prints:
-            # The auditor pinned this certificate. Revocation of a trust anchor is outside this check.
+            # A pinned trust anchor is not required to have a CRL. If a supplied
+            # CRL can be verified and lists that anchor, the token is rejected.
+            if _anchor_revoked_by_supplied_crl(cert, chain, trust_anchors, supplied, gen_time):
+                raise TimestampError(
+                    "timestamp_revoked",
+                    "trust anchor " + cert.subject.rfc4514_string() + " is listed as revoked",
+                )
             continue
         if index + 1 >= len(chain):
             issuer = cert if cert.issuer == cert.subject else None
@@ -1425,6 +1592,79 @@ def check_tsa_revocation(
     return "good"
 
 
+def load_event_batches(package_dir: Path, findings: List[Finding]) -> List[Dict[str, Any]]:
+    path = package_dir / EVENT_BATCH_FILE
+    if not path.exists():
+        return []
+    if path.is_symlink() or not path.is_file():
+        _fail(findings, "file_missing", EVENT_BATCH_FILE + " must be a regular file")
+        return []
+    try:
+        loaded = _load_json(path)
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        _fail(findings, "package_invalid", EVENT_BATCH_FILE + " could not be parsed: " + str(exc))
+        return []
+    if not isinstance(loaded, dict) or loaded.get("format") != EVENT_BATCH_FORMAT_ID:
+        _fail(findings, "package_invalid", EVENT_BATCH_FILE + " must be a " + EVENT_BATCH_FORMAT_ID + " object")
+        return []
+    batches = loaded.get("batches")
+    if not isinstance(batches, list):
+        _fail(findings, "package_invalid", EVENT_BATCH_FILE + " batches must be a list")
+        return []
+    return [batch for batch in batches if isinstance(batch, dict)]
+
+
+def verify_event_batch_proofs(
+    events: Sequence[Mapping[str, Any]],
+    batches: Sequence[Mapping[str, Any]],
+    tokens: Sequence[Mapping[str, Any]],
+    findings: List[Finding],
+) -> set[int]:
+    """Return seq values whose inclusion proof and batch token both verify."""
+    by_seq = {int(event["seq"]): event for event in events}
+    verified_roots = {
+        str(token.get("digest"))
+        for token in tokens
+        if token.get("subject") == "event_batch" and token.get("status") == "verified"
+    }
+    covered: set[int] = set()
+    for batch in batches:
+        try:
+            first_seq = int(batch["first_seq"])
+            last_seq = int(batch["last_seq"])
+            leaves = batch["leaves"]
+            proofs = batch["proofs"]
+            if batch.get("format") != EVENT_BATCH_FORMAT_ID or int(batch.get("format_version") or 0) != EVENT_BATCH_FORMAT_VERSION:
+                raise ValueError("unsupported event batch format")
+            if not isinstance(leaves, list) or not isinstance(proofs, dict):
+                raise ValueError("event batch leaves or proofs are malformed")
+            expected_seqs = list(range(first_seq, last_seq + 1))
+            if [int(leaf["seq"]) for leaf in leaves] != expected_seqs:
+                raise ValueError("event batch leaves do not match the declared sequence range")
+            hashes = []
+            for leaf in leaves:
+                seq = int(leaf["seq"])
+                event = by_seq.get(seq)
+                if event is None or str(event.get("event_hash")) != str(leaf.get("event_hash")):
+                    raise ValueError("event batch leaf does not match events.jsonl at seq " + str(seq))
+                hashes.append(str(leaf["event_hash"]))
+            root, expected_proofs = merkle_root_and_proofs(hashes)
+            if root != batch.get("merkle_root"):
+                raise ValueError("event batch merkle root does not match its leaves")
+            for leaf, proof in zip(leaves, expected_proofs):
+                seq = int(leaf["seq"])
+                stored = proofs.get(str(seq))
+                if stored != proof:
+                    raise ValueError("event batch inclusion proof does not match seq " + str(seq))
+                if merkle_root_from_proof(str(leaf["event_hash"]), stored) != root:
+                    raise ValueError("event batch inclusion proof failed for seq " + str(seq))
+                if root in verified_roots:
+                    covered.add(seq)
+        except (KeyError, TypeError, ValueError) as exc:
+            _fail(findings, "event_timestamp_invalid", "event batch is invalid: " + str(exc))
+    return covered
+
+
 def check_timestamps(
     claims: Sequence[Tuple[Dict[str, Any], str, Any]],
     trust_anchors: Optional[Sequence[x509.Certificate]],
@@ -1466,6 +1706,14 @@ def check_timestamps(
 def _timestamp_label(description: Mapping[str, Any]) -> str:
     if description["subject"] == "checkpoint":
         return str(description["source"]) + " checkpoint " + str(description["checkpoint_id"]) + " timestamp"
+    if description["subject"] == "event_batch":
+        return (
+            "event batch "
+            + str(description.get("first_seq"))
+            + "-"
+            + str(description.get("last_seq"))
+            + " timestamp"
+        )
     return "audit package timestamp"
 
 
@@ -1533,6 +1781,7 @@ def verify_package(
     revocation_fetcher: Optional[Any] = None,
     manifest_public_key: Optional[Ed25519PublicKey] = None,
     require_signed_manifest: bool = False,
+    require_event_timestamps: bool = False,
 ) -> Dict[str, Any]:
     """Verify an audit package.
 
@@ -1551,7 +1800,7 @@ def verify_package(
     if not root.is_dir():
         _fail(findings, "package_missing", "Audit package directory does not exist: " + str(root))
         return _report(findings, None, 0)
-    allowed_names = set(REQUIRED_FILES) | {"manifest.json"}
+    allowed_names = set(REQUIRED_FILES) | set(OPTIONAL_PACKAGE_FILES) | {"manifest.json"}
     try:
         children = list(root.iterdir())
     except OSError as exc:
@@ -1657,10 +1906,28 @@ def verify_package(
             _fail(findings, "missing_event", "manifest.ledger_head claims events but events.jsonl is empty")
     if manifest and all(_is_regular_file(root / name) for name in REQUIRED_FILES):
         # Hash the files again. The manifest signature, when required, covers these hashes.
-        actual = {name: sha256_file(root / name) for name in REQUIRED_FILES}
+        package_names = list(REQUIRED_FILES) + [
+            name for name in OPTIONAL_PACKAGE_FILES if _is_regular_file(root / name)
+        ]
+        actual = {name: sha256_file(root / name) for name in package_names}
         description = {"subject": "audit_package", "source": "package", "event_count": len(events)}
         timestamp_claims.append(
             (description, sha256_bytes(canonical_json_bytes(actual)), manifest.get("independent_timestamp"))
+        )
+    event_batches = load_event_batches(root, findings)
+    for batch in event_batches:
+        timestamp_claims.append(
+            (
+                {
+                    "subject": "event_batch",
+                    "source": "package",
+                    "first_seq": batch.get("first_seq"),
+                    "last_seq": batch.get("last_seq"),
+                    "event_count": int(batch.get("last_seq") or 0),
+                },
+                str(batch.get("merkle_root") or ""),
+                batch.get("independent_timestamp"),
+            )
         )
     tokens = check_timestamps(
         timestamp_claims,
@@ -1671,6 +1938,17 @@ def verify_package(
         require_revocation_check=require_revocation_check,
         revocation_fetcher=revocation_fetcher,
     )
+    covered = verify_event_batch_proofs(events, event_batches, tokens, findings)
+    if require_event_timestamps:
+        missing = [int(event["seq"]) for event in events if int(event["seq"]) not in covered]
+        if missing or not events:
+            _fail(
+                findings,
+                "event_timestamp_missing",
+                "a verified event-batch timestamp is required for every event; "
+                + str(len(missing) if events else 0)
+                + " events have no verified inclusion proof",
+            )
     if require_timestamp:
         attested = summarize_timestamps(tokens, len(events))["attested_event_count"]
         if attested < len(events) or not tokens:
@@ -1802,10 +2080,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         action="store_true",
         help="Fail unless manifest.json carries a valid Ed25519 signature (needs --manifest-pubkey)",
     )
+    parser.add_argument(
+        "--require-event-timestamps",
+        action="store_true",
+        help="Fail unless every event has a verified Merkle inclusion proof and RFC 3161 token (needs --tsa-ca)",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Auditor profile: require timestamp, signed manifest, revocation check, and event timestamps",
+    )
+    parser.add_argument(
+        "--profile",
+        choices=("auditor",),
+        default=None,
+        help="Same checks as --strict when set to auditor",
+    )
     parser.add_argument("--json", action="store_true", help="Emit the machine-readable JSON report")
     args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.strict or args.profile == "auditor":
+        args.require_timestamp = True
+        args.require_signed_manifest = True
+        args.require_revocation_check = True
+        args.require_event_timestamps = True
     if args.require_timestamp and not args.tsa_ca:
         parser.error("--require-timestamp needs --tsa-ca")
+    if args.require_event_timestamps and not args.tsa_ca:
+        parser.error("--require-event-timestamps needs --tsa-ca")
     if (args.tsa_crl or args.fetch_revocation or args.require_revocation_check) and not args.tsa_ca:
         parser.error("revocation checks need --tsa-ca")
     if args.require_revocation_check and not args.tsa_crl and not args.fetch_revocation:
@@ -1824,6 +2125,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             require_revocation_check=args.require_revocation_check,
             manifest_public_key=load_manifest_public_key(args.manifest_pubkey) if args.manifest_pubkey else None,
             require_signed_manifest=args.require_signed_manifest,
+            require_event_timestamps=args.require_event_timestamps,
         )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         report = {

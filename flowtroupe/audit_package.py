@@ -27,6 +27,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,16 +39,21 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat,
 from flowtroupe.errors import LedgerIntegrityError, TimestampUnavailableError
 from flowtroupe.ledger import RunLedger
 from flowtroupe_verify import (
+    EVENT_BATCH_FILE,
+    EVENT_BATCH_FORMAT_ID,
     FORMAT_ID,
     FORMAT_VERSION,
     MANIFEST_SIGNATURE_FORMAT,
     MANIFEST_SIGNATURE_VERSION,
     REQUIRED_FILES,
+    build_event_batch,
     canonical_json_bytes,
     manifest_signing_bytes,
     sha256_bytes,
     sha256_file,
 )
+
+logger = logging.getLogger("flowtroupe.audit_package")
 
 PACKAGE_FILES = REQUIRED_FILES
 
@@ -158,6 +164,8 @@ def export_audit_package(
     *,
     include_action_content: bool = False,
     manifest_signing_key_file: str = "",
+    compliance_warnings: bool = False,
+    revocation_material_configured: bool = False,
 ) -> Dict[str, Any]:
     """Write a flowtroupe-audit-v1 package. Fails closed if the live chain does not verify.
 
@@ -239,8 +247,30 @@ def export_audit_package(
     )
 
     head_seq, count, head_hash = ledger.storage.get_head()
+    batches = list(ledger.storage.list_event_batches())
+    client = ledger.timestamp_client
+    if client is not None and getattr(client, "event_batches", False):
+        last_batched = int(batches[-1]["last_seq"]) if batches else 0
+        if count > last_batched:
+            try:
+                trailing = ledger._stamp_event_batch(client, last_seq=count)
+            except TimestampUnavailableError:
+                for name in (*PACKAGE_FILES, EVENT_BATCH_FILE, "manifest.json"):
+                    (dest / name).unlink(missing_ok=True)
+                raise
+            if trailing is not None:
+                ledger.storage.save_event_batch(
+                    "batch_" + str(trailing["first_seq"]) + "_" + str(trailing["last_seq"]),
+                    int(trailing["last_seq"]),
+                    trailing,
+                )
+                ledger.storage.conn.commit()
+                batches.append(trailing)
+    if batches:
+        _write_json(dest / EVENT_BATCH_FILE, {"format": EVENT_BATCH_FORMAT_ID, "batches": batches})
     files = {}
-    for name in PACKAGE_FILES:
+    package_names = list(PACKAGE_FILES) + ([EVENT_BATCH_FILE] if batches else [])
+    for name in package_names:
         path = dest / name
         files[name] = {"sha256": sha256_file(path), "bytes": path.stat().st_size}
     declared = {name: meta["sha256"] for name, meta in files.items()}
@@ -250,7 +280,7 @@ def export_audit_package(
         try:
             timestamp = ledger.timestamp_client.stamp("audit_package", package_sha256)
         except TimestampUnavailableError:
-            for name in (*PACKAGE_FILES, "manifest.json"):
+            for name in (*PACKAGE_FILES, EVENT_BATCH_FILE, "manifest.json"):
                 (dest / name).unlink(missing_ok=True)
             raise
     exported_at = _utc_now_iso()
@@ -300,8 +330,17 @@ def export_audit_package(
         try:
             sign_manifest(manifest, _load_manifest_signing_key(key_file))
         except ValueError:
-            for name in (*PACKAGE_FILES, "manifest.json"):
+            for name in (*PACKAGE_FILES, EVENT_BATCH_FILE, "manifest.json"):
                 (dest / name).unlink(missing_ok=True)
             raise
     _write_json(dest / "manifest.json", manifest)
+    if compliance_warnings or not key_file or not revocation_material_configured:
+        if not key_file:
+            logger.warning(
+                "WARNING: audit package manifest is unsigned. An auditor cannot detect a rewritten manifest unless the export is signed."
+            )
+        if not revocation_material_configured:
+            logger.warning(
+                "WARNING: no TSA CRL is configured. Revocation of the timestamp certificate cannot be checked from operator material."
+            )
     return manifest

@@ -167,7 +167,8 @@ P0-A through P0-D landed as one enforcement-coverage slice: schema, inventory, r
 - Optional RFC 3161 TSA client (implemented, off by default; see `timestamping` in operator config)
 - Optional CRL or OCSP revocation check, and an optional Ed25519 manifest signature (implemented, off by default)
 - Never display application time as TSA time
-- Future work, not implemented: per-event timestamps, or a batch Merkle root timestamp with inclusion proofs
+- Optional Merkle event-batch timestamps with per-event inclusion proofs (implemented, off by default)
+- Auditor profile `--strict` / `--profile auditor` (implemented)
 
 ### Deep lineage
 
