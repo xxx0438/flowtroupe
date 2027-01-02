@@ -34,7 +34,7 @@ Severity uses impact on those three questions:
 3. Human console versus agent MCP
 4. Ledger database versus operator / DBA with file or SQL admin rights
 5. Same-database checkpoints versus independently stored checkpoints
-6. Application clock versus an optional RFC 3161 timestamp authority. Timestamping is off until `timestamping.tsa_urls` is set. A token is trusted only after offline verification against a certificate the auditor chose
+6. Application clock versus an optional RFC 3161 timestamp authority. Timestamping is off until `timestamping.tsa_urls` is set. A token is trusted only after offline verification against a certificate the auditor chose. Revocation is checked only when the auditor supplies a CRL or opts into a fetch. An optional manifest signature binds the exported hashes to an operator key the auditor chooses to trust
 
 ## Threat catalog
 
@@ -274,7 +274,7 @@ Severity uses impact on those three questions:
 
 **Remaining risk:** High if anchors stay in the same rollback domain, or if a stolen human key signs a false checkpoint. Directory records carry public-key history. An optional RFC 3161 token can show that the checkpoint signature existed by the TSA `genTime`. It does not stop a later rewrite of an untimestamped ledger, and it does not make the directory write-once.
 
-**Test coverage:** Signature, truncation, rollback, and directory-anchor signer checks exist in `tests/test_p0g_rollback_anchor.py`. RFC 3161 acceptance and rejection cases are in `tests/test_rfc3161_timestamping.py`.
+**Test coverage:** Signature, truncation, rollback, and directory-anchor signer checks exist in `tests/test_p0g_rollback_anchor.py`. RFC 3161 acceptance and rejection cases are in `tests/test_rfc3161_timestamping.py`. Revocation and manifest-signature cases are in `tests/test_revocation_and_manifest.py`.
 
 **Planned mitigation:** WORM/retention backends. Optional RFC 3161 timestamps are implemented and off by default.
 
@@ -328,4 +328,4 @@ Severity uses impact on those three questions:
 7. **High** — Agents typically hold tool credentials; FlowTroupe does not broker them.
 8. **Medium** — `fail_closed_on_tamper` can still be disabled; that remains an explicit operator choice.
 9. **Medium** — Adapter claim-before-I/O can record `executed` without a completed side effect.
-10. **Medium** — Signed application time can be wrong if the signer is malicious or the clock is wrong. Optional RFC 3161 tokens bound a checkpoint or package digest to a TSA `genTime` when the auditor trusts that TSA. Events themselves are not individually timestamped, and timestamping is off by default.
+10. **Medium** — Signed application time can be wrong if the signer is malicious or the clock is wrong. Optional RFC 3161 tokens bound a checkpoint or package digest to a TSA `genTime` when the auditor trusts that TSA. Optional event batches can timestamp a Merkle root and prove that one event hash was in that batch. The mode is off by default. A checkpoint or package token alone still does not timestamp each event. An unsigned manifest can be rewritten after tokens are stripped; `--require-signed-manifest` rejects that rewrite when the operator signed the export.

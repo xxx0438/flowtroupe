@@ -13,7 +13,7 @@ HTML/PDF run reports remain human views. They are not a substitute for this pack
 
 ## What the package contains
 
-The package is a directory that must contain exactly these files and `manifest.json`. Unexpected names, nested directories, and symlink package files fail closed.
+The package is a directory that must contain the required files and `manifest.json`. It may also contain `event_batches.json`. Unexpected names, nested directories, and symlink package files fail closed.
 
 The required payload files are:
 
@@ -25,6 +25,7 @@ The required payload files are:
 | `checkpoints.json` | Human-signed checkpoints stored in the ledger at export time |
 | `approvals.json` | Approval records bound to `content_hash` |
 | `actions.json` | Action id, type, target, status, and `content_hash`. Raw `content` is omitted unless export used `--include-action-content` |
+| `event_batches.json` | Optional. Merkle batches and inclusion proofs for per-event timestamps. Absent unless `timestamping.event_batches` was enabled |
 
 The package contains ledger facts the database already holds. Event `payload_json` is exported unmodified because the event hash covers that string. Operators should treat a package as confidential if the ledger itself holds confidential payloads.
 
@@ -53,6 +54,7 @@ Default export also omits raw `actions.content_json`. Approval binding is still 
 - `include_action_content`: boolean
 - `contents` / `omitted`: human inventory
 - `independent_timestamp`: optional RFC 3161 token record. Absent when timestamping is off or no token was obtained. See [RFC 3161 tokens](#rfc-3161-tokens)
+- `manifest_signature`: optional Ed25519 signature. See [Manifest signature](#manifest-signature)
 
 Canonical JSON is UTF-8 `json.dumps(..., sort_keys=True, ensure_ascii=False, separators=(",", ":"))`. File hashes are `sha256:` plus the hex digest of the file bytes.
 
@@ -136,7 +138,7 @@ A stored token record is a JSON object:
 
 Checkpoint digest: SHA-256 of the canonical JSON object of the checkpoint signing payload plus `signature`.
 
-Package digest: `package_sha256`, recomputed from the package files. `manifest.json` is not itself signed, so the verifier hashes the files again.
+Package digest: `package_sha256`, recomputed from the package files. The verifier hashes the files again even when the manifest is signed.
 
 Offline verification, when the auditor passes `--tsa-ca`:
 
@@ -145,13 +147,64 @@ Offline verification, when the auditor passes `--tsa-ca`:
 3. The signer certificate chains to a certificate in the PEM file, and the chain was valid at `genTime`. The signer must be dedicated to time stamping.
 4. The report records `genTime` as independently attested time.
 
-Without `--tsa-ca`, a present token is reported as `not_verified`. `--require-timestamp` fails unless verified tokens cover every event. Certificate revocation is not checked.
+Without `--tsa-ca`, a present token is reported as `not_verified`. `--require-timestamp` fails unless verified tokens cover every event.
 
-`manifest.json` is not signed. An editor who removes every token and recomputes the file hashes produces a package that still verifies, with status `no_trusted_timestamp`. An auditor who needs a timestamp must pass `--tsa-ca` and `--require-timestamp`. A live `flowtroupe verify` checks stored tokens only when `timestamping` is configured. Without that config, a present token is reported as `not_verified`.
+Revocation is not checked unless the auditor asks. `--tsa-crl` checks PEM or DER CRLs the auditor already has. The CRL must be signed by the issuer of the certificate being checked, must not be a delta or indirect CRL, and must still cover `genTime`. A certificate revoked at or before `genTime` fails with `timestamp_revoked`. A revocation dated after `genTime` does not invalidate a token issued earlier. `--fetch-revocation` may download a CRL from a certificate distribution point or an OCSP response from the authority information access extension. Fetching is off unless that flag is set. Redirects are refused, and URLs must be `http` or `https` without credentials. An OCSP responder must be the certificate issuer. `--require-revocation-check` fails closed with `timestamp_revocation_unknown` when status cannot be determined. Supplying a CRL or asking for a fetch also fails closed when status stays unknown. A pinned trust anchor is not required to have a CRL, because the auditor chose that certificate. If a supplied CRL verifies and lists that anchor as revoked at or before `genTime`, the token is rejected. A verified token reports `revocation` as `good` or, when no check was requested, `not_checked`.
+
+A checkpoint token or a package token does not by itself prove when one event existed. Optional event batches do that. The mode is off unless `timestamping.event_batches` is true. When a checkpoint is created, events after the previous batch, through that checkpoint, are hashed into a Merkle tree and the root is timestamped. Export timestamps any later events the same way. If `timestamping.required` is true and that token cannot be obtained, the checkpoint or the export fails closed and nothing new is kept.
+
+## Event-batch inclusion proofs
+
+`event_batches.json` is a JSON object:
+
+- `format`: `flowtroupe-event-batch-v1`
+- `batches`: list of batch records
+
+Each batch record contains:
+
+- `format`: `flowtroupe-event-batch-v1`
+- `format_version`: `1`
+- `first_seq`, `last_seq`, `event_count`
+- `merkle_root`: `sha256:` plus the hex root
+- `leaves`: `{seq, event_hash}` in sequence order. Each `event_hash` must equal the verified event in `events.jsonl`
+- `proofs`: map of sequence number to an inclusion proof
+- `independent_timestamp`: RFC 3161 record whose `subject` is `event_batch` and whose `digest` is `merkle_root`
+
+Merkle rules:
+
+1. A leaf is SHA-256(`0x00` followed by the 32 raw bytes of the event hash).
+2. An internal node is SHA-256(`0x01` followed by the left child and then the right child).
+3. An unpaired node is promoted to the next level unchanged.
+4. A proof is a list of steps from the leaf toward the root. Each step is `{"side": "left"|"right", "hash": "sha256:..."}`. `side` is the side the sibling sits on.
+
+The verifier recomputes the root from the leaves, checks every stored proof, and accepts an event's time only when the batch token verifies against `--tsa-ca`. `--require-event-timestamps` fails with `event_timestamp_missing` unless every event has such a proof. A malformed batch fails with `event_timestamp_invalid`.
+
+## Auditor profile
+
+`flowtroupe-verify --strict` and `flowtroupe-verify --profile auditor` turn on `--require-timestamp`, `--require-signed-manifest`, `--require-revocation-check`, and `--require-event-timestamps` together. The auditor must still supply `--tsa-ca`, `--manifest-pubkey`, and either `--tsa-crl` or `--fetch-revocation`. A package that lacks any of those checks fails closed.
+
+Pinned trust anchors are not required to have a CRL. The auditor chose those certificates. If a supplied CRL verifies and lists a pinned anchor as revoked at or before `genTime`, the token is rejected with `timestamp_revoked`. Absence of an anchor CRL is not treated as revocation.
+
+## Manifest signature
+
+Signing is optional and off unless the operator sets a key file. `audit_package.manifest_signing_key_file`, `FLOWTROUPE_MANIFEST_SIGNING_KEY_FILE`, or `flowtroupe audit export --manifest-key-file` names an Ed25519 private-key PEM. The environment variable holds a path, not the key. The key is never logged.
+
+The signature covers canonical JSON of `manifest.json` with the `manifest_signature` object removed. The object contains:
+
+- `format`: `flowtroupe-manifest-sig-v1`
+- `format_version`: `1`
+- `algorithm`: `ed25519`
+- `key_id`: hex SHA-256 of the raw public key
+- `public_key`: `ed25519:` plus base64 of the raw public key. This is a hint. Verification uses the key the auditor supplies.
+- `signature`: base64 Ed25519 signature
+
+`flowtroupe-verify --manifest-pubkey` verifies that signature. `--require-signed-manifest` fails closed with `manifest_unsigned` when the signature is missing, and with `manifest_signature_invalid` when it does not verify. A present signature that fails verification is rejected even without `--require-signed-manifest`.
+
+An unsigned manifest can still be rewritten after every token is stripped, and the package then verifies with status `no_trusted_timestamp`. An auditor who needs the exported manifest to stay intact must pass `--manifest-pubkey` and `--require-signed-manifest`. An auditor who needs a timestamp must also pass `--tsa-ca` and `--require-timestamp`. A live `flowtroupe verify` checks stored tokens only when `timestamping` is configured. When `timestamping.crl_file` is also set, that live check requires a successful CRL check. Without timestamping config, a present token is reported as `not_verified`.
 
 ## Verifier output
 
-The standalone verifier prints a human-readable report. `--json` also prints a JSON object with `ok`, `code`, `event_count`, `findings`, and `timestamps`. Any finding makes the process exit non-zero.
+The standalone verifier prints a human-readable report. `--json` also prints a JSON object with `ok`, `code`, `event_count`, `findings`, `manifest_signature`, and `timestamps`. Any finding makes the process exit non-zero.
 
 Stable finding codes include:
 
@@ -173,6 +226,13 @@ Stable finding codes include:
 - `timestamp_untrusted`
 - `timestamp_missing`
 - `timestamp_unsupported`
+- `timestamp_revoked`
+- `timestamp_revocation_unknown`
+- `manifest_unsigned`
+- `manifest_signature_invalid`
+- `manifest_signature_not_verified`
+- `event_timestamp_missing`
+- `event_timestamp_invalid`
 
 ## How to verify
 
@@ -181,6 +241,9 @@ flowtroupe --db ./ledger.db audit export --out ./audit-package
 flowtroupe-verify ./audit-package --json
 python3 tools/flowtroupe_audit_verify.py ./audit-package --anchor ./checkpoint.json --json
 flowtroupe-verify ./audit-package --tsa-ca ./tsa-ca.pem --require-timestamp --json
+flowtroupe-verify ./audit-package --tsa-ca ./tsa-ca.pem --tsa-crl ./tsa.crl --require-revocation-check --json
+flowtroupe-verify ./audit-package --manifest-pubkey ./manifest.pub --require-signed-manifest --json
+flowtroupe-verify ./audit-package --strict --tsa-ca ./tsa-ca.pem --tsa-crl ./tsa.crl --manifest-pubkey ./manifest.pub --json
 ```
 
 `flowtroupe-verify` depends on Python 3.11+ and `cryptography`. It does not open the ledger database. Checking RFC 3161 timestamps also needs `asn1crypto` and `cryptography` 49 or later. Those imports happen only when `--tsa-ca` is used.

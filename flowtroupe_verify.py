@@ -14,6 +14,13 @@ Application timestamps in a package are never treated as independently trusted
 time. Signed timestamps prove only that a signer asserted that time. The only
 independently attested time is the genTime of an RFC 3161 token that verifies
 against a TSA certificate the auditor chose to trust.
+
+Revocation of the TSA certificate is not assumed. ``--tsa-crl`` checks a CRL
+the auditor already has. ``--fetch-revocation`` may fetch a CRL or OCSP
+response. ``--require-revocation-check`` fails closed when that status cannot
+be determined. An optional Ed25519 signature over the manifest is checked with
+``--manifest-pubkey``. ``--require-signed-manifest`` fails closed when the
+signature is missing or does not verify.
 """
 
 from __future__ import annotations
@@ -24,9 +31,12 @@ import hashlib
 import json
 import re
 import sys
-from datetime import datetime
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from urllib.parse import urlsplit
 
 import cryptography
 from cryptography import x509
@@ -34,13 +44,21 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_public_key
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
 FORMAT_ID = "flowtroupe-audit-v1"
 FORMAT_VERSION = 1
 TIMESTAMP_FORMAT_ID = "flowtroupe-rfc3161-v1"
 TIMESTAMP_FORMAT_VERSION = 1
+EVENT_BATCH_FORMAT_ID = "flowtroupe-event-batch-v1"
+EVENT_BATCH_FORMAT_VERSION = 1
+EVENT_BATCH_FILE = "event_batches.json"
+OPTIONAL_PACKAGE_FILES = (EVENT_BATCH_FILE,)
+MANIFEST_SIGNATURE_FORMAT = "flowtroupe-manifest-sig-v1"
+MANIFEST_SIGNATURE_VERSION = 1
+MAX_REVOCATION_BYTES = 1024 * 1024
+MAX_OCSP_BYTES = 64 * 1024
 MAX_TIMESTAMP_TOKEN_BYTES = 64 * 1024
 MAX_TIMESTAMP_CERTIFICATES = 16
 MAX_TIMESTAMP_CHAIN_DEPTH = 5
@@ -353,7 +371,7 @@ def verify_manifest(package_dir: Path, findings: List[Finding]) -> Optional[Dict
         _fail(findings, "manifest_invalid", "manifest.files must be an object of filename -> hash")
         return manifest
     for name in files:
-        if _unsafe_package_name(str(name)) or str(name) not in REQUIRED_FILES:
+        if _unsafe_package_name(str(name)) or str(name) not in set(REQUIRED_FILES) | set(OPTIONAL_PACKAGE_FILES):
             _fail(
                 findings,
                 "manifest_invalid",
@@ -392,6 +410,38 @@ def verify_manifest(package_dir: Path, findings: List[Finding]) -> Optional[Dict
                         "manifest_mismatch",
                         name + " size mismatch: expected " + str(declared_bytes)
                         + " bytes, found " + str(actual_bytes),
+                    )
+    for name in OPTIONAL_PACKAGE_FILES:
+        present = _is_regular_file(package_dir / name)
+        if present and name not in files:
+            _fail(findings, "manifest_invalid", "manifest.files is missing optional file " + name)
+            continue
+        if name in files and not present:
+            _fail(findings, "file_missing", name + " is listed in the manifest but missing from the package")
+            continue
+        if not present:
+            continue
+        expected = files[name]
+        expected_hash = expected.get("sha256") if isinstance(expected, dict) else expected
+        actual_hash = sha256_file(package_dir / name)
+        if actual_hash != expected_hash:
+            _fail(
+                findings,
+                "manifest_mismatch",
+                name + " hash mismatch: expected " + str(expected_hash) + ", found " + actual_hash,
+            )
+        if isinstance(expected, dict) and "bytes" in expected:
+            try:
+                declared_bytes = int(expected["bytes"])
+            except (TypeError, ValueError):
+                _fail(findings, "manifest_invalid", name + " bytes field is not an integer")
+            else:
+                if declared_bytes != (package_dir / name).stat().st_size:
+                    _fail(
+                        findings,
+                        "manifest_mismatch",
+                        name + " size mismatch: expected " + str(declared_bytes)
+                        + " bytes, found " + str((package_dir / name).stat().st_size),
                     )
     declared = {
         name: (
@@ -743,6 +793,103 @@ def verify_approvals(
             )
 
 
+def _sha256_raw(data: bytes) -> bytes:
+    return hashlib.sha256(data).digest()
+
+
+def _event_hash_bytes(event_hash: str) -> bytes:
+    text = str(event_hash)
+    if not text.startswith("sha256:") or len(text) != 71:
+        raise ValueError("event hash must be sha256: followed by 64 hex characters")
+    return bytes.fromhex(text[7:])
+
+
+def merkle_leaf_hash(event_hash: str) -> bytes:
+    """RFC 6962-style leaf: SHA-256(0x00 || event hash bytes)."""
+    return _sha256_raw(b"\x00" + _event_hash_bytes(event_hash))
+
+
+def merkle_node_hash(left: bytes, right: bytes) -> bytes:
+    """RFC 6962-style node: SHA-256(0x01 || left || right)."""
+    return _sha256_raw(b"\x01" + left + right)
+
+
+def merkle_root_and_proofs(event_hashes: Sequence[str]) -> Tuple[str, List[List[Dict[str, str]]]]:
+    """Return the Merkle root and one inclusion proof per leaf, in leaf order.
+
+    An unpaired node is promoted unchanged. A proof step names the sibling side
+    and the sibling hash as ``sha256:`` plus hex.
+    """
+    if not event_hashes:
+        raise ValueError("an event batch needs at least one event hash")
+    level = [merkle_leaf_hash(item) for item in event_hashes]
+    proofs: List[List[Dict[str, str]]] = [[] for _ in event_hashes]
+    positions = list(range(len(event_hashes)))
+    while len(level) > 1:
+        for leaf_index, position in enumerate(positions):
+            if position % 2 == 0 and position + 1 < len(level):
+                proofs[leaf_index].append(
+                    {"side": "right", "hash": "sha256:" + level[position + 1].hex()}
+                )
+            elif position % 2 == 1:
+                proofs[leaf_index].append(
+                    {"side": "left", "hash": "sha256:" + level[position - 1].hex()}
+                )
+        nxt: List[bytes] = []
+        for start in range(0, len(level), 2):
+            if start + 1 == len(level):
+                nxt.append(level[start])
+            else:
+                nxt.append(merkle_node_hash(level[start], level[start + 1]))
+        positions = [position // 2 for position in positions]
+        level = nxt
+    return "sha256:" + level[0].hex(), proofs
+
+
+def merkle_root_from_proof(event_hash: str, proof: Sequence[Mapping[str, Any]]) -> str:
+    """Recompute a Merkle root from one event hash and its inclusion proof."""
+    current = merkle_leaf_hash(event_hash)
+    if not isinstance(proof, list):
+        raise ValueError("inclusion proof must be a list")
+    for step in proof:
+        if not isinstance(step, dict) or step.get("side") not in {"left", "right"}:
+            raise ValueError("inclusion proof step must name side left or right")
+        sibling = _event_hash_bytes(str(step.get("hash") or ""))
+        if step["side"] == "left":
+            current = merkle_node_hash(sibling, current)
+        else:
+            current = merkle_node_hash(current, sibling)
+    return "sha256:" + current.hex()
+
+
+def build_event_batch(
+    events: Sequence[Mapping[str, Any]],
+    *,
+    first_seq: int,
+    last_seq: int,
+    timestamp: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build one event-batch record. ``events`` must be the contiguous seq range."""
+    selected = [event for event in events if first_seq <= int(event["seq"]) <= last_seq]
+    if [int(event["seq"]) for event in selected] != list(range(first_seq, last_seq + 1)):
+        raise ValueError("event batch range is not a contiguous sequence")
+    leaves = [{"seq": int(event["seq"]), "event_hash": str(event["event_hash"])} for event in selected]
+    root, proofs = merkle_root_and_proofs([leaf["event_hash"] for leaf in leaves])
+    record: Dict[str, Any] = {
+        "format": EVENT_BATCH_FORMAT_ID,
+        "format_version": EVENT_BATCH_FORMAT_VERSION,
+        "first_seq": first_seq,
+        "last_seq": last_seq,
+        "event_count": len(leaves),
+        "merkle_root": root,
+        "leaves": leaves,
+        "proofs": {str(leaf["seq"]): proof for leaf, proof in zip(leaves, proofs)},
+    }
+    if timestamp is not None:
+        record["independent_timestamp"] = dict(timestamp)
+    return record
+
+
 def checkpoint_timestamp_digest(checkpoint: Mapping[str, Any]) -> str:
     """Digest that a checkpoint's RFC 3161 token covers.
 
@@ -804,12 +951,17 @@ def verify_timestamp_token(
     trust_anchors: Sequence[x509.Certificate],
     *,
     nonce: Optional[int] = None,
+    crls: Optional[Sequence[Any]] = None,
+    fetch_revocation: bool = False,
+    require_revocation_check: bool = False,
+    revocation_fetcher: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Verify a DER RFC 3161 TimeStampToken over ``digest`` and return what it attests.
 
     Trust anchors are mandatory and nothing is returned until every check has
-    passed, so no caller can read a time from an untrusted token. Certificate
-    revocation is not checked. Raises TimestampError.
+    passed, so no caller can read a time from an untrusted token. Revocation is
+    checked only when the caller supplies CRLs, asks for a fetch, or requires a
+    revocation check. Raises TimestampError.
     """
     require_timestamp_support()
     if len(token) > MAX_TIMESTAMP_TOKEN_BYTES:
@@ -839,6 +991,16 @@ def verify_timestamp_token(
     if nonce is not None and token_nonce != nonce:
         raise TimestampError("timestamp_invalid", "token does not answer this request (nonce mismatch)")
     _require_trusted_tsa(signer, intermediates, trust_anchors, gen_time)
+    facts["revocation"] = check_tsa_revocation(
+        signer,
+        intermediates,
+        trust_anchors,
+        gen_time,
+        crls=crls,
+        fetch=fetch_revocation,
+        required=require_revocation_check,
+        fetcher=revocation_fetcher,
+    )
     return facts
 
 
@@ -1037,10 +1199,481 @@ def _require_trusted_tsa(
         ) from exc
 
 
+def load_crls(paths: Sequence[str | Path]) -> List[x509.CertificateRevocationList]:
+    """Load PEM or DER CRLs. Raises ValueError when a file is missing or unreadable."""
+    crls: List[x509.CertificateRevocationList] = []
+    for path in paths:
+        data = Path(path).read_bytes()
+        if len(data) > MAX_REVOCATION_BYTES * 4:
+            raise ValueError("CRL file is too large: " + str(path))
+        if b"-----BEGIN" in data:
+            blocks = re.findall(
+                rb"-----BEGIN X509 CRL-----.*?-----END X509 CRL-----",
+                data,
+                flags=re.S,
+            )
+            if not blocks:
+                raise ValueError("CRL file contains no PEM CRL: " + str(path))
+            crls.extend(x509.load_pem_x509_crl(block) for block in blocks)
+        else:
+            crls.append(x509.load_der_x509_crl(data))
+    return crls
+
+
+def manifest_signing_bytes(manifest: Mapping[str, Any]) -> bytes:
+    """Canonical manifest bytes. The signature object itself is not covered."""
+    body = {key: value for key, value in manifest.items() if key != "manifest_signature"}
+    return canonical_json_bytes(body)
+
+
+def load_manifest_public_key(value: str) -> Ed25519PublicKey:
+    """Load an Ed25519 public key from a PEM file, raw file, hex, or ed25519: base64."""
+    path = Path(value)
+    if path.is_file():
+        data = path.read_bytes()
+        if b"-----BEGIN" in data:
+            key = load_pem_public_key(data)
+            if not isinstance(key, Ed25519PublicKey):
+                raise ValueError("manifest public key must be Ed25519")
+            return key
+        text = data.decode("ascii").strip()
+    else:
+        text = value.strip()
+    if text.startswith(ED25519_PREFIX):
+        raw = base64.b64decode(text[len(ED25519_PREFIX) :], validate=True)
+    else:
+        try:
+            raw = bytes.fromhex(text)
+        except ValueError:
+            raw = base64.b64decode(text, validate=True)
+    if len(raw) != 32:
+        raise ValueError("manifest public key must be 32 raw Ed25519 bytes")
+    return Ed25519PublicKey.from_public_bytes(raw)
+
+
+def check_manifest_signature(
+    manifest: Optional[Mapping[str, Any]],
+    public_key: Optional[Ed25519PublicKey],
+    required: bool,
+    findings: List[Finding],
+) -> str:
+    """Return verified, unsigned, not_verified, or invalid. A bad signature always fails."""
+    if not isinstance(manifest, dict):
+        if required:
+            _fail(findings, "manifest_unsigned", "a signed manifest is required")
+        return "unsigned"
+    record = manifest.get("manifest_signature")
+    if record is None:
+        if required:
+            _fail(findings, "manifest_unsigned", "manifest.json is not signed")
+        return "unsigned"
+    if public_key is None:
+        if required:
+            _fail(
+                findings,
+                "manifest_signature_not_verified",
+                "manifest is signed but no --manifest-pubkey was supplied",
+            )
+        return "not_verified"
+    try:
+        if not isinstance(record, dict):
+            raise ValueError("manifest signature must be an object")
+        if record.get("format") != MANIFEST_SIGNATURE_FORMAT:
+            raise ValueError("unsupported manifest signature format")
+        if int(record.get("format_version") or 0) != MANIFEST_SIGNATURE_VERSION:
+            raise ValueError("unsupported manifest signature version")
+        if record.get("algorithm") != "ed25519":
+            raise ValueError("manifest signature algorithm must be ed25519")
+        signature = base64.b64decode(str(record.get("signature") or ""), validate=True)
+        public_key.verify(signature, manifest_signing_bytes(manifest))
+    except (InvalidSignature, ValueError, TypeError, KeyError):
+        _fail(findings, "manifest_signature_invalid", "manifest signature does not verify")
+        return "invalid"
+    return "verified"
+
+
+def _certificate_path(
+    signer: x509.Certificate,
+    intermediates: Sequence[x509.Certificate],
+    trust_anchors: Sequence[x509.Certificate],
+) -> List[x509.Certificate]:
+    pool = list(intermediates) + list(trust_anchors)
+    chain = [signer]
+    current = signer
+    seen = {signer.fingerprint(hashes.SHA256())}
+    anchor_prints = {anchor.fingerprint(hashes.SHA256()) for anchor in trust_anchors}
+    while current.fingerprint(hashes.SHA256()) not in anchor_prints:
+        issuer = None
+        for candidate in pool:
+            fingerprint = candidate.fingerprint(hashes.SHA256())
+            if fingerprint in seen:
+                continue
+            try:
+                current.verify_directly_issued_by(candidate)
+            except Exception:
+                continue
+            issuer = candidate
+            break
+        if issuer is None:
+            break
+        chain.append(issuer)
+        seen.add(issuer.fingerprint(hashes.SHA256()))
+        current = issuer
+    return chain
+
+
+def _issuer_may_sign_crl(issuer: x509.Certificate) -> bool:
+    try:
+        usage = issuer.extensions.get_extension_for_class(x509.KeyUsage).value
+    except x509.ExtensionNotFound:
+        return True
+    return bool(usage.crl_sign)
+
+
+def _crl_is_usable(crl: x509.CertificateRevocationList, issuer: x509.Certificate, gen_time: datetime, required: bool) -> bool:
+    if crl.issuer != issuer.subject or not _issuer_may_sign_crl(issuer):
+        return False
+    if not crl.is_signature_valid(issuer.public_key()):
+        return False
+    try:
+        crl.extensions.get_extension_for_class(x509.DeltaCRLIndicator)
+        return False
+    except x509.ExtensionNotFound:
+        pass
+    try:
+        distribution = crl.extensions.get_extension_for_class(x509.IssuingDistributionPoint).value
+        if distribution.indirect_crl:
+            return False
+    except x509.ExtensionNotFound:
+        pass
+    now = datetime.now(timezone.utc)
+    if crl.last_update_utc > now:
+        return False
+    if crl.next_update_utc is not None and crl.next_update_utc < gen_time:
+        return False
+    if required and crl.next_update_utc is not None and crl.next_update_utc < now:
+        return False
+    return True
+
+
+def _crl_status(
+    cert: x509.Certificate,
+    issuer: x509.Certificate,
+    crls: Sequence[x509.CertificateRevocationList],
+    gen_time: datetime,
+    required: bool,
+) -> str:
+    usable = [crl for crl in crls if _crl_is_usable(crl, issuer, gen_time, required)]
+    if not usable:
+        return "unknown"
+    revoked = False
+    for crl in usable:
+        entry = crl.get_revoked_certificate_by_serial_number(cert.serial_number)
+        if entry is not None and entry.revocation_date_utc <= gen_time:
+            revoked = True
+    return "revoked" if revoked else "good"
+
+
+def _safe_revocation_url(url: str) -> str:
+    parsed = urlsplit(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise TimestampError("timestamp_revocation_unknown", "revocation URL must be http or https")
+    if parsed.username is not None or parsed.password is not None or "@" in (parsed.netloc or ""):
+        raise TimestampError("timestamp_revocation_unknown", "revocation URL must not contain credentials")
+    return url
+
+
+class _NoRevocationRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        raise TimestampError("timestamp_revocation_unknown", "revocation fetch refused a redirect")
+
+
+def _fetch_revocation_bytes(url: str, *, data: Optional[bytes], limit: int, content_type: str) -> bytes:
+    request = urllib.request.Request(
+        _safe_revocation_url(url),
+        data=data,
+        headers={"Accept": content_type, **({"Content-Type": content_type} if data is not None else {})},
+        method="POST" if data is not None else "GET",
+    )
+    opener = urllib.request.build_opener(_NoRevocationRedirect)
+    try:
+        with opener.open(request, timeout=10) as response:
+            raw = response.read(limit + 1)
+    except TimestampError:
+        raise
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise TimestampError("timestamp_revocation_unknown", "revocation fetch failed") from exc
+    if len(raw) > limit:
+        raise TimestampError("timestamp_revocation_unknown", "revocation response is too large")
+    return raw
+
+
+def _distribution_urls(cert: x509.Certificate) -> List[str]:
+    urls: List[str] = []
+    try:
+        points = cert.extensions.get_extension_for_class(x509.CRLDistributionPoints).value
+    except x509.ExtensionNotFound:
+        return urls
+    for point in points:
+        if point.full_name is None:
+            continue
+        for name in point.full_name:
+            if isinstance(name, x509.UniformResourceIdentifier):
+                urls.append(name.value)
+    return urls
+
+
+def _ocsp_urls(cert: x509.Certificate) -> List[str]:
+    urls: List[str] = []
+    try:
+        access = cert.extensions.get_extension_for_class(x509.AuthorityInformationAccess).value
+    except x509.ExtensionNotFound:
+        return urls
+    for description in access:
+        if description.access_method == x509.oid.AuthorityInformationAccessOID.OCSP and isinstance(
+            description.access_location, x509.UniformResourceIdentifier
+        ):
+            urls.append(description.access_location.value)
+    return urls
+
+
+def _verify_ocsp_signature(response: Any, issuer: x509.Certificate) -> None:
+    public_key = issuer.public_key()
+    algorithm = response.signature_hash_algorithm
+    if isinstance(public_key, rsa.RSAPublicKey):
+        public_key.verify(response.signature, response.tbs_response_bytes, padding.PKCS1v15(), algorithm)
+    elif isinstance(public_key, ec.EllipticCurvePublicKey):
+        public_key.verify(response.signature, response.tbs_response_bytes, ec.ECDSA(algorithm))
+    else:
+        raise TimestampError("timestamp_revocation_unknown", "OCSP issuer key type is not supported")
+
+
+def _ocsp_status(cert: x509.Certificate, issuer: x509.Certificate, raw: bytes) -> str:
+    from cryptography.x509 import ocsp
+
+    response = ocsp.load_der_ocsp_response(raw)
+    if response.response_status != ocsp.OCSPResponseStatus.SUCCESSFUL:
+        return "unknown"
+    if response.serial_number != cert.serial_number:
+        return "unknown"
+    _verify_ocsp_signature(response, issuer)
+    now = datetime.now(timezone.utc)
+    if response.this_update_utc > now:
+        return "unknown"
+    if response.next_update_utc is not None and response.next_update_utc < now:
+        return "unknown"
+    if response.certificate_status == ocsp.OCSPCertStatus.GOOD:
+        return "good"
+    if response.certificate_status == ocsp.OCSPCertStatus.REVOKED:
+        return "revoked"
+    return "unknown"
+
+
+def _anchor_revoked_by_supplied_crl(
+    anchor: x509.Certificate,
+    chain: Sequence[x509.Certificate],
+    trust_anchors: Sequence[x509.Certificate],
+    crls: Sequence[x509.CertificateRevocationList],
+    gen_time: datetime,
+) -> bool:
+    """Return True only when a supplied CRL verifies and lists this anchor as revoked by genTime."""
+    candidates = list(chain) + list(trust_anchors)
+    issuer = None
+    for candidate in candidates:
+        try:
+            anchor.verify_directly_issued_by(candidate)
+        except Exception:
+            continue
+        issuer = candidate
+        break
+    if issuer is None:
+        return False
+    for crl in crls:
+        if crl.issuer != issuer.subject or not crl.is_signature_valid(issuer.public_key()):
+            continue
+        entry = crl.get_revoked_certificate_by_serial_number(anchor.serial_number)
+        if entry is not None and entry.revocation_date_utc <= gen_time:
+            return True
+    return False
+
+
+def check_tsa_revocation(
+    signer: x509.Certificate,
+    intermediates: Sequence[x509.Certificate],
+    trust_anchors: Sequence[x509.Certificate],
+    gen_time: datetime,
+    *,
+    crls: Optional[Sequence[x509.CertificateRevocationList]] = None,
+    fetch: bool = False,
+    required: bool = False,
+    fetcher: Optional[Any] = None,
+) -> str:
+    """Return good or not_checked. Revoked and unknown raise when a check was requested."""
+    supplied = list(crls or [])
+    if not supplied and not fetch and not required:
+        return "not_checked"
+    if not supplied and not fetch:
+        raise TimestampError(
+            "timestamp_revocation_unknown",
+            "revocation status is required and no CRL was supplied and fetching is off",
+        )
+    fetch_bytes = fetcher or _fetch_revocation_bytes
+    chain = _certificate_path(signer, intermediates, trust_anchors)
+    anchor_prints = {anchor.fingerprint(hashes.SHA256()) for anchor in trust_anchors}
+    for index, cert in enumerate(chain):
+        if cert.fingerprint(hashes.SHA256()) in anchor_prints:
+            # A pinned trust anchor is not required to have a CRL. If a supplied
+            # CRL can be verified and lists that anchor, the token is rejected.
+            if _anchor_revoked_by_supplied_crl(cert, chain, trust_anchors, supplied, gen_time):
+                raise TimestampError(
+                    "timestamp_revoked",
+                    "trust anchor " + cert.subject.rfc4514_string() + " is listed as revoked",
+                )
+            continue
+        if index + 1 >= len(chain):
+            issuer = cert if cert.issuer == cert.subject else None
+        else:
+            issuer = chain[index + 1]
+        if issuer is None:
+            if required or supplied or fetch:
+                raise TimestampError(
+                    "timestamp_revocation_unknown",
+                    "revocation status is unknown for " + cert.subject.rfc4514_string(),
+                )
+            continue
+        status = _crl_status(cert, issuer, supplied, gen_time, required or bool(supplied))
+        if status != "good" and fetch:
+            for url in _distribution_urls(cert):
+                try:
+                    raw = fetch_bytes(url, data=None, limit=MAX_REVOCATION_BYTES, content_type="application/pkix-crl")
+                    fetched = [x509.load_der_x509_crl(raw)] if b"-----BEGIN" not in raw else [
+                        x509.load_pem_x509_crl(block)
+                        for block in re.findall(rb"-----BEGIN X509 CRL-----.*?-----END X509 CRL-----", raw, flags=re.S)
+                    ]
+                except (TimestampError, ValueError):
+                    continue
+                fetched_status = _crl_status(cert, issuer, fetched, gen_time, True)
+                if fetched_status in {"good", "revoked"}:
+                    status = fetched_status
+                    break
+            if status not in {"good", "revoked"}:
+                for url in _ocsp_urls(cert):
+                    try:
+                        from cryptography.x509 import ocsp
+
+                        request = (
+                            ocsp.OCSPRequestBuilder()
+                            .add_certificate(cert, issuer, hashes.SHA256())
+                            .build()
+                            .public_bytes(Encoding.DER)
+                        )
+                        raw = fetch_bytes(
+                            url,
+                            data=request,
+                            limit=MAX_OCSP_BYTES,
+                            content_type="application/ocsp-request",
+                        )
+                        ocsp_status = _ocsp_status(cert, issuer, raw)
+                    except (TimestampError, ValueError, InvalidSignature):
+                        continue
+                    if ocsp_status in {"good", "revoked"}:
+                        status = ocsp_status
+                        break
+        if status == "revoked":
+            raise TimestampError(
+                "timestamp_revoked",
+                "certificate " + cert.subject.rfc4514_string() + " is revoked",
+            )
+        if status != "good":
+            raise TimestampError(
+                "timestamp_revocation_unknown",
+                "revocation status is unknown for " + cert.subject.rfc4514_string(),
+            )
+    return "good"
+
+
+def load_event_batches(package_dir: Path, findings: List[Finding]) -> List[Dict[str, Any]]:
+    path = package_dir / EVENT_BATCH_FILE
+    if not path.exists():
+        return []
+    if path.is_symlink() or not path.is_file():
+        _fail(findings, "file_missing", EVENT_BATCH_FILE + " must be a regular file")
+        return []
+    try:
+        loaded = _load_json(path)
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        _fail(findings, "package_invalid", EVENT_BATCH_FILE + " could not be parsed: " + str(exc))
+        return []
+    if not isinstance(loaded, dict) or loaded.get("format") != EVENT_BATCH_FORMAT_ID:
+        _fail(findings, "package_invalid", EVENT_BATCH_FILE + " must be a " + EVENT_BATCH_FORMAT_ID + " object")
+        return []
+    batches = loaded.get("batches")
+    if not isinstance(batches, list):
+        _fail(findings, "package_invalid", EVENT_BATCH_FILE + " batches must be a list")
+        return []
+    return [batch for batch in batches if isinstance(batch, dict)]
+
+
+def verify_event_batch_proofs(
+    events: Sequence[Mapping[str, Any]],
+    batches: Sequence[Mapping[str, Any]],
+    tokens: Sequence[Mapping[str, Any]],
+    findings: List[Finding],
+) -> set[int]:
+    """Return seq values whose inclusion proof and batch token both verify."""
+    by_seq = {int(event["seq"]): event for event in events}
+    verified_roots = {
+        str(token.get("digest"))
+        for token in tokens
+        if token.get("subject") == "event_batch" and token.get("status") == "verified"
+    }
+    covered: set[int] = set()
+    for batch in batches:
+        try:
+            first_seq = int(batch["first_seq"])
+            last_seq = int(batch["last_seq"])
+            leaves = batch["leaves"]
+            proofs = batch["proofs"]
+            if batch.get("format") != EVENT_BATCH_FORMAT_ID or int(batch.get("format_version") or 0) != EVENT_BATCH_FORMAT_VERSION:
+                raise ValueError("unsupported event batch format")
+            if not isinstance(leaves, list) or not isinstance(proofs, dict):
+                raise ValueError("event batch leaves or proofs are malformed")
+            expected_seqs = list(range(first_seq, last_seq + 1))
+            if [int(leaf["seq"]) for leaf in leaves] != expected_seqs:
+                raise ValueError("event batch leaves do not match the declared sequence range")
+            hashes = []
+            for leaf in leaves:
+                seq = int(leaf["seq"])
+                event = by_seq.get(seq)
+                if event is None or str(event.get("event_hash")) != str(leaf.get("event_hash")):
+                    raise ValueError("event batch leaf does not match events.jsonl at seq " + str(seq))
+                hashes.append(str(leaf["event_hash"]))
+            root, expected_proofs = merkle_root_and_proofs(hashes)
+            if root != batch.get("merkle_root"):
+                raise ValueError("event batch merkle root does not match its leaves")
+            for leaf, proof in zip(leaves, expected_proofs):
+                seq = int(leaf["seq"])
+                stored = proofs.get(str(seq))
+                if stored != proof:
+                    raise ValueError("event batch inclusion proof does not match seq " + str(seq))
+                if merkle_root_from_proof(str(leaf["event_hash"]), stored) != root:
+                    raise ValueError("event batch inclusion proof failed for seq " + str(seq))
+                if root in verified_roots:
+                    covered.add(seq)
+        except (KeyError, TypeError, ValueError) as exc:
+            _fail(findings, "event_timestamp_invalid", "event batch is invalid: " + str(exc))
+    return covered
+
+
 def check_timestamps(
     claims: Sequence[Tuple[Dict[str, Any], str, Any]],
     trust_anchors: Optional[Sequence[x509.Certificate]],
     findings: List[Finding],
+    *,
+    crls: Optional[Sequence[x509.CertificateRevocationList]] = None,
+    fetch_revocation: bool = False,
+    require_revocation_check: bool = False,
+    revocation_fetcher: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
     """Check stored token records. Each claim is (description, expected digest, record or None)."""
     results = []
@@ -1051,7 +1684,17 @@ def check_timestamps(
         try:
             token = timestamp_token_bytes(record, subject=description["subject"], digest=digest)
             if trust_anchors is not None:
-                result.update(verify_timestamp_token(token, digest, trust_anchors))
+                result.update(
+                    verify_timestamp_token(
+                        token,
+                        digest,
+                        trust_anchors,
+                        crls=crls,
+                        fetch_revocation=fetch_revocation,
+                        require_revocation_check=require_revocation_check,
+                        revocation_fetcher=revocation_fetcher,
+                    )
+                )
                 result["status"] = "verified"
         except TimestampError as exc:
             result["status"] = "invalid"
@@ -1063,6 +1706,14 @@ def check_timestamps(
 def _timestamp_label(description: Mapping[str, Any]) -> str:
     if description["subject"] == "checkpoint":
         return str(description["source"]) + " checkpoint " + str(description["checkpoint_id"]) + " timestamp"
+    if description["subject"] == "event_batch":
+        return (
+            "event batch "
+            + str(description.get("first_seq"))
+            + "-"
+            + str(description.get("last_seq"))
+            + " timestamp"
+        )
     return "audit package timestamp"
 
 
@@ -1124,12 +1775,22 @@ def verify_package(
     anchor_checkpoint: Optional[Mapping[str, Any]] = None,
     trust_anchors: Optional[Sequence[x509.Certificate]] = None,
     require_timestamp: bool = False,
+    crls: Optional[Sequence[x509.CertificateRevocationList]] = None,
+    fetch_revocation: bool = False,
+    require_revocation_check: bool = False,
+    revocation_fetcher: Optional[Any] = None,
+    manifest_public_key: Optional[Ed25519PublicKey] = None,
+    require_signed_manifest: bool = False,
+    require_event_timestamps: bool = False,
 ) -> Dict[str, Any]:
     """Verify an audit package.
 
     ``trust_anchors`` are the TSA certificates to check RFC 3161 tokens against.
     Without them, tokens are reported as present but not verified. With
     ``require_timestamp``, verified tokens must cover every event.
+    Revocation is checked only when CRLs are supplied, fetching is requested,
+    or ``require_revocation_check`` is set. A requested check that cannot
+    determine status fails closed.
     """
     findings: List[Finding] = []
     root = Path(package_dir)
@@ -1139,7 +1800,7 @@ def verify_package(
     if not root.is_dir():
         _fail(findings, "package_missing", "Audit package directory does not exist: " + str(root))
         return _report(findings, None, 0)
-    allowed_names = set(REQUIRED_FILES) | {"manifest.json"}
+    allowed_names = set(REQUIRED_FILES) | set(OPTIONAL_PACKAGE_FILES) | {"manifest.json"}
     try:
         children = list(root.iterdir())
     except OSError as exc:
@@ -1159,6 +1820,9 @@ def verify_package(
                 child.name + " must be a regular file, not a symlink or directory",
             )
     manifest = verify_manifest(root, findings)
+    manifest_signature = check_manifest_signature(
+        manifest, manifest_public_key, require_signed_manifest, findings
+    )
     events: List[Dict[str, Any]] = []
     public_keys: List[Dict[str, Any]] = []
     checkpoints: List[Dict[str, Any]] = []
@@ -1181,7 +1845,7 @@ def verify_package(
             actions = list(loaded_ac["actions"] if isinstance(loaded_ac, dict) else loaded_ac)
     except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
         _fail(findings, "package_invalid", "Package files could not be parsed: " + str(exc))
-        return _report(findings, manifest, len(events))
+        return _report(findings, manifest, len(events), manifest_signature=manifest_signature)
 
     seq_to_hash, principals = verify_events(events, public_keys, findings)
     timestamp_claims: List[Tuple[Dict[str, Any], str, Any]] = []
@@ -1241,13 +1905,50 @@ def verify_package(
         elif int(head.get("head_seq") or 0) != 0:
             _fail(findings, "missing_event", "manifest.ledger_head claims events but events.jsonl is empty")
     if manifest and all(_is_regular_file(root / name) for name in REQUIRED_FILES):
-        # Hash the files again instead of trusting manifest.json, which nothing signs.
-        actual = {name: sha256_file(root / name) for name in REQUIRED_FILES}
+        # Hash the files again. The manifest signature, when required, covers these hashes.
+        package_names = list(REQUIRED_FILES) + [
+            name for name in OPTIONAL_PACKAGE_FILES if _is_regular_file(root / name)
+        ]
+        actual = {name: sha256_file(root / name) for name in package_names}
         description = {"subject": "audit_package", "source": "package", "event_count": len(events)}
         timestamp_claims.append(
             (description, sha256_bytes(canonical_json_bytes(actual)), manifest.get("independent_timestamp"))
         )
-    tokens = check_timestamps(timestamp_claims, trust_anchors, findings)
+    event_batches = load_event_batches(root, findings)
+    for batch in event_batches:
+        timestamp_claims.append(
+            (
+                {
+                    "subject": "event_batch",
+                    "source": "package",
+                    "first_seq": batch.get("first_seq"),
+                    "last_seq": batch.get("last_seq"),
+                    "event_count": int(batch.get("last_seq") or 0),
+                },
+                str(batch.get("merkle_root") or ""),
+                batch.get("independent_timestamp"),
+            )
+        )
+    tokens = check_timestamps(
+        timestamp_claims,
+        trust_anchors,
+        findings,
+        crls=crls,
+        fetch_revocation=fetch_revocation,
+        require_revocation_check=require_revocation_check,
+        revocation_fetcher=revocation_fetcher,
+    )
+    covered = verify_event_batch_proofs(events, event_batches, tokens, findings)
+    if require_event_timestamps:
+        missing = [int(event["seq"]) for event in events if int(event["seq"]) not in covered]
+        if missing or not events:
+            _fail(
+                findings,
+                "event_timestamp_missing",
+                "a verified event-batch timestamp is required for every event; "
+                + str(len(missing) if events else 0)
+                + " events have no verified inclusion proof",
+            )
     if require_timestamp:
         attested = summarize_timestamps(tokens, len(events))["attested_event_count"]
         if attested < len(events) or not tokens:
@@ -1257,7 +1958,7 @@ def verify_package(
                 "a verified RFC 3161 timestamp is required for every event; "
                 + str(len(events) - attested) + " of " + str(len(events)) + " events are not covered",
             )
-    return _report(findings, manifest, len(events), tokens)
+    return _report(findings, manifest, len(events), tokens, manifest_signature)
 
 
 def _report(
@@ -1265,6 +1966,7 @@ def _report(
     manifest: Optional[Mapping[str, Any]],
     event_count: int,
     tokens: Sequence[Mapping[str, Any]] = (),
+    manifest_signature: str = "unsigned",
 ) -> Dict[str, Any]:
     codes = [item.code for item in findings]
     primary = codes[0] if codes else "ok"
@@ -1274,6 +1976,7 @@ def _report(
         "event_count": event_count,
         "findings": [item.as_dict() for item in findings],
         "format": FORMAT_ID,
+        "manifest_signature": manifest_signature,
         "timestamps": timestamp_notes(manifest, tokens, event_count),
         "error": None if not findings else findings[0].message,
     }
@@ -1286,6 +1989,7 @@ def format_human_report(report: Mapping[str, Any]) -> str:
         "result: " + ("PASS" if report.get("ok") else "FAIL"),
         "code: " + str(report.get("code")),
         "event_count: " + str(report.get("event_count")),
+        "manifest_signature: " + str(report.get("manifest_signature") or "unsigned"),
         "timestamps: application clocks are not independently trusted; signed times are signer assertions only.",
     ]
     stamps = report.get("timestamps") or {}
@@ -1296,6 +2000,11 @@ def format_human_report(report: Mapping[str, Any]) -> str:
                 "  - " + _timestamp_label(token) + " (first " + str(token.get("event_count")) + " events): "
                 + str(token.get("status"))
                 + (", " + token["gen_time"] + " by " + token["tsa"] if token.get("status") == "verified" else "")
+                + (
+                    ", revocation " + str(token.get("revocation"))
+                    if token.get("status") == "verified" and token.get("revocation")
+                    else ""
+                )
             )
     findings = report.get("findings") or []
     if findings:
@@ -1343,10 +2052,67 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         action="store_true",
         help="Fail unless verified RFC 3161 timestamps cover every event (needs --tsa-ca)",
     )
+    parser.add_argument(
+        "--tsa-crl",
+        action="append",
+        default=[],
+        metavar="CRL",
+        help="CRL file (PEM or DER) used to check TSA certificate revocation. Repeatable. Needs --tsa-ca",
+    )
+    parser.add_argument(
+        "--fetch-revocation",
+        action="store_true",
+        help="Fetch a CRL or OCSP response for the TSA certificate. Off unless this flag is set. Needs --tsa-ca",
+    )
+    parser.add_argument(
+        "--require-revocation-check",
+        action="store_true",
+        help="Fail closed unless TSA certificate revocation status is determined (needs --tsa-ca and --tsa-crl or --fetch-revocation)",
+    )
+    parser.add_argument(
+        "--manifest-pubkey",
+        default=None,
+        metavar="KEY",
+        help="Ed25519 public key file, hex, or ed25519: base64 used to verify the manifest signature",
+    )
+    parser.add_argument(
+        "--require-signed-manifest",
+        action="store_true",
+        help="Fail unless manifest.json carries a valid Ed25519 signature (needs --manifest-pubkey)",
+    )
+    parser.add_argument(
+        "--require-event-timestamps",
+        action="store_true",
+        help="Fail unless every event has a verified Merkle inclusion proof and RFC 3161 token (needs --tsa-ca)",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Auditor profile: require timestamp, signed manifest, revocation check, and event timestamps",
+    )
+    parser.add_argument(
+        "--profile",
+        choices=("auditor",),
+        default=None,
+        help="Same checks as --strict when set to auditor",
+    )
     parser.add_argument("--json", action="store_true", help="Emit the machine-readable JSON report")
     args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.strict or args.profile == "auditor":
+        args.require_timestamp = True
+        args.require_signed_manifest = True
+        args.require_revocation_check = True
+        args.require_event_timestamps = True
     if args.require_timestamp and not args.tsa_ca:
         parser.error("--require-timestamp needs --tsa-ca")
+    if args.require_event_timestamps and not args.tsa_ca:
+        parser.error("--require-event-timestamps needs --tsa-ca")
+    if (args.tsa_crl or args.fetch_revocation or args.require_revocation_check) and not args.tsa_ca:
+        parser.error("revocation checks need --tsa-ca")
+    if args.require_revocation_check and not args.tsa_crl and not args.fetch_revocation:
+        parser.error("--require-revocation-check needs --tsa-crl or --fetch-revocation")
+    if args.require_signed_manifest and not args.manifest_pubkey:
+        parser.error("--require-signed-manifest needs --manifest-pubkey")
     try:
         anchor = load_anchor(args.anchor)
         report = verify_package(
@@ -1354,6 +2120,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             anchor_checkpoint=anchor,
             trust_anchors=load_trust_anchors(args.tsa_ca) if args.tsa_ca else None,
             require_timestamp=args.require_timestamp,
+            crls=load_crls(args.tsa_crl) if args.tsa_crl else None,
+            fetch_revocation=args.fetch_revocation,
+            require_revocation_check=args.require_revocation_check,
+            manifest_public_key=load_manifest_public_key(args.manifest_pubkey) if args.manifest_pubkey else None,
+            require_signed_manifest=args.require_signed_manifest,
+            require_event_timestamps=args.require_event_timestamps,
         )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         report = {
@@ -1362,6 +2134,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "event_count": 0,
             "findings": [{"code": "package_invalid", "message": str(exc)}],
             "format": FORMAT_ID,
+            "manifest_signature": "unsigned",
             "timestamps": timestamp_notes(None),
             "error": str(exc),
         }

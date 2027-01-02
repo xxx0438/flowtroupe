@@ -17,25 +17,43 @@ password hashes, session tokens, and encrypted console keys are never exported.
 ``exported_at`` is an application timestamp. It is not independently trusted.
 With ``timestamping`` configured, the package also carries RFC 3161 tokens: one
 per timestamped checkpoint, and one over ``package_sha256``.
+
+When a manifest signing key path is supplied, the manifest is signed with
+Ed25519. The private key is read from that file and is never logged.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import logging
+import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_private_key
 
 from flowtroupe.errors import LedgerIntegrityError, TimestampUnavailableError
 from flowtroupe.ledger import RunLedger
 from flowtroupe_verify import (
+    EVENT_BATCH_FILE,
+    EVENT_BATCH_FORMAT_ID,
     FORMAT_ID,
     FORMAT_VERSION,
+    MANIFEST_SIGNATURE_FORMAT,
+    MANIFEST_SIGNATURE_VERSION,
     REQUIRED_FILES,
+    build_event_batch,
     canonical_json_bytes,
+    manifest_signing_bytes,
     sha256_bytes,
     sha256_file,
 )
+
+logger = logging.getLogger("flowtroupe.audit_package")
 
 PACKAGE_FILES = REQUIRED_FILES
 
@@ -97,16 +115,63 @@ def public_key_history_from_events(events: List[Dict[str, Any]]) -> List[Dict[st
     return [history[key] for key in sorted(history)]
 
 
+def resolve_manifest_signing_key_file(config_path: str = "") -> str:
+    """Return the manifest signing key path from the environment or operator config.
+
+    The environment variable names a file. It does not hold the key. The key
+    bytes are never returned here and are never logged.
+    """
+    env_path = os.environ.get("FLOWTROUPE_MANIFEST_SIGNING_KEY_FILE", "").strip()
+    if env_path:
+        return env_path
+    if not config_path:
+        return ""
+    from flowtroupe.config import load_config
+
+    cfg = load_config(config_path)
+    if cfg is None:
+        return ""
+    return (cfg.audit_package.manifest_signing_key_file or "").strip()
+
+
+def _load_manifest_signing_key(path: str) -> Ed25519PrivateKey:
+    try:
+        key = load_pem_private_key(Path(path).read_bytes(), password=None)
+    except (OSError, ValueError, TypeError) as exc:
+        raise ValueError("manifest signing key could not be loaded") from exc
+    if not isinstance(key, Ed25519PrivateKey):
+        raise ValueError("manifest signing key must be an Ed25519 private key")
+    return key
+
+
+def sign_manifest(manifest: Dict[str, Any], key: Ed25519PrivateKey) -> None:
+    """Attach an Ed25519 signature over the canonical manifest, excluding the signature object."""
+    public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    signature = key.sign(manifest_signing_bytes(manifest))
+    manifest["manifest_signature"] = {
+        "format": MANIFEST_SIGNATURE_FORMAT,
+        "format_version": MANIFEST_SIGNATURE_VERSION,
+        "algorithm": "ed25519",
+        "key_id": hashlib.sha256(public).hexdigest(),
+        "public_key": "ed25519:" + base64.b64encode(public).decode("ascii"),
+        "signature": base64.b64encode(signature).decode("ascii"),
+    }
+
+
 def export_audit_package(
     ledger: RunLedger,
     out_dir: str | Path,
     *,
     include_action_content: bool = False,
+    manifest_signing_key_file: str = "",
+    compliance_warnings: bool = False,
+    revocation_material_configured: bool = False,
 ) -> Dict[str, Any]:
     """Write a flowtroupe-audit-v1 package. Fails closed if the live chain does not verify.
 
     Also fails closed, leaving no package behind, when a trusted timestamp is
-    required and cannot be obtained.
+    required and cannot be obtained, or when a configured manifest signing key
+    cannot be used.
     """
     ok, event_count, err = ledger.verify_chain()
     if not ok:
@@ -182,8 +247,30 @@ def export_audit_package(
     )
 
     head_seq, count, head_hash = ledger.storage.get_head()
+    batches = list(ledger.storage.list_event_batches())
+    client = ledger.timestamp_client
+    if client is not None and getattr(client, "event_batches", False):
+        last_batched = int(batches[-1]["last_seq"]) if batches else 0
+        if count > last_batched:
+            try:
+                trailing = ledger._stamp_event_batch(client, last_seq=count)
+            except TimestampUnavailableError:
+                for name in (*PACKAGE_FILES, EVENT_BATCH_FILE, "manifest.json"):
+                    (dest / name).unlink(missing_ok=True)
+                raise
+            if trailing is not None:
+                ledger.storage.save_event_batch(
+                    "batch_" + str(trailing["first_seq"]) + "_" + str(trailing["last_seq"]),
+                    int(trailing["last_seq"]),
+                    trailing,
+                )
+                ledger.storage.conn.commit()
+                batches.append(trailing)
+    if batches:
+        _write_json(dest / EVENT_BATCH_FILE, {"format": EVENT_BATCH_FORMAT_ID, "batches": batches})
     files = {}
-    for name in PACKAGE_FILES:
+    package_names = list(PACKAGE_FILES) + ([EVENT_BATCH_FILE] if batches else [])
+    for name in package_names:
         path = dest / name
         files[name] = {"sha256": sha256_file(path), "bytes": path.stat().st_size}
     declared = {name: meta["sha256"] for name, meta in files.items()}
@@ -193,7 +280,7 @@ def export_audit_package(
         try:
             timestamp = ledger.timestamp_client.stamp("audit_package", package_sha256)
         except TimestampUnavailableError:
-            for name in (*PACKAGE_FILES, "manifest.json"):
+            for name in (*PACKAGE_FILES, EVENT_BATCH_FILE, "manifest.json"):
                 (dest / name).unlink(missing_ok=True)
             raise
     exported_at = _utc_now_iso()
@@ -238,5 +325,22 @@ def export_audit_package(
     if timestamp is not None:
         manifest["contents"]["independent_timestamp"] = "RFC 3161 token over package_sha256."
         manifest["independent_timestamp"] = timestamp
+    key_file = (manifest_signing_key_file or "").strip()
+    if key_file:
+        try:
+            sign_manifest(manifest, _load_manifest_signing_key(key_file))
+        except ValueError:
+            for name in (*PACKAGE_FILES, EVENT_BATCH_FILE, "manifest.json"):
+                (dest / name).unlink(missing_ok=True)
+            raise
     _write_json(dest / "manifest.json", manifest)
+    if compliance_warnings or not key_file or not revocation_material_configured:
+        if not key_file:
+            logger.warning(
+                "WARNING: audit package manifest is unsigned. An auditor cannot detect a rewritten manifest unless the export is signed."
+            )
+        if not revocation_material_configured:
+            logger.warning(
+                "WARNING: no TSA CRL is configured. Revocation of the timestamp certificate cannot be checked from operator material."
+            )
     return manifest

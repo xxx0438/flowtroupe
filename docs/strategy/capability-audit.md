@@ -63,7 +63,7 @@ No new performance numbers were measured for this audit. Where a prior document 
 | Signed checkpoints with optional external file | implemented+tested | Directory backend publishes signed checkpoints outside the DB | Yes | No |
 | External checkpoint anchoring backends | partial | Directory backend implemented; S3/GCS/Azure/TSA defined, not implemented | Yes, for directory | No |
 | Standalone offline verifier | implemented | `flowtroupe-verify` checks `flowtroupe-audit-v1` without the DB; live `flowtroupe verify` still needs the DB | Yes | No |
-| Trusted / independent timestamps | implemented+tested, optional, off by default | RFC 3161 tokens on checkpoints and audit packages; `flowtroupe-verify --tsa-ca` | Yes | No |
+| Trusted / independent timestamps | implemented+tested, optional, off by default | RFC 3161 tokens on checkpoints, audit packages, and optional Merkle event batches. `flowtroupe-verify --strict` requires timestamp, signed manifest, revocation check, and event timestamps together | Yes | No |
 | Enforcement coverage subsystem | missing at audit baseline; first slice later implemented+tested | Inventory, reports, dashboard | Yes, after the coverage slice | No |
 | Deep causal lineage graph | partial | Task tree + sticky taint | Yes, for current taint | No |
 | Enterprise SSO / SCIM / KMS / multi-tenancy | missing | No | No | No |

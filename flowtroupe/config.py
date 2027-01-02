@@ -1,7 +1,7 @@
 # Copyright (C) 2027 Yizhi Liu.
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Operator config for approval notifications, file handoffs, outbound helpers, anchoring, and optional RFC 3161 timestamping.
+"""Operator config for approval notifications, file handoffs, outbound helpers, anchoring, optional RFC 3161 timestamping, and optional audit-package manifest signing.
 
 Secrets never belong in this file: SMTP passwords and webhook HMAC secrets are
 read only from environment variables named in the config. Config loaders reject
@@ -262,6 +262,8 @@ class TimestampingConfig(BaseModel):
 
     tsa_urls: List[str] = Field(default_factory=list)
     ca_file: str = ""
+    crl_file: str = ""
+    event_batches: bool = False
     required: bool = False
     timeout_seconds: float = Field(default=10.0, gt=0)
 
@@ -288,7 +290,18 @@ class TimestampingConfig(BaseModel):
             )
         if self.required and not self.tsa_urls:
             raise ValueError("timestamping.required needs at least one timestamping.tsa_urls entry")
+        if self.crl_file.strip() and not self.tsa_urls:
+            raise ValueError("timestamping.crl_file needs timestamping.tsa_urls")
+        if self.event_batches and not self.tsa_urls:
+            raise ValueError("timestamping.event_batches needs timestamping.tsa_urls")
         return self
+
+
+class AuditPackageConfig(BaseModel):
+    """Optional audit-package settings. The signing key is a file path, never the key itself."""
+
+    manifest_signing_key_file: str = ""
+    compliance_warnings: bool = False
 
 
 class FlowTroupeConfig(BaseModel):
@@ -304,6 +317,7 @@ class FlowTroupeConfig(BaseModel):
     agent_report: AgentReportConfig = Field(default_factory=AgentReportConfig)
     anchoring: AnchoringConfig = Field(default_factory=AnchoringConfig)
     timestamping: TimestampingConfig = Field(default_factory=TimestampingConfig)
+    audit_package: AuditPackageConfig = Field(default_factory=AuditPackageConfig)
 
     @field_validator("console_base_url")
     @classmethod

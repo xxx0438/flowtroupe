@@ -121,6 +121,10 @@ The product distinguishes:
 
 `timestamping.tsa_urls` requests a token over a checkpoint digest and over an audit-package digest. Reports must not present application time as independently trusted time. A package with no token still verifies and says so.
 
+Revocation of the TSA certificate is optional and auditor-driven: a supplied CRL, or an explicit fetch. A required check fails closed when status is unknown. An optional Ed25519 manifest signature binds the exported file hashes. Neither check is production-validated.
+
+Optional event batches timestamp a Merkle root of events between checkpoints and store an inclusion proof for each event. The mode is off by default. A checkpoint token or a package token still does not by itself give each event its own `genTime`. One token per event remains unimplemented.
+
 A2A already uses timestamps for replay windows. That is freshness control, not third-party time evidence.
 
 ## 5. Tamper-resistant evidence retention

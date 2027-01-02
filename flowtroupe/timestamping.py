@@ -28,6 +28,7 @@ from flowtroupe_verify import (
     TIMESTAMP_FORMAT_ID,
     TIMESTAMP_FORMAT_VERSION,
     TimestampError,
+    load_crls,
     load_trust_anchors,
     require_timestamp_support,
     verify_timestamp_token,
@@ -53,13 +54,23 @@ class TimestampClient:
         ca_file: str,
         required: bool = False,
         timeout_seconds: float = 10.0,
+        crl_file: str = "",
+        event_batches: bool = False,
         urlopen: Optional[Callable[..., Any]] = None,
     ) -> None:
         self.tsa_urls = list(tsa_urls)
         self.ca_file = ca_file
+        self.crl_file = crl_file
+        self.event_batches = event_batches
         self.required = required
         self.timeout_seconds = timeout_seconds
         self._urlopen = urlopen or _urlopen_no_redirect
+
+    def revocation_crls(self) -> Optional[List[Any]]:
+        """Load the configured CRL. None means revocation is not checked here."""
+        if not (self.crl_file or "").strip():
+            return None
+        return load_crls([self.crl_file])
 
     def trust_anchors(self) -> List[Any]:
         """Load the configured TSA certificates. Raises when timestamps cannot be checked here."""
@@ -140,7 +151,15 @@ class TimestampClient:
         if status not in {"granted", "granted_with_mods"}:
             raise TimestampError("timestamp_invalid", "TSA refused the request: " + str(status))
         token = reply["time_stamp_token"].dump()
-        verify_timestamp_token(token, digest, anchors, nonce=nonce)
+        crls = self.revocation_crls()
+        verify_timestamp_token(
+            token,
+            digest,
+            anchors,
+            nonce=nonce,
+            crls=crls,
+            require_revocation_check=crls is not None,
+        )
         return token
 
 
@@ -173,4 +192,6 @@ def attach_timestamping_from_config(ledger: Any, cfg: Any) -> None:
         ca_file=settings.ca_file,
         required=settings.required,
         timeout_seconds=settings.timeout_seconds,
+        crl_file=settings.crl_file,
+        event_batches=settings.event_batches,
     )
