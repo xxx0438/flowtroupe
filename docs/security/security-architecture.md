@@ -105,7 +105,8 @@ Controls are preventive (stop or constrain), detective (notice), or evidentiary 
 | Control | Where | Limit |
 | --- | --- | --- |
 | Signed hash-chained events | `append_event` | Application timestamps |
-| Optional RFC 3161 timestamps | `timestamping.py`, `flowtroupe-verify --tsa-ca` | Off by default. A token shows a digest existed by TSA `genTime`. Revocation is not checked. Application clocks stay untrusted |
+| Optional RFC 3161 timestamps | `timestamping.py`, `flowtroupe-verify --tsa-ca` | Off by default. A token shows a digest existed by TSA `genTime`. Revocation is checked only with `--tsa-crl` or `--fetch-revocation`. Application clocks stay untrusted |
+| Optional manifest signature | `audit_package.py`, `flowtroupe-verify --manifest-pubkey` | Off unless a key file is configured. `--require-signed-manifest` rejects a rewritten manifest |
 | Human-signed checkpoints | `create_checkpoint` | Stored in the same DB unless published to an external anchor |
 | Approval signatures bound to content hash | `record_approval` | Fail-closed chain check on CLI, console, and Admin MCP |
 | Execution receipts on `action.executed` | `execute_action` | Receipt is caller-supplied JSON |
@@ -189,7 +190,7 @@ Humans and automation skip steps 3–4 by policy. That is intentional and must s
 
 HTML/PDF reports help humans; they are not a substitute for cryptographic verification. The auditor still trusts the verifier source they run. Checkpoints stored only inside the database do not survive a full database rollback.
 
-Application timestamps are not independent timestamps. Signed time proves the signer asserted that time, not that a timestamp authority witnessed it. When `timestamping.tsa_urls` is configured, a checkpoint or audit package may carry an RFC 3161 token. The token's `genTime` is independent time only after `flowtroupe-verify --tsa-ca` accepts the imprint, signature, and chain to a certificate the auditor supplied.
+Application timestamps are not independent timestamps. Signed time proves the signer asserted that time, not that a timestamp authority witnessed it. When `timestamping.tsa_urls` is configured, a checkpoint or audit package may carry an RFC 3161 token. The token's `genTime` is independent time only after `flowtroupe-verify --tsa-ca` accepts the imprint, signature, and chain to a certificate the auditor supplied. Revocation stays unchecked unless the auditor supplies a CRL or passes `--fetch-revocation`.
 
 ## Identity path
 

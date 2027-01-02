@@ -17,22 +17,34 @@ password hashes, session tokens, and encrypted console keys are never exported.
 ``exported_at`` is an application timestamp. It is not independently trusted.
 With ``timestamping`` configured, the package also carries RFC 3161 tokens: one
 per timestamped checkpoint, and one over ``package_sha256``.
+
+When a manifest signing key path is supplied, the manifest is signed with
+Ed25519. The private key is read from that file and is never logged.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_private_key
 
 from flowtroupe.errors import LedgerIntegrityError, TimestampUnavailableError
 from flowtroupe.ledger import RunLedger
 from flowtroupe_verify import (
     FORMAT_ID,
     FORMAT_VERSION,
+    MANIFEST_SIGNATURE_FORMAT,
+    MANIFEST_SIGNATURE_VERSION,
     REQUIRED_FILES,
     canonical_json_bytes,
+    manifest_signing_bytes,
     sha256_bytes,
     sha256_file,
 )
@@ -97,16 +109,61 @@ def public_key_history_from_events(events: List[Dict[str, Any]]) -> List[Dict[st
     return [history[key] for key in sorted(history)]
 
 
+def resolve_manifest_signing_key_file(config_path: str = "") -> str:
+    """Return the manifest signing key path from the environment or operator config.
+
+    The environment variable names a file. It does not hold the key. The key
+    bytes are never returned here and are never logged.
+    """
+    env_path = os.environ.get("FLOWTROUPE_MANIFEST_SIGNING_KEY_FILE", "").strip()
+    if env_path:
+        return env_path
+    if not config_path:
+        return ""
+    from flowtroupe.config import load_config
+
+    cfg = load_config(config_path)
+    if cfg is None:
+        return ""
+    return (cfg.audit_package.manifest_signing_key_file or "").strip()
+
+
+def _load_manifest_signing_key(path: str) -> Ed25519PrivateKey:
+    try:
+        key = load_pem_private_key(Path(path).read_bytes(), password=None)
+    except (OSError, ValueError, TypeError) as exc:
+        raise ValueError("manifest signing key could not be loaded") from exc
+    if not isinstance(key, Ed25519PrivateKey):
+        raise ValueError("manifest signing key must be an Ed25519 private key")
+    return key
+
+
+def sign_manifest(manifest: Dict[str, Any], key: Ed25519PrivateKey) -> None:
+    """Attach an Ed25519 signature over the canonical manifest, excluding the signature object."""
+    public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    signature = key.sign(manifest_signing_bytes(manifest))
+    manifest["manifest_signature"] = {
+        "format": MANIFEST_SIGNATURE_FORMAT,
+        "format_version": MANIFEST_SIGNATURE_VERSION,
+        "algorithm": "ed25519",
+        "key_id": hashlib.sha256(public).hexdigest(),
+        "public_key": "ed25519:" + base64.b64encode(public).decode("ascii"),
+        "signature": base64.b64encode(signature).decode("ascii"),
+    }
+
+
 def export_audit_package(
     ledger: RunLedger,
     out_dir: str | Path,
     *,
     include_action_content: bool = False,
+    manifest_signing_key_file: str = "",
 ) -> Dict[str, Any]:
     """Write a flowtroupe-audit-v1 package. Fails closed if the live chain does not verify.
 
     Also fails closed, leaving no package behind, when a trusted timestamp is
-    required and cannot be obtained.
+    required and cannot be obtained, or when a configured manifest signing key
+    cannot be used.
     """
     ok, event_count, err = ledger.verify_chain()
     if not ok:
@@ -238,5 +295,13 @@ def export_audit_package(
     if timestamp is not None:
         manifest["contents"]["independent_timestamp"] = "RFC 3161 token over package_sha256."
         manifest["independent_timestamp"] = timestamp
+    key_file = (manifest_signing_key_file or "").strip()
+    if key_file:
+        try:
+            sign_manifest(manifest, _load_manifest_signing_key(key_file))
+        except ValueError:
+            for name in (*PACKAGE_FILES, "manifest.json"):
+                (dest / name).unlink(missing_ok=True)
+            raise
     _write_json(dest / "manifest.json", manifest)
     return manifest

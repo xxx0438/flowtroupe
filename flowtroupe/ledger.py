@@ -3146,7 +3146,26 @@ class RunLedger:
             )
             for cp in self.list_checkpoints()
         ]
-        tokens = check_timestamps(claims, anchors, findings)
+        crls = None
+        require_revocation = False
+        if anchors is not None and self.timestamp_client is not None:
+            try:
+                crls = self.timestamp_client.revocation_crls()
+            except (OSError, ValueError) as exc:
+                findings.append(
+                    Finding("timestamp_revocation_unknown", "stored timestamps could not be checked: " + str(exc))
+                )
+                crls = None
+                anchors = None
+            else:
+                require_revocation = crls is not None
+        tokens = check_timestamps(
+            claims,
+            anchors,
+            findings,
+            crls=crls,
+            require_revocation_check=require_revocation,
+        )
         return tokens, findings[0] if findings else None
 
     def export_otel(

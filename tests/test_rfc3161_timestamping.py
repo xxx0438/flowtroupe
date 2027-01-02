@@ -238,9 +238,9 @@ def test_tampered_package_token_and_stripped_token(tmp_path: Path) -> None:
     assert stripped_report["ok"] is False
     assert stripped_report["code"] == "manifest_mismatch"
 
-    # The manifest is not signed. Recomputing its hashes after stripping every
-    # token is a downgrade to no_trusted_timestamp, and --require-timestamp
-    # is what rejects that package.
+    # An unsigned manifest can be rewritten after every token is stripped.
+    # That downgrade verifies as no_trusted_timestamp. --require-timestamp
+    # rejects it. --require-signed-manifest rejects it when the export was signed.
     from flowtroupe_verify import canonical_json_bytes, sha256_bytes, sha256_file
 
     body = json.loads((stripped / "manifest.json").read_text(encoding="utf-8"))

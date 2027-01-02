@@ -121,6 +121,10 @@ The product distinguishes:
 
 `timestamping.tsa_urls` requests a token over a checkpoint digest and over an audit-package digest. Reports must not present application time as independently trusted time. A package with no token still verifies and says so.
 
+Revocation of the TSA certificate is optional and auditor-driven: a supplied CRL, or an explicit fetch. A required check fails closed when status is unknown. An optional Ed25519 manifest signature binds the exported file hashes. Neither check is production-validated.
+
+Per-event timestamp coverage is not implemented. A later design could request one RFC 3161 token per event hash, or timestamp a Merkle root over a batch of event hashes and store inclusion proofs in the package. The first multiplies TSA requests. The second adds a tree the verifier must check. The current package timestamp covers the file hashes at export, including `events.jsonl`. It does not give each event its own `genTime`.
+
 A2A already uses timestamps for replay windows. That is freshness control, not third-party time evidence.
 
 ## 5. Tamper-resistant evidence retention

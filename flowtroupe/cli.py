@@ -2244,15 +2244,30 @@ def audit() -> None:
     default=False,
     help="Include raw action payloads. Default exports content hashes only.",
 )
+@click.option(
+    "--manifest-key-file",
+    default=None,
+    type=click.Path(exists=True, dir_okay=False),
+    help="Ed25519 private key file used to sign manifest.json. The key is never logged.",
+)
 @click.pass_context
-def audit_export(ctx: click.Context, out_dir: str, include_action_content: bool) -> None:
+def audit_export(
+    ctx: click.Context,
+    out_dir: str,
+    include_action_content: bool,
+    manifest_key_file: Optional[str],
+) -> None:
     """Export events, signatures, public-key history, checkpoints, and approval hashes."""
-    from flowtroupe.audit_package import export_audit_package
+    from flowtroupe.audit_package import export_audit_package, resolve_manifest_signing_key_file
 
+    key_file = manifest_key_file or resolve_manifest_signing_key_file(ctx.obj.get("config_path") or "")
     try:
         with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
             manifest = export_audit_package(
-                ledger, out_dir, include_action_content=include_action_content
+                ledger,
+                out_dir,
+                include_action_content=include_action_content,
+                manifest_signing_key_file=key_file,
             )
     except (LedgerError, ValueError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
@@ -2264,12 +2279,22 @@ def audit_export(ctx: click.Context, out_dir: str, include_action_content: bool)
 @click.option("--anchor", default=None, type=click.Path(exists=True, dir_okay=False), help="Optional anchored checkpoint JSON.")
 @click.option("--tsa-ca", default=None, type=click.Path(exists=True, dir_okay=False), help="Trusted TSA or CA certificates (PEM) to check RFC 3161 timestamps against.")
 @click.option("--require-timestamp", is_flag=True, default=False, help="Fail unless verified RFC 3161 timestamps cover every event (needs --tsa-ca).")
+@click.option("--tsa-crl", multiple=True, type=click.Path(exists=True, dir_okay=False), help="CRL file used to check TSA certificate revocation. Repeatable. Needs --tsa-ca.")
+@click.option("--fetch-revocation", is_flag=True, default=False, help="Fetch a CRL or OCSP response. Off unless this flag is set. Needs --tsa-ca.")
+@click.option("--require-revocation-check", is_flag=True, default=False, help="Fail closed unless TSA revocation status is determined.")
+@click.option("--manifest-pubkey", default=None, help="Ed25519 public key file, hex, or ed25519: base64 for the manifest signature.")
+@click.option("--require-signed-manifest", is_flag=True, default=False, help="Fail unless manifest.json has a valid Ed25519 signature.")
 @click.option("--json", "as_json", is_flag=True, default=False, help="Also emit the machine-readable JSON report.")
 def audit_verify(
     package_dir: str,
     anchor: Optional[str],
     tsa_ca: Optional[str],
     require_timestamp: bool,
+    tsa_crl: tuple[str, ...],
+    fetch_revocation: bool,
+    require_revocation_check: bool,
+    manifest_pubkey: Optional[str],
+    require_signed_manifest: bool,
     as_json: bool,
 ) -> None:
     """Verify an exported audit package without opening the ledger database."""
@@ -2282,6 +2307,16 @@ def audit_verify(
         argv.extend(["--tsa-ca", tsa_ca])
     if require_timestamp:
         argv.append("--require-timestamp")
+    for crl in tsa_crl:
+        argv.extend(["--tsa-crl", crl])
+    if fetch_revocation:
+        argv.append("--fetch-revocation")
+    if require_revocation_check:
+        argv.append("--require-revocation-check")
+    if manifest_pubkey:
+        argv.extend(["--manifest-pubkey", manifest_pubkey])
+    if require_signed_manifest:
+        argv.append("--require-signed-manifest")
     if as_json:
         argv.append("--json")
     raise SystemExit(verify_main(argv))

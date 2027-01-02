@@ -70,6 +70,8 @@ def issue(
     not_before: dt.datetime = GEN_TIME - dt.timedelta(days=365),
     not_after: dt.datetime = GEN_TIME + dt.timedelta(days=3650),
     key: Any = None,
+    crl_url: Optional[str] = None,
+    ocsp_url: Optional[str] = None,
 ) -> Identity:
     """Issue a certificate. It is self-signed when no issuer is given."""
     key = key or ec.generate_private_key(ec.SECP256R1())
@@ -92,6 +94,32 @@ def issue(
     builder = builder.add_extension(
         x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False
     )
+    if crl_url:
+        builder = builder.add_extension(
+            x509.CRLDistributionPoints(
+                [
+                    x509.DistributionPoint(
+                        full_name=[x509.UniformResourceIdentifier(crl_url)],
+                        relative_name=None,
+                        reasons=None,
+                        crl_issuer=None,
+                    )
+                ]
+            ),
+            critical=False,
+        )
+    if ocsp_url:
+        builder = builder.add_extension(
+            x509.AuthorityInformationAccess(
+                [
+                    x509.AccessDescription(
+                        x509.oid.AuthorityInformationAccessOID.OCSP,
+                        x509.UniformResourceIdentifier(ocsp_url),
+                    )
+                ]
+            ),
+            critical=False,
+        )
     return Identity(builder.sign(issuer.key if issuer else key, hashes.SHA256()), key)
 
 
