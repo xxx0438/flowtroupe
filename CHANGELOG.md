@@ -10,6 +10,14 @@ Releases up to and including 0.13.0 are AGPL-3.0-only.
 
 ## [Unreleased]
 
+### Added
+- Optional RFC 3161 trusted timestamps. `timestamping.tsa_urls` is off by default. When set, FlowTroupe requests a token over each checkpoint digest and over an audit package `package_sha256`, stores a `flowtroupe-rfc3161-v1` record, and verifies the response before keeping it. `timestamping.required: true` fails closed if no TSA returns a token that chains to `timestamping.ca_file`. Otherwise a warning is logged and the operation continues. `flowtroupe-verify --tsa-ca` and `tools/flowtroupe_audit_verify.py --tsa-ca` check the imprint, the TSA signature, and the certificate chain offline, and report `genTime`. Packages without tokens still verify and report `no_trusted_timestamp`. Checking tokens needs the optional extra `flowtroupe[tsa]` (`asn1crypto>=1.5.1`, `cryptography>=49.0`). Specs: [`docs/spec/audit-package-v1.md`](docs/spec/audit-package-v1.md), [`docs/spec/checkpoint-anchor-v1.md`](docs/spec/checkpoint-anchor-v1.md).
+- [`docs/compliance/evidence-mapping.md`](docs/compliance/evidence-mapping.md) maps ledger events, content-bound approvals, provenance, audit packages, checkpoint anchors, RFC 3161 tokens, coverage reports, and export to selected EU AI Act, ISO/IEC 42001, SOC 2, and NIST AI RMF duties. The law cited there requires logging and retention. It does not require cryptographic signatures or third-party verification. The mapping is not a certification.
+
+### Fixed
+- Challenge-review notes: the audit-package spec and README now say that stripping every RFC 3161 token and recomputing the unsigned manifest still verifies, and that an auditor who needs a timestamp must pass `--require-timestamp`. The evidence mapping now says a duty-table status describes the supporting artifact, not that the duty is met.
+- `verify_chain` now holds the storage lock for the whole check. An outbound helper that verified the chain while another thread was updating ledger tables could previously report a false tamper and refuse a legitimate send.
+
 ### Changed
 - Licensing is split by path. The standalone audit-package verifier (`flowtroupe_verify.py`, `tools/flowtroupe_audit_verify.py`) and the format specifications in `docs/spec/` are relicensed from AGPL-3.0-only to Apache-2.0. Everything else stays AGPL-3.0-only, including the whole `flowtroupe` package and its framework adapters, which import the core. Commercial licenses for the AGPL-3.0-only code are available from the copyright holder. Package metadata and container labels now read `AGPL-3.0-only AND Apache-2.0`. Runtime behavior is unchanged. See [`LICENSING.md`](LICENSING.md).
 

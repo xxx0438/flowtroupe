@@ -1,7 +1,7 @@
 # Copyright (C) 2027 Yizhi Liu.
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Operator config for approval notifications, file handoffs, and outbound helpers.
+"""Operator config for approval notifications, file handoffs, outbound helpers, anchoring, and optional RFC 3161 timestamping.
 
 Secrets never belong in this file: SMTP passwords and webhook HMAC secrets are
 read only from environment variables named in the config. Config loaders reject
@@ -257,6 +257,40 @@ class AnchoringConfig(BaseModel):
         return self
 
 
+class TimestampingConfig(BaseModel):
+    """Optional RFC 3161 trusted timestamps. Off until tsa_urls is set."""
+
+    tsa_urls: List[str] = Field(default_factory=list)
+    ca_file: str = ""
+    required: bool = False
+    timeout_seconds: float = Field(default=10.0, gt=0)
+
+    @field_validator("tsa_urls")
+    @classmethod
+    def _http_urls(cls, value: List[str]) -> List[str]:
+        urls = [item.strip() for item in value]
+        for url in urls:
+            parsed = urlsplit(url)
+            if parsed.scheme not in {"http", "https"}:
+                raise ValueError("timestamping.tsa_urls must use http or https")
+            if parsed.username is not None or parsed.password is not None or "@" in (parsed.netloc or ""):
+                raise ValueError("timestamping.tsa_urls must not contain credentials")
+            if not parsed.hostname:
+                raise ValueError("timestamping.tsa_urls must include a host")
+        return urls
+
+    @model_validator(mode="after")
+    def _needs_urls_and_trust_anchors(self) -> "TimestampingConfig":
+        if self.tsa_urls and not self.ca_file.strip():
+            raise ValueError(
+                "timestamping.tsa_urls needs timestamping.ca_file, a PEM file with the TSA or CA "
+                "certificates that responses must chain to"
+            )
+        if self.required and not self.tsa_urls:
+            raise ValueError("timestamping.required needs at least one timestamping.tsa_urls entry")
+        return self
+
+
 class FlowTroupeConfig(BaseModel):
     console_base_url: str = "http://127.0.0.1:8765"
     team_name: str = ""
@@ -269,6 +303,7 @@ class FlowTroupeConfig(BaseModel):
     outbound: OutboundConfig = Field(default_factory=OutboundConfig)
     agent_report: AgentReportConfig = Field(default_factory=AgentReportConfig)
     anchoring: AnchoringConfig = Field(default_factory=AnchoringConfig)
+    timestamping: TimestampingConfig = Field(default_factory=TimestampingConfig)
 
     @field_validator("console_base_url")
     @classmethod

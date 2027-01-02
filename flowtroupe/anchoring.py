@@ -6,8 +6,10 @@
 In-database checkpoints share the ledger rollback domain. Operators who need
 rollback evidence must publish signed checkpoints to a store outside that
 domain. This module implements a local directory backend and defines the
-interface for S3 Object Lock, GCS retention, Azure immutable blob, and
-RFC 3161 TSA backends. Those remote backends are not implemented.
+interface for S3 Object Lock, GCS retention, and Azure immutable blob
+backends. Those remote backends are not implemented. An RFC 3161 TSA is not a
+store: it signs a digest and keeps nothing. Trusted timestamps are requested in
+``flowtroupe.timestamping`` and carried in the anchor record.
 
 Application timestamps in an anchor record are never independently trusted.
 Signed checkpoint time proves only that the signer asserted that time.
@@ -53,7 +55,7 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def timestamp_notes() -> Dict[str, Any]:
+def timestamp_notes(independent_timestamp: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     return {
         "application": (
             "published_at and other exporter clocks are application timestamps. "
@@ -64,8 +66,10 @@ def timestamp_notes() -> Dict[str, Any]:
             "the signer asserted that time."
         ),
         "independent": (
-            "No RFC 3161 or other independent timestamp is attached by the "
-            "directory backend."
+            "No RFC 3161 token is attached."
+            if independent_timestamp is None
+            else "An RFC 3161 token is attached as independent_timestamp. Its time counts "
+            "only after the token verifies against a TSA certificate you trust."
         ),
         "trusted_time": False,
     }
@@ -109,6 +113,7 @@ def build_anchor_record(
     *,
     backend: str,
     published_at: Optional[str] = None,
+    independent_timestamp: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     published = published_at or utc_now_iso()
     return {
@@ -130,8 +135,8 @@ def build_anchor_record(
                 "trusted": False,
             },
         },
-        "independent_timestamp": None,
-        "notes": timestamp_notes(),
+        "independent_timestamp": independent_timestamp,
+        "notes": timestamp_notes(independent_timestamp),
     }
 
 
@@ -264,7 +269,7 @@ class DirectoryAnchorBackend(AnchorBackend):
             "checkpoint_id": parsed.checkpoint.checkpoint_id,
             "path": str(path),
             "published_at": parsed.published_at,
-            "timestamps": timestamp_notes(),
+            "timestamps": timestamp_notes(parsed.raw.get("independent_timestamp")),
         }
 
     def _load_file(self, path: Path) -> AnchorRecord:
@@ -297,6 +302,19 @@ class DirectoryAnchorBackend(AnchorBackend):
         return self._load_file(path)
 
 
+def _not_implemented_message(name: str) -> str:
+    message = (
+        name + " anchoring is defined but not implemented in this release. "
+        "Use backend=directory, or leave anchoring disabled."
+    )
+    if name == "rfc3161_tsa":
+        message += (
+            " A TSA signs a digest but stores no checkpoints. For RFC 3161 timestamps, "
+            "set timestamping.tsa_urls instead."
+        )
+    return message
+
+
 class UnimplementedAnchorBackend(AnchorBackend):
     """Named backend that this release defines and does not implement."""
 
@@ -308,11 +326,7 @@ class UnimplementedAnchorBackend(AnchorBackend):
         self.name = name
 
     def _raise(self) -> None:
-        raise AnchorBackendNotImplemented(
-            self.name
-            + " anchoring is defined but not implemented in this release. "
-            "Use backend=directory, or leave anchoring disabled."
-        )
+        raise AnchorBackendNotImplemented(_not_implemented_message(self.name))
 
     def publish(self, record: Mapping[str, Any]) -> Dict[str, Any]:
         self._raise()
@@ -367,9 +381,5 @@ def attach_anchoring_from_config(ledger: Any, cfg: Any) -> None:
     if backend is None:
         return
     if not backend.implemented:
-        raise AnchorBackendNotImplemented(
-            backend.name
-            + " anchoring is defined but not implemented in this release. "
-            "Use backend=directory, or leave anchoring disabled."
-        )
+        raise AnchorBackendNotImplemented(_not_implemented_message(backend.name))
     ledger.attach_anchor_backend(backend, required=required)

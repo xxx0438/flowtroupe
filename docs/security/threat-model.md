@@ -34,7 +34,7 @@ Severity uses impact on those three questions:
 3. Human console versus agent MCP
 4. Ledger database versus operator / DBA with file or SQL admin rights
 5. Same-database checkpoints versus independently stored checkpoints
-6. Application clock versus an independent timestamp authority (not implemented)
+6. Application clock versus an optional RFC 3161 timestamp authority. Timestamping is off until `timestamping.tsa_urls` is set. A token is trusted only after offline verification against a certificate the auditor chose
 
 ## Threat catalog
 
@@ -272,11 +272,11 @@ Severity uses impact on those three questions:
 
 **Existing mitigation:** Checkpoints are human-signed; agent-signed checkpoints fail verification; checkpoint table is append-only; `verify_chain` checks signature, signer kind, head hash, and event count. Tests: `tests/test_security_review_regressions_v031.py::test_low3_agent_signed_checkpoint_rejected`, `tests/test_security_review_regressions.py::test_high_4_triggers_and_checkpoint_tail_truncation`.
 
-**Remaining risk:** High if anchors stay in the same rollback domain, or if a stolen human key signs a false checkpoint. Directory records carry public-key history. There is still no independent timestamp on the checkpoint.
+**Remaining risk:** High if anchors stay in the same rollback domain, or if a stolen human key signs a false checkpoint. Directory records carry public-key history. An optional RFC 3161 token can show that the checkpoint signature existed by the TSA `genTime`. It does not stop a later rewrite of an untimestamped ledger, and it does not make the directory write-once.
 
-**Test coverage:** Signature, truncation, rollback, and directory-anchor signer checks exist in `tests/test_p0g_rollback_anchor.py`. Independent timestamping does not.
+**Test coverage:** Signature, truncation, rollback, and directory-anchor signer checks exist in `tests/test_p0g_rollback_anchor.py`. RFC 3161 acceptance and rejection cases are in `tests/test_rfc3161_timestamping.py`.
 
-**Planned mitigation:** WORM/retention backends and optional RFC 3161 timestamps.
+**Planned mitigation:** WORM/retention backends. Optional RFC 3161 timestamps are implemented and off by default.
 
 ### 16. Untrusted plugins
 
@@ -314,7 +314,7 @@ Severity uses impact on those three questions:
 
 - `fail_closed_on_tamper` defaults to true. Setting it false still records `ledger.tamper_detected` but allows execution (`tests/test_v050_postgres_and_tamper.py::test_tamper_response_configurable_fail_open_still_records_audit_event`).
 - Humans and CI/automation are ungated. A compromised automation principal is a policy choice, not an agent-gate failure.
-- Application timestamps (`occurred_at`, `recorded_at`, checkpoint `created_at`, A2A timestamps) are signed when they are inside signed payloads, but they are not independently timestamped.
+- Application timestamps (`occurred_at`, `recorded_at`, checkpoint `created_at`, A2A timestamps) are signed when they are inside signed payloads. They are not independently timestamped. An optional RFC 3161 token timestamps a checkpoint digest or an audit-package digest, not each event clock.
 - Prior challenge reviews (`docs/reviews/`) found and fixed specific bugs. Those PASS verdicts do not retire the residual risks above.
 
 ## Highest residual risks
@@ -328,4 +328,4 @@ Severity uses impact on those three questions:
 7. **High** — Agents typically hold tool credentials; FlowTroupe does not broker them.
 8. **Medium** — `fail_closed_on_tamper` can still be disabled; that remains an explicit operator choice.
 9. **Medium** — Adapter claim-before-I/O can record `executed` without a completed side effect.
-10. **Medium** — No independent timestamps; signed application time can be wrong if the signer is malicious or the clock is wrong.
+10. **Medium** — Signed application time can be wrong if the signer is malicious or the clock is wrong. Optional RFC 3161 tokens bound a checkpoint or package digest to a TSA `genTime` when the auditor trusts that TSA. Events themselves are not individually timestamped, and timestamping is off by default.

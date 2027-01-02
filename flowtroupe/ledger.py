@@ -106,6 +106,12 @@ from flowtroupe.provenance import (
     unique_preserve,
 )
 from flowtroupe.storage import CONSOLE_AUDIT_EVENT_TYPES, SQLiteStorage, sha256_text
+from flowtroupe_verify import (
+    Finding,
+    check_timestamps,
+    checkpoint_timestamp_digest,
+    summarize_timestamps,
+)
 
 
 def _new_id(prefix: str) -> str:
@@ -167,7 +173,8 @@ def _serialized_write(fn: Any) -> Any:
         {
             "register_principal",
             "change_principal_kind",
-            "create_checkpoint",
+            "_prepare_checkpoint",
+            "_create_checkpoint",
             "append_console_audit_event",
         }
     )
@@ -180,7 +187,7 @@ def _serialized_write(fn: Any) -> Any:
             try:
                 if fn.__name__ not in skip_chain_check:
                     self._assert_chain_writable(
-                        fn.__name__,
+                        fn.__name__.lstrip("_"),
                         allow_unpublished_anchor=fn.__name__ in allow_unpublished_anchor,
                     )
                 result = fn(self, *args, **kwargs)
@@ -228,6 +235,7 @@ class RunLedger:
         self.policy = policy or Policy()
         self._notification_service: Any = None
         self.anchor_backend: Any = None
+        self.timestamp_client: Any = None
         self.require_anchored_checkpoint = bool(
             getattr(self.policy, "require_anchored_checkpoint", False)
         )
@@ -266,7 +274,9 @@ class RunLedger:
             for row in rows
         ]
 
-    def _publish_checkpoint_anchor(self, checkpoint: Checkpoint) -> None:
+    def _publish_checkpoint_anchor(
+        self, checkpoint: Checkpoint, timestamp: Optional[Dict[str, Any]] = None
+    ) -> None:
         backend = getattr(self, "anchor_backend", None)
         if backend is None:
             return
@@ -276,6 +286,7 @@ class RunLedger:
             checkpoint,
             public_key_history_from_events(self._event_rows_for_key_history()),
             backend=str(getattr(backend, "name", "directory")),
+            independent_timestamp=timestamp,
         )
         receipt = backend.publish(record)
         self.storage.save_anchor_receipt(
@@ -2908,9 +2919,41 @@ class RunLedger:
             for r in rows
         ]
 
-    @_serialized_write
     def create_checkpoint(self, *, actor: SigningKey) -> Checkpoint:
-        """Create a signed head checkpoint (head_seq, event_count, head_hash) for external anchoring."""
+        """Create a signed head checkpoint (head_seq, event_count, head_hash) for external anchoring.
+
+        With a timestamp client attached, an RFC 3161 token is requested between
+        signing and storing. No ledger lock is held during that request, and when
+        a required token cannot be obtained nothing is stored.
+        """
+        client = self.timestamp_client
+        if client is None:
+            return self._create_checkpoint(actor=actor)
+        signed = self._prepare_checkpoint(actor=actor)
+        timestamp = client.stamp(
+            "checkpoint", checkpoint_timestamp_digest(signed.model_dump(mode="json"))
+        )
+        return self._create_checkpoint(actor=actor, signed=signed, timestamp=timestamp)
+
+    def checkpoint_record(self, checkpoint: Checkpoint) -> Dict[str, Any]:
+        """Checkpoint JSON with its RFC 3161 token, as audit packages and ``--anchor`` read it.
+
+        ``independent_timestamp`` is null when timestamping is configured but no
+        token was obtained, and absent when it is off.
+        """
+        record = checkpoint.model_dump(mode="json")
+        timestamp = self.storage.list_checkpoint_timestamps().get(checkpoint.checkpoint_id)
+        if timestamp is not None or self.timestamp_client is not None:
+            record["independent_timestamp"] = timestamp
+        return record
+
+    @_serialized_write
+    def _prepare_checkpoint(self, *, actor: SigningKey) -> Checkpoint:
+        signed = self._sign_checkpoint(actor)
+        self.storage.conn.commit()
+        return signed
+
+    def _sign_checkpoint(self, actor: SigningKey) -> Checkpoint:
         human, signer = self._authenticate_actor(
             actor, require_human=True, verb="create a ledger checkpoint"
         )
@@ -2928,11 +2971,23 @@ class RunLedger:
             signature="",
         )
         sig = signer.sign_bytes(canonical_json_bytes(unsigned.signing_payload()))
-        cp = unsigned.model_copy(update={"signature": sig})
+        return unsigned.model_copy(update={"signature": sig})
+
+    @_serialized_write
+    def _create_checkpoint(
+        self,
+        *,
+        actor: SigningKey,
+        signed: Optional[Checkpoint] = None,
+        timestamp: Optional[Dict[str, Any]] = None,
+    ) -> Checkpoint:
+        cp = signed or self._sign_checkpoint(actor)
         self.storage.save_checkpoint(cp)
+        if timestamp is not None:
+            self.storage.save_checkpoint_timestamp(cp.checkpoint_id, timestamp)
         self.storage.conn.commit()
         try:
-            self._publish_checkpoint_anchor(cp)
+            self._publish_checkpoint_anchor(cp, timestamp)
             if self.storage.conn.in_transaction:
                 self.storage.conn.commit()
             else:
@@ -3047,13 +3102,52 @@ class RunLedger:
         from flowtroupe.storage import classify_verify_failure
 
         ok, count, err = self.verify_chain(anchor_checkpoint=anchor_checkpoint)
+        code = "ok" if ok else classify_verify_failure(err)
+        tokens, finding = self._check_stored_timestamps(trust_ledger=ok)
+        if ok and finding is not None:
+            ok, err, code = False, finding.message, finding.code
         return {
             "ok": ok,
             "event_count": count,
             "error": err,
-            "code": "ok" if ok else classify_verify_failure(err),
-            "timestamps": timestamp_notes(),
+            "code": code,
+            "timestamps": {**timestamp_notes(), **summarize_timestamps(tokens, count)},
         }
+
+    def _check_stored_timestamps(
+        self, *, trust_ledger: bool
+    ) -> Tuple[List[Dict[str, Any]], Optional[Finding]]:
+        """Check stored RFC 3161 tokens against the configured TSA certificates.
+
+        Tokens are left unchecked when no TSA is configured, or when the ledger
+        itself failed: a genuine token says nothing about events that changed.
+        """
+        stored = self.storage.list_checkpoint_timestamps()
+        if not stored:
+            return [], None
+        findings: List[Finding] = []
+        anchors = None
+        if trust_ledger and self.timestamp_client is not None:
+            try:
+                anchors = self.timestamp_client.trust_anchors()
+            except (OSError, ValueError) as exc:
+                code = getattr(exc, "code", "timestamp_untrusted")
+                findings.append(Finding(code, "stored timestamps could not be checked: " + str(exc)))
+        claims = [
+            (
+                {
+                    "subject": "checkpoint",
+                    "source": "ledger",
+                    "checkpoint_id": cp.checkpoint_id,
+                    "event_count": cp.event_count,
+                },
+                checkpoint_timestamp_digest(cp.model_dump(mode="json")),
+                stored.get(cp.checkpoint_id),
+            )
+            for cp in self.list_checkpoints()
+        ]
+        tokens = check_timestamps(claims, anchors, findings)
+        return tokens, findings[0] if findings else None
 
     def export_otel(
         self,

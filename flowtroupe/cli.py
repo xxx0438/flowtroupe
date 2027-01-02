@@ -92,8 +92,10 @@ def _open_ledger(
         attach_notifications_from_config(ledger, cfg)
     if cfg is not None:
         from flowtroupe.anchoring import attach_anchoring_from_config
+        from flowtroupe.timestamping import attach_timestamping_from_config
 
         attach_anchoring_from_config(ledger, cfg)
+        attach_timestamping_from_config(ledger, cfg)
     return ledger
 
 
@@ -118,7 +120,7 @@ def _load_signing_key(principal_id: Optional[str], key_file: Optional[str]) -> S
     envvar="FLOWTROUPE_GATE_MODE",
     default=None,
 )
-@click.option("--config", "config_path", envvar="FLOWTROUPE_CONFIG", default=None, help="YAML/JSON operator config (notifications, handoffs, outbound, anchoring).")
+@click.option("--config", "config_path", envvar="FLOWTROUPE_CONFIG", default=None, help="YAML/JSON operator config (notifications, handoffs, outbound, anchoring, timestamping).")
 @click.pass_context
 def main(
     ctx: click.Context,
@@ -639,14 +641,18 @@ def checkpoint(
     key_file: str,
     out_path: Optional[str],
 ) -> None:
-    """Create a signed ledger head checkpoint exportable for external anchoring."""
+    """Create a signed ledger head checkpoint exportable for external anchoring.
+
+    With timestamping.tsa_urls configured, the output also carries an RFC 3161
+    token, or null plus a warning when no TSA answered.
+    """
     key = _load_signing_key(actor_id, key_file)
     try:
         with _open_ledger(ctx.obj["db"], ctx.obj["policy_path"], ctx.obj["gate_mode"], ctx.obj.get("config_path")) as ledger:
-            cp = ledger.create_checkpoint(actor=key)
+            record = ledger.checkpoint_record(ledger.create_checkpoint(actor=key))
     except (LedgerError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
-    rendered = json.dumps(cp.model_dump(mode="json"), indent=2)
+    rendered = json.dumps(record, indent=2)
     if out_path:
         Path(out_path).write_text(rendered + "\n", encoding="utf-8")
     click.echo(rendered)
@@ -660,7 +666,10 @@ def checkpoint(
 )
 @click.pass_context
 def verify(ctx: click.Context, checkpoint_file: Optional[str]) -> None:
-    """Verify hash chain, Ed25519 signatures, tail truncation, state tables, and checkpoints."""
+    """Verify hash chain, Ed25519 signatures, tail truncation, state tables, and checkpoints.
+
+    Also checks stored RFC 3161 timestamps when timestamping is configured.
+    """
     anchor: Optional[Checkpoint] = None
     if checkpoint_file:
         try:
@@ -2253,14 +2262,26 @@ def audit_export(ctx: click.Context, out_dir: str, include_action_content: bool)
 @audit.command("verify")
 @click.argument("package_dir", type=click.Path(exists=True, file_okay=False))
 @click.option("--anchor", default=None, type=click.Path(exists=True, dir_okay=False), help="Optional anchored checkpoint JSON.")
+@click.option("--tsa-ca", default=None, type=click.Path(exists=True, dir_okay=False), help="Trusted TSA or CA certificates (PEM) to check RFC 3161 timestamps against.")
+@click.option("--require-timestamp", is_flag=True, default=False, help="Fail unless verified RFC 3161 timestamps cover every event (needs --tsa-ca).")
 @click.option("--json", "as_json", is_flag=True, default=False, help="Also emit the machine-readable JSON report.")
-def audit_verify(package_dir: str, anchor: Optional[str], as_json: bool) -> None:
+def audit_verify(
+    package_dir: str,
+    anchor: Optional[str],
+    tsa_ca: Optional[str],
+    require_timestamp: bool,
+    as_json: bool,
+) -> None:
     """Verify an exported audit package without opening the ledger database."""
     from flowtroupe_verify import main as verify_main
 
     argv = [package_dir]
     if anchor:
         argv.extend(["--anchor", anchor])
+    if tsa_ca:
+        argv.extend(["--tsa-ca", tsa_ca])
+    if require_timestamp:
+        argv.append("--require-timestamp")
     if as_json:
         argv.append("--json")
     raise SystemExit(verify_main(argv))

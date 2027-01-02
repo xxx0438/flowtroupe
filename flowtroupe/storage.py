@@ -373,6 +373,23 @@ BEGIN
     SELECT RAISE(ABORT, 'FlowTroupe anchor_receipts table is append-only: DELETE is forbidden');
 END;
 
+CREATE TABLE IF NOT EXISTS checkpoint_timestamps (
+    checkpoint_id TEXT PRIMARY KEY,
+    record_json TEXT NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_checkpoint_timestamps_no_update
+BEFORE UPDATE ON checkpoint_timestamps
+BEGIN
+    SELECT RAISE(ABORT, 'FlowTroupe checkpoint_timestamps table is append-only: UPDATE is forbidden');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_checkpoint_timestamps_no_delete
+BEFORE DELETE ON checkpoint_timestamps
+BEGIN
+    SELECT RAISE(ABORT, 'FlowTroupe checkpoint_timestamps table is append-only: DELETE is forbidden');
+END;
+
 CREATE TABLE IF NOT EXISTS usage_costs (
     cost_id TEXT PRIMARY KEY,
     task_id TEXT NOT NULL,
@@ -945,6 +962,32 @@ class SQLiteStorage:
             )
             """
         )
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS checkpoint_timestamps (
+                checkpoint_id TEXT PRIMARY KEY,
+                record_json TEXT NOT NULL
+            )
+            """
+        )
+        self.conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_checkpoint_timestamps_no_update
+            BEFORE UPDATE ON checkpoint_timestamps
+            BEGIN
+                SELECT RAISE(ABORT, 'FlowTroupe checkpoint_timestamps table is append-only: UPDATE is forbidden');
+            END
+            """
+        )
+        self.conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_checkpoint_timestamps_no_delete
+            BEFORE DELETE ON checkpoint_timestamps
+            BEGIN
+                SELECT RAISE(ABORT, 'FlowTroupe checkpoint_timestamps table is append-only: DELETE is forbidden');
+            END
+            """
+        )
 
         # Additive coverage tables for databases created before the inventory schema.
         self.conn.execute(
@@ -1220,6 +1263,23 @@ class SQLiteStorage:
     ) -> Tuple[bool, int, Optional[str]]:
         """Verify hash chain, mandatory Ed25519 event signatures + actor authorization,
         tail truncation checks, full state-table reconciliation, and human-signed checkpoints."""
+        # Hold the storage lock for the whole read. Outbound helpers call this
+        # outside a write transaction; without the lock, reconciliation can see
+        # another thread's half-finished table update and report a false tamper.
+        with self.lock:
+            return self._verify_chain_locked(
+                anchor_checkpoint=anchor_checkpoint,
+                anchor_public_keys=anchor_public_keys,
+                anchor_source=anchor_source,
+            )
+
+    def _verify_chain_locked(
+        self,
+        *,
+        anchor_checkpoint: Optional[Checkpoint] = None,
+        anchor_public_keys: Optional[List[Dict[str, Any]]] = None,
+        anchor_source: str = "external",
+    ) -> Tuple[bool, int, Optional[str]]:
         rows = self.conn.execute("SELECT * FROM events ORDER BY seq ASC").fetchall()
         expected_prev = GENESIS_HASH
 
@@ -2058,6 +2118,19 @@ class SQLiteStorage:
             """,
             (checkpoint_id, backend, json.dumps(receipt, sort_keys=True), published_at),
         )
+
+    def save_checkpoint_timestamp(self, checkpoint_id: str, record: Dict[str, Any]) -> None:
+        self.conn.execute(
+            "INSERT INTO checkpoint_timestamps (checkpoint_id, record_json) VALUES (?, ?)",
+            (checkpoint_id, json.dumps(record, sort_keys=True)),
+        )
+
+    def list_checkpoint_timestamps(self) -> Dict[str, Dict[str, Any]]:
+        """RFC 3161 token records by checkpoint id. Nothing here is verified."""
+        rows = self.conn.execute(
+            "SELECT checkpoint_id, record_json FROM checkpoint_timestamps"
+        ).fetchall()
+        return {row["checkpoint_id"]: json.loads(row["record_json"]) for row in rows}
 
     def _reconcile_tables(
         self,

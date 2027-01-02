@@ -15,6 +15,8 @@ operator passes ``include_action_content=True``. Private keys, console
 password hashes, session tokens, and encrypted console keys are never exported.
 
 ``exported_at`` is an application timestamp. It is not independently trusted.
+With ``timestamping`` configured, the package also carries RFC 3161 tokens: one
+per timestamped checkpoint, and one over ``package_sha256``.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from flowtroupe.errors import LedgerIntegrityError
+from flowtroupe.errors import LedgerIntegrityError, TimestampUnavailableError
 from flowtroupe.ledger import RunLedger
 from flowtroupe_verify import (
     FORMAT_ID,
@@ -101,7 +103,11 @@ def export_audit_package(
     *,
     include_action_content: bool = False,
 ) -> Dict[str, Any]:
-    """Write a flowtroupe-audit-v1 package. Fails closed if the live chain does not verify."""
+    """Write a flowtroupe-audit-v1 package. Fails closed if the live chain does not verify.
+
+    Also fails closed, leaving no package behind, when a trusted timestamp is
+    required and cannot be obtained.
+    """
     ok, event_count, err = ledger.verify_chain()
     if not ok:
         raise LedgerIntegrityError(
@@ -124,8 +130,11 @@ def export_audit_package(
     _write_json(dest / "public_keys.json", {"format": FORMAT_ID, "keys": keys})
 
     checkpoints = [cp.model_dump(mode="json") for cp in ledger.list_checkpoints()]
+    timestamps = ledger.storage.list_checkpoint_timestamps()
     for checkpoint in checkpoints:
         checkpoint["timestamp_class"] = {"created_at": "signed_application"}
+        if checkpoint["checkpoint_id"] in timestamps:
+            checkpoint["independent_timestamp"] = timestamps[checkpoint["checkpoint_id"]]
     _write_json(dest / "checkpoints.json", {"format": FORMAT_ID, "checkpoints": checkpoints})
 
     approvals = []
@@ -178,6 +187,15 @@ def export_audit_package(
         path = dest / name
         files[name] = {"sha256": sha256_file(path), "bytes": path.stat().st_size}
     declared = {name: meta["sha256"] for name, meta in files.items()}
+    package_sha256 = sha256_bytes(canonical_json_bytes(declared))
+    timestamp = None
+    if ledger.timestamp_client is not None:
+        try:
+            timestamp = ledger.timestamp_client.stamp("audit_package", package_sha256)
+        except TimestampUnavailableError:
+            for name in (*PACKAGE_FILES, "manifest.json"):
+                (dest / name).unlink(missing_ok=True)
+            raise
     exported_at = _utc_now_iso()
     manifest = {
         "format": FORMAT_ID,
@@ -214,8 +232,11 @@ def export_audit_package(
             "notification webhook secrets",
         ],
         "files": files,
-        "package_sha256": sha256_bytes(canonical_json_bytes(declared)),
+        "package_sha256": package_sha256,
         "event_count": event_count,
     }
+    if timestamp is not None:
+        manifest["contents"]["independent_timestamp"] = "RFC 3161 token over package_sha256."
+        manifest["independent_timestamp"] = timestamp
     _write_json(dest / "manifest.json", manifest)
     return manifest

@@ -14,7 +14,7 @@ No performance numbers are invented here. Where a measurement would be required,
 | --- | --- | --- |
 | Authorization: who authorized this action? | Human grants and signed approvals on ledger paths | Strong on governed paths; invisible on bypass paths |
 | Enforcement: did the agent execute exactly what was authorized? | Gate + content hash on wrapped paths; helpers bind outbound payloads | No proof that I/O matched the hash except for specific helpers; no network enforcement |
-| Evidence: can the chain be independently verified? | `flowtroupe-verify` over an audit package; directory checkpoint anchors | Auditor still trusts the verifier source; directory anchors are not WORM; no independent timestamps |
+| Evidence: can the chain be independently verified? | `flowtroupe-verify` over an audit package; directory checkpoint anchors; optional RFC 3161 tokens | Auditor still trusts the verifier source; directory anchors are not WORM; timestamps are optional and off by default |
 
 ## 1. Enforcement coverage subsystem
 
@@ -77,7 +77,7 @@ Implemented:
 
 Defined, not implemented:
 
-- S3 Object Lock, GCS retention, Azure immutable blob, RFC 3161 TSA
+- S3 Object Lock, GCS retention, Azure immutable blob, and the `rfc3161_tsa` anchor backend name. RFC 3161 timestamping itself is a separate optional client, not an anchor store
 
 External integrations must stay optional. A laptop SQLite deployment should still work. Operators who need rollback evidence must be able to turn anchoring on.
 
@@ -109,17 +109,17 @@ The auditor still trusts the verifier source they execute. Event `payload_json` 
 
 ## 4. Trusted timestamp model
 
-**Current:** missing as a distinct model.
+**Current:** optional RFC 3161 tokens, off by default. Implemented and tested. Not production-validated.
 
 Event `occurred_at` / `recorded_at`, checkpoint `created_at`, approval `decided_at`, and A2A timestamps are application-generated. When they sit inside a signed payload, they are **cryptographically signed application timestamps**. They are not independently timestamped.
 
-The product must distinguish:
+The product distinguishes:
 
 1. Application-generated timestamps
 2. Cryptographically signed timestamps (signer asserts the time)
-3. Independently timestamped evidence (TSA or equivalent)
+3. Independently timestamped evidence: the `genTime` of an RFC 3161 token that verifies against a TSA certificate the auditor trusts
 
-RFC 3161-compatible timestamp authority integration is a reasonable optional backend. Until it exists, UI and reports must not present ledger time as independently trusted time.
+`timestamping.tsa_urls` requests a token over a checkpoint digest and over an audit-package digest. Reports must not present application time as independently trusted time. A package with no token still verifies and says so.
 
 A2A already uses timestamps for replay windows. That is freshness control, not third-party time evidence.
 

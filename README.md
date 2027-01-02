@@ -266,6 +266,7 @@ flowchart LR
 - **Session & transport hardening**: `HttpOnly; SameSite=Strict` cookies (`Secure` when the console is started with `--https`, or with `--trust-proxy` behind a reverse proxy that sets `X-Forwarded-Proto: https`), double-submit CSRF tokens on every cookie-authenticated write, strict `Host` allowlist (DNS-rebinding protection), `Origin`/`Referer` checks, `Cache-Control: no-store`, strict CSP, per-IP login rate limiting, 5-failure account lockout, password policy (including a 256-character maximum), bounded `scrypt` parameters, a cap on concurrent `scrypt` work, and removal of URL `?token=` query-string login. `/api/health` requires a signed-in session in multi-user mode.
 - **Signed console audit & fail-closed tamper detection**: Account changes and successful logins are Ed25519-signed `user.*` events on the hash chain. Failed logins are recorded in the append-only `user_audit_log`. User-management writes, `HumanOps`, `AdminMCPServer`, and CLI `approve` / `reject` refuse mutations if ledger chain verification fails. The last active admin cannot be disabled or demoted.
 - **External checkpoint anchors**: `flowtroupe checkpoint` can publish a signed checkpoint to a directory outside the database. `flowtroupe verify` reports rollback, truncation, and modification as distinct results. Set `anchoring.required: true` to halt mutating writes, approvals, coverage reads, and forensic provenance queries when the ledger is behind that anchor, the published checkpoint is missing, or the anchored head does not match. Application timestamps are not independent timestamps.
+- **Optional RFC 3161 timestamps**: set `timestamping.tsa_urls` and `timestamping.ca_file` to request a timestamp token for each checkpoint and for an exported audit package. The feature is off by default. `timestamping.required: true` fails closed if no configured TSA returns a token that verifies. Otherwise FlowTroupe logs a warning and continues. `flowtroupe-verify --tsa-ca` checks the token offline and reports the TSA `genTime`. A package with no token still verifies and reports that no time is independently attested. The manifest is not signed, so an auditor who needs a timestamp must pass `--require-timestamp`. Needs `pip install 'flowtroupe[tsa]'` (`asn1crypto`, and `cryptography` 49 or later).
 
 ---
 
@@ -295,6 +296,9 @@ flowtroupe --db ./ledger.db audit export --out ./audit-package
 flowtroupe-verify ./audit-package --json
 python3 tools/flowtroupe_audit_verify.py ./audit-package --json
 flowtroupe --db ./ledger.db --config ./flowtroupe.yaml verify
+# Optional RFC 3161 check. Without --tsa-ca, a present token is reported as not verified.
+pip install 'flowtroupe[tsa]'   # asn1crypto>=1.5.1, cryptography>=49.0
+flowtroupe-verify ./audit-package --tsa-ca ./tsa-ca.pem --require-timestamp --json
 # PDF needs the optional extra:
 pip install 'flowtroupe[pdf]'   # requires reportlab>=5.1.3
 flowtroupe --db ./ledger.db export GOAL_ID --format pdf -o run.pdf
@@ -332,6 +336,19 @@ flowtroupe --db ./ledger.db record --agent agent_copy --key-file ./agent_copy.pe
 flowtroupe --db ./ledger.db --config ./flowtroupe.yaml handoffs watch
 flowtroupe --db ./ledger.db --config ./flowtroupe.yaml report-serve
 ```
+
+Optional trusted timestamps, off until configured:
+
+```yaml
+timestamping:
+  tsa_urls:
+    - https://tsa.example.invalid/stamp
+  ca_file: ./tsa-ca.pem
+  required: false
+  timeout_seconds: 10
+```
+
+`tsa_urls` must be `http` or `https` and must not contain credentials. `ca_file` is a PEM file of TSA or CA certificates that responses must chain to. Only the SHA-256 digest is sent to the TSA.
 
 Webhook receivers must verify `X-FlowTroupe-Signature` with HMAC-SHA256 over the raw body and a timing-safe compare such as `hmac.compare_digest`. Notification links open the mobile approval page (`/m/approve?action_id=...`). An optional `open` token only authorizes viewing, expires in 15 minutes, is single-use, and is stored hashed. The link never approves or denies. `/v1/record` requires a signed `nonce` and `timestamp`.
 
@@ -416,6 +433,7 @@ Shadow mode evaluates each agent action, logs `policy.shadow_decision` with the 
 - [docs/security/egress-gateway-feasibility.md](docs/security/egress-gateway-feasibility.md) — optional outbound gateway feasibility (not implemented)
 - [docs/spec/audit-package-v1.md](docs/spec/audit-package-v1.md) — offline audit package format and standalone verification
 - [docs/spec/checkpoint-anchor-v1.md](docs/spec/checkpoint-anchor-v1.md) — external checkpoint anchors and rollback detection
+- [docs/compliance/evidence-mapping.md](docs/compliance/evidence-mapping.md) — how ledger artifacts relate to selected logging and oversight duties. Not a certification
 
 ### Community
 
@@ -498,6 +516,7 @@ docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/xxx0438/flowtroupe quickstart
 - **多人登录与 RBAC 权限管理台**：支持 `admin`（管理员）、`approver`（审批人）、`operator`（操作员）、`viewer`（只读观察者）四种角色；每位成员拥有独立的 Ed25519 签名密钥，静态加密存储在账本数据库中（`scrypt -> AES-256-GCM`），仅在登录会话期间解锁于内存。退出登录、禁用账号或重置密码会立即清除内存中的密钥。智能体永远无法登录或自批。登录失败一律返回相同错误信息。会话 Cookie 仅在 `--https` 或受信任反向代理（`--trust-proxy`）下附加 `Secure`。用户管理写操作、控制台/`HumanOps`、Admin MCP，以及 CLI `approve` / `reject` 在检测到篡改时一律拒绝（fail-closed）。
 - **防篡改哈希链与可视化流程图**：支持 SQLite 和 PostgreSQL，提供中英文双语「动态故事」「流程图（大运行按阶段聚合、默认可读缩放并在图内横向滚动、阶段卡片按内容收缩、按参与者汇总已完成/已拦截/受污染、点击展开步骤、阶段列表与迷你导航）」「审批队列」「用户管理（审计记录显示为本地时间的完整句子，失败登录高亮；原始记录保留在技术日志）」和「技术日志」。
 - **外部校验点锚定**：可将签名校验点发布到数据库回滚域之外的目录。`flowtroupe verify` 把回滚、截断和篡改区分为不同结果。设置 `anchoring.required: true` 后，若账本落后于该锚点、缺少已发布校验点，或锚定头不匹配，写操作、审批、覆盖清单读取和溯源查询都会拒绝继续。应用时间戳不是独立可信时间。
+- **可选 RFC 3161 时间戳**：配置 `timestamping.tsa_urls` 与 `timestamping.ca_file` 后，可为校验点和导出的审计包请求时间戳令牌。默认关闭。`timestamping.required: true` 时，若没有任何已配置的 TSA 返回可通过校验的令牌，则失败即停。否则记录警告并继续。`flowtroupe-verify --tsa-ca` 可离线核验令牌并报告 TSA 的 `genTime`。没有令牌的旧审计包仍可通过校验，并标明没有独立可信时间。清单本身没有签名，因此需要时间戳的审计方必须加上 `--require-timestamp`。需要 `pip install 'flowtroupe[tsa]'`。
 - **生态兼容**：内置 LangGraph / LangChain 工具、CrewAI 工具、OpenAI Agents SDK 函数工具、Claude Code PreToolUse/PostToolUse 钩子，以及 AutoGen 适配器，还有 MCP（23 个智能体工具 + 20 个管理员工具）与 A2A 1.0。现有应用只需包一层工具即可接入权限检查、人工审批和签名审计；闸门出错时默认拦截。适配器会记录耗时，并在框架提供时记录 token；缺失值显示为未知，不会编造。包装后的工具输出默认记录仅含哈希的溯源，并污染后续动作，除非该工具被声明为可信或只读。
 - **权限模板与策略试运行**：内置角色模板（`researcher`、`content-drafter`、`outbound-sender`、`code-agent`、`finance-procurement`、`admin`）是现有权限模型上的起点授权。`flowtroupe policy dry-run` 用候选策略回放已记录操作，不写账本。`mode: shadow` 只评估并记录本应作出的决定，不拦截。
 - **指标、审计导出与 MCP 客户端配置**：`flowtroupe metrics` 与流程图/动态页展示各参与者的耗时、token 与成本。`flowtroupe export <run> --format html|pdf` 导出含时间线、流程图、审批签名人、验链结果和指标的审计报告。`flowtroupe audit export --out DIR` 导出 `flowtroupe-audit-v1` 离线审计包，可用 `flowtroupe-verify` 在不打开数据库的情况下核验。`flowtroupe mcp-config` 可生成 Claude Desktop、Cursor、VS Code、Windsurf 配置（默认只打印，`--install` 会先备份再写入）。
@@ -576,6 +595,9 @@ flowtroupe --db ./ledger.db audit export --out ./audit-package
 flowtroupe-verify ./audit-package --json
 python3 tools/flowtroupe_audit_verify.py ./audit-package --json
 flowtroupe --db ./ledger.db --config ./flowtroupe.yaml verify
+# 可选 RFC 3161 核验。不传 --tsa-ca 时，已有令牌会标为未核验。
+pip install 'flowtroupe[tsa]'
+flowtroupe-verify ./audit-package --tsa-ca ./tsa-ca.pem --require-timestamp --json
 # PDF 需要可选依赖：
 pip install 'flowtroupe[pdf]'   # 需要 reportlab>=5.1.3
 flowtroupe --db ./ledger.db export GOAL_ID --format pdf -o run.pdf
@@ -601,6 +623,19 @@ flowtroupe --db ./ledger.db record --agent agent_copy --key-file ./agent_copy.pe
 flowtroupe --db ./ledger.db --config ./flowtroupe.yaml handoffs watch
 flowtroupe --db ./ledger.db --config ./flowtroupe.yaml report-serve
 ```
+
+可选可信时间戳，默认关闭：
+
+```yaml
+timestamping:
+  tsa_urls:
+    - https://tsa.example.invalid/stamp
+  ca_file: ./tsa-ca.pem
+  required: false
+  timeout_seconds: 10
+```
+
+`tsa_urls` 必须是 `http` 或 `https`，且不得包含凭据。`ca_file` 是 TSA 或 CA 证书的 PEM 文件，响应必须能链到其中的证书。发给 TSA 的只有 SHA-256 摘要。
 
 Webhook 接收方须用 HMAC-SHA256 校验原始正文，并使用 `hmac.compare_digest` 等定时安全比较。通知链接打开手机审批页（`/m/approve?action_id=...`）。可选的 `open` 令牌只能授权查看，15 分钟后过期，一次性使用，并以哈希存储。仅打开链接不会批准或拒绝。`/v1/record` 需要签名的 `nonce` 与 `timestamp`。
 
@@ -691,6 +726,7 @@ Claude Code 把 [`examples/claude_code/settings.json`](examples/claude_code/sett
 - [docs/security/egress-gateway-feasibility.md](docs/security/egress-gateway-feasibility.md) — 可选出站网关可行性说明（尚未实现）
 - [docs/spec/audit-package-v1.md](docs/spec/audit-package-v1.md) — 离线审计包格式与独立校验
 - [docs/spec/checkpoint-anchor-v1.md](docs/spec/checkpoint-anchor-v1.md) — 外部校验点锚定与回滚检测
+- [docs/compliance/evidence-mapping.md](docs/compliance/evidence-mapping.md) — 账本证据与部分日志、监督义务的对照。不是认证
 
 ### 社区
 

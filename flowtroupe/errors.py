@@ -48,3 +48,7 @@ class PrincipalKindImmutableError(InvalidStateTransitionError):
 
 class LedgerIntegrityError(LedgerError):
     """Raised when ledger tamper detection or checkpoint verification fails."""
+
+
+class TimestampUnavailableError(LedgerError):
+    """Raised when timestamping.required is set and no TSA returned a token that verifies."""
