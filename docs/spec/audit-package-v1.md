@@ -25,7 +25,8 @@ The required payload files are:
 | `checkpoints.json` | Human-signed checkpoints stored in the ledger at export time |
 | `approvals.json` | Approval records bound to `content_hash` |
 | `actions.json` | Action id, type, target, status, and `content_hash`. Raw `content` is omitted unless export used `--include-action-content` |
-| `event_batches.json` | Optional. Merkle batches and inclusion proofs for per-event timestamps. Absent unless `timestamping.event_batches` was enabled |
+| `event_batches.json` | Optional. Merkle batches and inclusion proofs. Absent unless `timestamping.event_batches` was enabled |
+| `event_timestamps.json` | Optional. One RFC 3161 token per event. Absent unless `timestamping.per_event` was enabled |
 
 The package contains ledger facts the database already holds. Event `payload_json` is exported unmodified because the event hash covers that string. Operators should treat a package as confidential if the ledger itself holds confidential payloads.
 
@@ -177,13 +178,24 @@ Merkle rules:
 3. An unpaired node is promoted to the next level unchanged.
 4. A proof is a list of steps from the leaf toward the root. Each step is `{"side": "left"|"right", "hash": "sha256:..."}`. `side` is the side the sibling sits on.
 
-The verifier recomputes the root from the leaves, checks every stored proof, and accepts an event's time only when the batch token verifies against `--tsa-ca`. `--require-event-timestamps` fails with `event_timestamp_missing` unless every event has such a proof. A malformed batch fails with `event_timestamp_invalid`.
+The verifier recomputes the root from the leaves, checks every stored proof, and accepts an event's time only when the batch token verifies against `--tsa-ca`. `--require-event-timestamps` fails with `event_timestamp_missing` unless every event has such a proof or a verified per-event token. A malformed batch fails with `event_timestamp_invalid`.
+
+## Per-event tokens
+
+`timestamping.per_event` is off by default. When it is on, FlowTroupe requests one RFC 3161 token over each event hash and stores the record in an append-only table. If `timestamping.required` is true and the token cannot be obtained, the write fails closed and the transaction rolls back.
+
+`event_timestamps.json` contains:
+
+- `format`: `flowtroupe-event-timestamp-v1`
+- `events`: token records. Each record includes `seq`, `event_hash`, and the `flowtroupe-rfc3161-v1` fields. `subject` is `event`. `digest` equals that event's `event_hash`.
+
+The verifier checks that `seq` exists, that `event_hash` matches `events.jsonl`, and that the token covers that digest. A mismatch fails with `event_timestamp_invalid` or the timestamp finding from the token check.
 
 ## Auditor profile
 
 `flowtroupe-verify --strict` and `flowtroupe-verify --profile auditor` turn on `--require-timestamp`, `--require-signed-manifest`, `--require-revocation-check`, and `--require-event-timestamps` together. The auditor must still supply `--tsa-ca`, `--manifest-pubkey`, and either `--tsa-crl` or `--fetch-revocation`. A package that lacks any of those checks fails closed.
 
-Pinned trust anchors are not required to have a CRL. The auditor chose those certificates. If a supplied CRL verifies and lists a pinned anchor as revoked at or before `genTime`, the token is rejected with `timestamp_revoked`. Absence of an anchor CRL is not treated as revocation.
+Pinned trust anchors are not required to have a CRL. The auditor chose those certificates. If a supplied CRL verifies and lists a pinned anchor as revoked at or before `genTime`, the token is rejected with `timestamp_revoked`. Absence of an anchor CRL is not treated as revocation unless the auditor passes `--require-anchor-crl`. That flag fails with `timestamp_revocation_unknown` when no usable CRL covers a pinned anchor.
 
 ## Manifest signature
 

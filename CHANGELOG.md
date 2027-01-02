@@ -10,8 +10,14 @@ Releases up to and including 0.13.0 are AGPL-3.0-only.
 
 ## [Unreleased]
 
+## [0.14.0] - 2027-01-02
+
+This release includes the RFC 3161 work from #65, the revocation and manifest-signature work from #66, and the per-event tokens, adapter constructor sharing, CLA wording, and registry metadata from this change. Status: implemented and tested. Not released until tagged. Not production-validated.
+
 ### Added
-- Optional per-event timestamps. `timestamping.event_batches` batches events between checkpoints into a Merkle root and requests one RFC 3161 token for that root. The package stores inclusion proofs in `event_batches.json`. `flowtroupe-verify --require-event-timestamps` fails unless every event has a verified proof. The mode is off by default. When `timestamping.required` is set, a missing batch token fails closed.
+- Optional per-event RFC 3161 tokens. `timestamping.per_event` requests one token per event hash, stores it append-only, and exports `event_timestamps.json`. `flowtroupe-verify --require-event-timestamps` accepts either a verified per-event token or a verified Merkle inclusion proof. When `timestamping.required` is set, a missing per-event token fails closed and the write rolls back.
+- `flowtroupe-verify --require-anchor-crl` fails closed when a pinned trust anchor has no usable CRL.
+- Optional Merkle event-batch timestamps. `timestamping.event_batches` batches events between checkpoints into a Merkle root and requests one RFC 3161 token for that root. The package stores inclusion proofs in `event_batches.json`. The mode is off by default. When `timestamping.required` is set, a missing batch token fails closed.
 - Auditor profile. `flowtroupe-verify --strict` and `--profile auditor` require a timestamp, a signed manifest, a revocation check, and event timestamps together.
 - A documented compliance preset recommends a CRL, event batches, and manifest signing. Export warns when the manifest is unsigned or no TSA CRL is configured.
 - A supplied CRL that verifies and lists a pinned trust anchor as revoked now rejects the timestamp. Anchors are still not required to have a CRL.
@@ -380,7 +386,8 @@ Pull request: [#1](https://github.com/xxx0438/flowtroupe/pull/1)
   OpenTelemetry OTLP/JSON export.
 - MCP stdio server, Click CLI, and a fictional multi-agent demo.
 
-[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/xxx0438/flowtroupe/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/xxx0438/flowtroupe/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/xxx0438/flowtroupe/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/xxx0438/flowtroupe/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/xxx0438/flowtroupe/compare/v0.10.0...v0.11.0

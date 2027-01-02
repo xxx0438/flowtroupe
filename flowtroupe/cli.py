@@ -2299,7 +2299,8 @@ def audit_export(
 @click.option("--require-revocation-check", is_flag=True, default=False, help="Fail closed unless TSA revocation status is determined.")
 @click.option("--manifest-pubkey", default=None, help="Ed25519 public key file, hex, or ed25519: base64 for the manifest signature.")
 @click.option("--require-signed-manifest", is_flag=True, default=False, help="Fail unless manifest.json has a valid Ed25519 signature.")
-@click.option("--require-event-timestamps", is_flag=True, default=False, help="Fail unless every event has a verified Merkle inclusion proof and RFC 3161 token.")
+@click.option("--require-event-timestamps", is_flag=True, default=False, help="Fail unless every event has a verified per-event token or Merkle inclusion proof.")
+@click.option("--require-anchor-crl", is_flag=True, default=False, help="Fail unless a usable CRL covers each pinned trust anchor.")
 @click.option("--strict", is_flag=True, default=False, help="Auditor profile: require timestamp, signed manifest, revocation check, and event timestamps.")
 @click.option("--profile", type=click.Choice(["auditor"]), default=None, help="Same checks as --strict when set to auditor.")
 @click.option("--json", "as_json", is_flag=True, default=False, help="Also emit the machine-readable JSON report.")
@@ -2314,6 +2315,7 @@ def audit_verify(
     manifest_pubkey: Optional[str],
     require_signed_manifest: bool,
     require_event_timestamps: bool,
+    require_anchor_crl: bool,
     strict: bool,
     profile: Optional[str],
     as_json: bool,
@@ -2340,6 +2342,8 @@ def audit_verify(
         argv.append("--require-signed-manifest")
     if require_event_timestamps:
         argv.append("--require-event-timestamps")
+    if require_anchor_crl:
+        argv.append("--require-anchor-crl")
     if strict:
         argv.append("--strict")
     if profile:

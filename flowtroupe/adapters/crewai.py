@@ -10,7 +10,7 @@ import functools
 import threading
 from typing import Any, Callable, Mapping, Optional, Sequence, TypeVar
 
-from flowtroupe.adapters.base import AdapterBridge
+from flowtroupe.adapters.base import AdapterBridge, make_adapter_bridge
 from flowtroupe.adapters.wrap import (
     ainvoke_gated,
     invoke_gated,
@@ -112,7 +112,7 @@ class FlowTroupeCrewAIAdapter:
         fail_closed_without_context: bool = True,
         metrics_config: Optional[Any] = None,
     ) -> None:
-        self.bridge = AdapterBridge(
+        self.bridge = make_adapter_bridge(
             ledger,
             actor=actor,
             goal_id=goal_id,
@@ -325,7 +325,7 @@ def wrap_crewai_tools(
     bridge: Optional[AdapterBridge] = None,
 ) -> list[Any]:
     """Wrap each CrewAI tool with FlowTroupe permission and approval checks."""
-    shared = bridge or AdapterBridge(
+    shared = bridge or make_adapter_bridge(
         ledger,
         actor=actor,
         goal_id=goal_id,

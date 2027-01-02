@@ -110,6 +110,36 @@ def _normalize_side_effect_tools(
     return out
 
 
+def make_adapter_bridge(
+    ledger: RunLedger,
+    *,
+    actor: SigningKey,
+    goal_id: str,
+    task_id: Optional[str] = None,
+    side_effect_tools: Optional[Mapping[str, ActionType | str] | Sequence[str]] = None,
+    target_extractor: Optional[Callable[[str, Any], str]] = None,
+    taint_tool_outputs: bool = True,
+    untrusted_tools: Optional[Sequence[str]] = None,
+    trusted_tools: Optional[Sequence[str]] = None,
+    read_only_tools: Optional[Sequence[str]] = None,
+    metrics_config: Optional[Any] = None,
+) -> "AdapterBridge":
+    """Build the shared bridge used by every framework adapter."""
+    return AdapterBridge(
+        ledger,
+        actor=actor,
+        goal_id=goal_id,
+        task_id=task_id,
+        side_effect_tools=side_effect_tools,
+        target_extractor=target_extractor,
+        taint_tool_outputs=taint_tool_outputs,
+        untrusted_tools=untrusted_tools,
+        trusted_tools=trusted_tools,
+        read_only_tools=read_only_tools,
+        metrics_config=metrics_config,
+    )
+
+
 class AdapterBridge:
     """Framework-agnostic bridge that records steps, handoffs, and gated tool calls in RunLedger.
 

@@ -34,9 +34,12 @@ allowlist must sign the CLA.
   pull request unless a recorded corporate authorization already covers
   them.
 
-You keep copyright in your contribution. The CLA grants Yizhi Liu a
-license that includes the right to sublicense and relicense, including
-under proprietary or commercial terms.
+You keep copyright in your contribution. In plain English, the CLA grants
+Yizhi Liu a license that includes the right to sublicense and relicense
+the contribution. That right covers the current split: Apache-2.0 for the
+standalone verifier and the format specs, AGPL-3.0-only for the rest, and
+a separate commercial license for the AGPL-3.0-only code. The CLA text,
+not this summary, is the agreement.
 
 The CLA check runs on `pull_request` and `issue_comment`. That
 workflow never checks out or runs pull-request code. Signatures are stored

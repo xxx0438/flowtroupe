@@ -41,6 +41,8 @@ from flowtroupe.ledger import RunLedger
 from flowtroupe_verify import (
     EVENT_BATCH_FILE,
     EVENT_BATCH_FORMAT_ID,
+    EVENT_TIMESTAMP_FILE,
+    EVENT_TIMESTAMP_FORMAT_ID,
     FORMAT_ID,
     FORMAT_VERSION,
     MANIFEST_SIGNATURE_FORMAT,
@@ -255,7 +257,7 @@ def export_audit_package(
             try:
                 trailing = ledger._stamp_event_batch(client, last_seq=count)
             except TimestampUnavailableError:
-                for name in (*PACKAGE_FILES, EVENT_BATCH_FILE, "manifest.json"):
+                for name in (*PACKAGE_FILES, EVENT_BATCH_FILE, EVENT_TIMESTAMP_FILE, "manifest.json"):
                     (dest / name).unlink(missing_ok=True)
                 raise
             if trailing is not None:
@@ -268,8 +270,40 @@ def export_audit_package(
                 batches.append(trailing)
     if batches:
         _write_json(dest / EVENT_BATCH_FILE, {"format": EVENT_BATCH_FORMAT_ID, "batches": batches})
+    event_tokens = dict(ledger.storage.list_event_timestamps())
+    if client is not None and getattr(client, "per_event", False):
+        for event in events:
+            seq = int(event["seq"])
+            if seq in event_tokens:
+                continue
+            try:
+                record = client.stamp("event", str(event["event_hash"]))
+            except TimestampUnavailableError:
+                for name in (*PACKAGE_FILES, EVENT_BATCH_FILE, EVENT_TIMESTAMP_FILE, "manifest.json"):
+                    (dest / name).unlink(missing_ok=True)
+                raise
+            if record is None:
+                continue
+            ledger.storage.save_event_timestamp(seq, str(event["event_hash"]), record)
+            ledger.storage.conn.commit()
+            stored = dict(record)
+            stored["seq"] = seq
+            stored["event_hash"] = str(event["event_hash"])
+            event_tokens[seq] = stored
+    if event_tokens:
+        _write_json(
+            dest / EVENT_TIMESTAMP_FILE,
+            {
+                "format": EVENT_TIMESTAMP_FORMAT_ID,
+                "events": [event_tokens[seq] for seq in sorted(event_tokens)],
+            },
+        )
     files = {}
-    package_names = list(PACKAGE_FILES) + ([EVENT_BATCH_FILE] if batches else [])
+    package_names = list(PACKAGE_FILES)
+    if batches:
+        package_names.append(EVENT_BATCH_FILE)
+    if event_tokens:
+        package_names.append(EVENT_TIMESTAMP_FILE)
     for name in package_names:
         path = dest / name
         files[name] = {"sha256": sha256_file(path), "bytes": path.stat().st_size}
@@ -280,7 +314,7 @@ def export_audit_package(
         try:
             timestamp = ledger.timestamp_client.stamp("audit_package", package_sha256)
         except TimestampUnavailableError:
-            for name in (*PACKAGE_FILES, EVENT_BATCH_FILE, "manifest.json"):
+            for name in (*PACKAGE_FILES, EVENT_BATCH_FILE, EVENT_TIMESTAMP_FILE, "manifest.json"):
                 (dest / name).unlink(missing_ok=True)
             raise
     exported_at = _utc_now_iso()
@@ -330,7 +364,7 @@ def export_audit_package(
         try:
             sign_manifest(manifest, _load_manifest_signing_key(key_file))
         except ValueError:
-            for name in (*PACKAGE_FILES, EVENT_BATCH_FILE, "manifest.json"):
+            for name in (*PACKAGE_FILES, EVENT_BATCH_FILE, EVENT_TIMESTAMP_FILE, "manifest.json"):
                 (dest / name).unlink(missing_ok=True)
             raise
     _write_json(dest / "manifest.json", manifest)

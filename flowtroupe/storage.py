@@ -408,6 +408,24 @@ BEGIN
     SELECT RAISE(ABORT, 'FlowTroupe event_batch_timestamps table is append-only: DELETE is forbidden');
 END;
 
+CREATE TABLE IF NOT EXISTS event_timestamps (
+    seq INTEGER PRIMARY KEY,
+    event_hash TEXT NOT NULL,
+    record_json TEXT NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_event_timestamps_no_update
+BEFORE UPDATE ON event_timestamps
+BEGIN
+    SELECT RAISE(ABORT, 'FlowTroupe event_timestamps table is append-only: UPDATE is forbidden');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_event_timestamps_no_delete
+BEFORE DELETE ON event_timestamps
+BEGIN
+    SELECT RAISE(ABORT, 'FlowTroupe event_timestamps table is append-only: DELETE is forbidden');
+END;
+
 CREATE TABLE IF NOT EXISTS usage_costs (
     cost_id TEXT PRIMARY KEY,
     task_id TEXT NOT NULL,
@@ -1030,6 +1048,33 @@ class SQLiteStorage:
             BEFORE DELETE ON event_batch_timestamps
             BEGIN
                 SELECT RAISE(ABORT, 'FlowTroupe event_batch_timestamps table is append-only: DELETE is forbidden');
+            END
+            """
+        )
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS event_timestamps (
+                seq INTEGER PRIMARY KEY,
+                event_hash TEXT NOT NULL,
+                record_json TEXT NOT NULL
+            )
+            """
+        )
+        self.conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_event_timestamps_no_update
+            BEFORE UPDATE ON event_timestamps
+            BEGIN
+                SELECT RAISE(ABORT, 'FlowTroupe event_timestamps table is append-only: UPDATE is forbidden');
+            END
+            """
+        )
+        self.conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_event_timestamps_no_delete
+            BEFORE DELETE ON event_timestamps
+            BEGIN
+                SELECT RAISE(ABORT, 'FlowTroupe event_timestamps table is append-only: DELETE is forbidden');
             END
             """
         )
@@ -2175,6 +2220,25 @@ class SQLiteStorage:
             "INSERT INTO event_batch_timestamps (batch_id, last_seq, record_json) VALUES (?, ?, ?)",
             (batch_id, last_seq, json.dumps(record, sort_keys=True)),
         )
+
+    def save_event_timestamp(self, seq: int, event_hash: str, record: Dict[str, Any]) -> None:
+        self.conn.execute(
+            "INSERT INTO event_timestamps (seq, event_hash, record_json) VALUES (?, ?, ?)",
+            (seq, event_hash, json.dumps(record, sort_keys=True)),
+        )
+
+    def list_event_timestamps(self) -> Dict[int, Dict[str, Any]]:
+        """Per-event RFC 3161 records by sequence. Nothing here is verified."""
+        rows = self.conn.execute(
+            "SELECT seq, event_hash, record_json FROM event_timestamps ORDER BY seq ASC"
+        ).fetchall()
+        records = {}
+        for row in rows:
+            record = json.loads(row["record_json"])
+            record.setdefault("seq", int(row["seq"]))
+            record.setdefault("event_hash", row["event_hash"])
+            records[int(row["seq"])] = record
+        return records
 
     def list_event_batches(self) -> List[Dict[str, Any]]:
         """Stored event-batch records, oldest first. Nothing here is verified."""

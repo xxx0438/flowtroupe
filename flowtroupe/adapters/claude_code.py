@@ -9,7 +9,7 @@ import json
 import os
 from typing import Any, Dict, Mapping, Optional, Sequence, TextIO
 
-from flowtroupe.adapters.base import AdapterBridge
+from flowtroupe.adapters.base import AdapterBridge, make_adapter_bridge
 from flowtroupe.auth import SigningKey
 from flowtroupe.errors import ApprovalRequiredError
 from flowtroupe.ledger import RunLedger
@@ -217,7 +217,7 @@ def bridge_from_env(
             read_only_tools = [part.strip() for part in raw_ro.split(",") if part.strip()]
         else:
             read_only_tools = list(DEFAULT_CLAUDE_READ_ONLY_TOOLS)
-    bridge = AdapterBridge(
+    bridge = make_adapter_bridge(
         ledger,
         actor=actor,
         goal_id=gid.strip(),

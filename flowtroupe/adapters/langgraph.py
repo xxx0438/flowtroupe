@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence
 
-from flowtroupe.adapters.base import AdapterBridge
+from flowtroupe.adapters.base import AdapterBridge, make_adapter_bridge
 from flowtroupe.adapters.wrap import (
     ainvoke_gated,
     invoke_gated,
@@ -77,7 +77,7 @@ class FlowTroupeLangGraphCallback(_BaseCallbackHandler):
         metrics_config: Optional[Any] = None,
     ) -> None:
         super().__init__()
-        self.bridge = AdapterBridge(
+        self.bridge = make_adapter_bridge(
             ledger,
             actor=actor,
             goal_id=goal_id,
@@ -339,7 +339,7 @@ def wrap_langchain_tools(
     bridge: Optional[AdapterBridge] = None,
 ) -> list[Any]:
     """Wrap each LangChain tool; a few lines in an existing LangGraph app."""
-    shared = bridge or AdapterBridge(
+    shared = bridge or make_adapter_bridge(
         ledger,
         actor=actor,
         goal_id=goal_id,
